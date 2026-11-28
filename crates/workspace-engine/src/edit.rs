@@ -16,7 +16,9 @@ use crate::mode::{SessionMode, permits, profile_permits, refusal_message};
 use crate::model::{ModelAdapter, ModelMessage, ModelRequest, ModelRun, TokenUsage};
 use crate::patch_engine::{
     GeneratedSecretWarning, PatchApplyResult, PatchEngine, ProposedChange, ProposedPatch,
+    StalePatch,
 };
+use crate::patch_rework::{PatchRework, render_rework_prompt, rework_notice};
 use crate::path_policy::PathPolicy;
 use crate::protected_paths::{ensure_patch_paths_allowed, record_task_protected_paths_from_prompt};
 use crate::secret_scanner::SecretScanner;
@@ -1104,10 +1106,6 @@ impl EditOrchestrator {
         patch: &ProposedPatch,
         approved_paths: Option<&[String]>,
     ) -> Result<()> {
-        let attribute = |event: &crate::patch_engine::FileModifiedEvent,
-                         current_hash: Option<&str>| {
-            self.attribute_file_change(repository_root, event, current_hash)
-        };
         let already_superseded = patch.status == PATCH_SUPERSEDED;
         // Every file, not only the selection, once the patch is superseded:
         // the report then describes the patch, not this click.
@@ -1116,27 +1114,7 @@ impl EditOrchestrator {
         } else {
             approved_paths
         };
-        let mut report =
-            self.patch_engine
-                .find_stale(repository_root, patch, selection, &attribute)?;
-        // A file this patch already applied no longer hashes to its base, but
-        // nothing changed it behind the patch's back: re-selecting it is
-        // refused as already applied and supersedes nothing, so the patch's
-        // other files can still be decided (spec 23 decides file by file).
-        let mut already_applied = Vec::new();
-        if let Some(stale) = report.as_mut() {
-            let applied = self.applied_by_this_patch(repository_root, patch)?;
-            stale.files.retain(|file| {
-                let own = applied.contains(&file.path);
-                if own {
-                    already_applied.push(file.path.clone());
-                }
-                !own
-            });
-            if stale.files.is_empty() {
-                report = None;
-            }
-        }
+        let (report, already_applied) = self.stale_report(repository_root, patch, selection)?;
         if report.is_none() && !already_applied.is_empty() && !already_superseded {
             return Err(ClientError::PatchConflict(format!(
                 "Patch file already applied: {}",
@@ -1185,6 +1163,114 @@ impl EditOrchestrator {
             }
         }
         Err(ClientError::PatchStale(Box::new(report)))
+    }
+
+    /// The selected files that changed behind the patch's back, and the
+    /// selected files this patch itself already applied.
+    ///
+    /// A file this patch already applied no longer hashes to its base, but
+    /// nothing changed it behind the patch's back: re-selecting it is refused
+    /// as already applied and supersedes nothing, so the patch's other files
+    /// can still be decided (spec 23 decides file by file).
+    fn stale_report(
+        &self,
+        repository_root: &Path,
+        patch: &ProposedPatch,
+        selection: Option<&[String]>,
+    ) -> Result<(Option<StalePatch>, Vec<String>)> {
+        let attribute = |event: &crate::patch_engine::FileModifiedEvent,
+                         current_hash: Option<&str>| {
+            self.attribute_file_change(repository_root, event, current_hash)
+        };
+        let mut report =
+            self.patch_engine
+                .find_stale(repository_root, patch, selection, &attribute)?;
+        let mut already_applied = Vec::new();
+        if let Some(stale) = report.as_mut() {
+            let applied = self.applied_by_this_patch(repository_root, patch)?;
+            stale.files.retain(|file| {
+                let own = applied.contains(&file.path);
+                if own {
+                    already_applied.push(file.path.clone());
+                }
+                !own
+            });
+            if stale.files.is_empty() {
+                report = None;
+            }
+        }
+        Ok((report, already_applied))
+    }
+
+    /// The request that reworks a superseded patch against the current files
+    /// (spec 115 requirements 7, 9, 10). Approves, applies and records
+    /// nothing: the window sends the prompt as one turn in the patch's
+    /// session, and that turn's new patch is applied only by its own Apply.
+    ///
+    /// The stale files are read again now, so a "Rework now" after a further
+    /// change describes that change too. When no file is stale any more (the
+    /// other change was undone) the files recorded when the patch was
+    /// superseded are used. In a mode or profile that does not allow a patch
+    /// the answer has no prompt and says why.
+    pub fn patch_rework(
+        &self,
+        repository_root: impl AsRef<Path>,
+        patch_id: &str,
+    ) -> Result<PatchRework> {
+        let repository_root = repository_root.as_ref();
+        let patch = self.patch_store.load(patch_id)?;
+        if patch.status != PATCH_SUPERSEDED {
+            return Err(ClientError::InvalidInput(format!(
+                "Patch {patch_id} is not superseded: only a patch whose files changed after its \
+                 preview is reworked"
+            )));
+        }
+        let session_id = [&patch.origin_session_id, &patch.session_id]
+            .into_iter()
+            .find(|id| !id.is_empty())
+            .cloned()
+            .ok_or_else(|| {
+                ClientError::InvalidInput(format!(
+                    "Patch {patch_id} names no session to rework it in"
+                ))
+            })?;
+        let (report, _) = self.stale_report(repository_root, &patch, None)?;
+        let stale_files = match report {
+            Some(report) => report.files,
+            None if patch.session_id.is_empty() => Vec::new(),
+            None => self
+                .session_store
+                .read_patch_superseded(&patch.session_id)?
+                .into_iter()
+                .rev()
+                .find(|event| event.patch_id == patch.id)
+                .map(|event| event.files)
+                .unwrap_or_default(),
+        };
+        let notice = rework_notice(&stale_files);
+        let refusal = self
+            .refuse_unless_mode_and_profile_permit_patches(&patch.session_id)
+            .and_then(|()| {
+                self.refuse_unless_mode_and_profile_permit_patches(&patch.origin_session_id)
+            });
+        let (prompt, reason) = match refusal {
+            Ok(()) => {
+                let prompt = render_rework_prompt(&patch, &stale_files);
+                // Every part is redacted already; the whole request is
+                // scanned again because it leaves for the model.
+                (Some(self.scanner.redact(&prompt).text), None)
+            }
+            Err(ClientError::AccessDenied(message)) => (None, Some(message)),
+            Err(other) => return Err(other),
+        };
+        Ok(PatchRework {
+            patch_id: patch.id,
+            session_id,
+            prompt,
+            reason,
+            notice,
+            stale_files,
+        })
     }
 
     /// The paths whose current content is exactly what this patch's own

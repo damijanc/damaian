@@ -79,15 +79,16 @@ pub(crate) fn handle_apply_patch(stream: &mut dyn Write, request: &Request) -> R
     // failing: the user needs to see which file tripped the check to
     // decide whether to accept it.
     if !allow_generated_secrets && engine.config.block_generated_secrets {
-        let flagged = engine
-            .edit_orchestrator
-            .preview_stored_patch_secrets(
-                &repo,
-                &patch_id,
-                approved_paths.as_deref(),
-                hunk_selection.as_ref(),
-            )
-            .map_err(|error| error.to_string())?;
+        let flagged = engine.edit_orchestrator.preview_stored_patch_secrets(
+            &repo,
+            &patch_id,
+            approved_paths.as_deref(),
+            hunk_selection.as_ref(),
+        );
+        let flagged = match flagged {
+            Ok(flagged) => flagged,
+            Err(error) => return apply_refusal(stream, request, error),
+        };
         if !flagged.is_empty() {
             return write_response(
                 stream,
@@ -103,17 +104,18 @@ pub(crate) fn handle_apply_patch(stream: &mut dyn Write, request: &Request) -> R
             );
         }
     }
-    let result = engine
-        .edit_orchestrator
-        .apply_stored_patch(
-            &repo,
-            &patch_id,
-            approved_paths.as_deref(),
-            hunk_selection.as_ref(),
-            "desktop_user",
-            allow_generated_secrets,
-        )
-        .map_err(|error| error.to_string())?;
+    let result = engine.edit_orchestrator.apply_stored_patch(
+        &repo,
+        &patch_id,
+        approved_paths.as_deref(),
+        hunk_selection.as_ref(),
+        "desktop_user",
+        allow_generated_secrets,
+    );
+    let result = match result {
+        Ok(result) => result,
+        Err(error) => return apply_refusal(stream, request, error),
+    };
     write_response(
         stream,
         request,
@@ -127,6 +129,47 @@ pub(crate) fn handle_apply_patch(stream: &mut dyn Write, request: &Request) -> R
             json_string_array(&result.hook_warnings)
         ),
     )
+}
+
+/// A failed apply. A stale patch (spec 115 requirement 4) is a 409 the card
+/// can read: which files changed, what changed and who changed it. Every other
+/// failure keeps the shape it always had.
+fn apply_refusal(
+    stream: &mut dyn Write,
+    request: &Request,
+    error: ClientError,
+) -> Result<(), String> {
+    let ClientError::PatchStale(report) = &error else {
+        return Err(error.to_string());
+    };
+    let body = serde_json::json!({
+        "error": error.to_string(),
+        "code": error.code(),
+        "patchId": report.patch_id,
+        "staleFiles": report.files,
+    });
+    write_response(stream, request, 409, "application/json", &body.to_string())
+}
+
+/// `POST /api/patch-rework {repo, patch_id}` (spec 115 requirements 7, 9).
+/// Answers the rework request for a superseded patch: the prompt the window
+/// sends as one turn in `sessionId`, and the `notice` Damaian shows for it.
+/// In a mode that does not allow a patch, `prompt` is `null` and `reason`
+/// says why. Approves, applies and records nothing.
+pub(crate) fn handle_patch_rework(stream: &mut dyn Write, request: &Request) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let repo = required_form(&form, "repo")?;
+    let patch_id = required_form(&form, "patch_id")?;
+    let engine = engine_for_repo(&repo)?;
+    let rework = engine
+        .edit_orchestrator
+        .patch_rework(&repo, &patch_id)
+        .map_err(|error| error.to_string())?;
+    // The patch store is shared by every repository; a patch of another
+    // repository's session is not reworked from this one.
+    session_in_repository(&engine, &repo, &rework.session_id)?;
+    let body = serde_json::to_string(&rework).map_err(|error| error.to_string())?;
+    write_response(stream, request, 200, "application/json", &body)
 }
 
 pub(crate) fn handle_rollback_patch(

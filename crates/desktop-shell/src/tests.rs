@@ -5311,7 +5311,7 @@ fn render_markdown_endpoint_returns_syntax_highlighted_html() {
 /// Serves `handle_connection` on an ephemeral port and answers a failed
 /// route the way `run_server` does, so a test can see an error response
 /// rather than a closed socket. Returns the port and the API token.
-fn serve_for_test() -> (u16, String) {
+pub(super) fn serve_for_test() -> (u16, String) {
     let options = ShellOptions::new(0, None);
     let token = options.api_token.clone();
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind test listener");
@@ -5482,7 +5482,12 @@ fn response_json(response: &str) -> serde_json::Value {
     serde_json::from_str(body).unwrap_or_else(|error| panic!("{error}: {body}"))
 }
 
-fn post_fields_for_test(port: u16, token: &str, path: &str, fields: &[(&str, &str)]) -> String {
+pub(super) fn post_fields_for_test(
+    port: u16,
+    token: &str,
+    path: &str,
+    fields: &[(&str, &str)],
+) -> String {
     let body = form_body_for_test(fields);
     send_for_test(
         port,

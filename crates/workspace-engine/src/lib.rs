@@ -42,6 +42,7 @@ pub mod mode;
 pub mod model;
 pub mod navigation;
 pub mod patch_engine;
+pub mod patch_rework;
 pub mod path_policy;
 pub mod pending_decisions;
 pub mod plan;
@@ -229,6 +230,7 @@ pub use patch_engine::{
     PatchRollbackResult, ProposedChange, ProposedFilePatch, ProposedPatch, StaleFile, StalePatch,
     parse_hunk_selection,
 };
+pub use patch_rework::{PatchRework, render_rework_prompt, rework_notice};
 pub use path_policy::PathPolicy;
 pub use pending_decisions::{
     SupersededDecision, keep_newest_pending_decision, settle_older_pending_decisions,

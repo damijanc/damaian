@@ -1,7 +1,7 @@
 # Feature Spec: Rework a Patch Whose Files Changed
 
-Status: In progress (specified and started 2026-11-28; Task 1 of four done in
-[tasks.md](tasks.md))
+Status: In progress (specified and started 2026-11-28; Tasks 1–2 of four done
+in [tasks.md](tasks.md))
 Order: 115 of 115
 Plan: none. Written from the owner's use of Damaian on a Snake game repository
 on 2026-11-28.
@@ -108,8 +108,9 @@ That is this spec.
    turn, normally in a new patch card. The click on the stale patch's Apply
    approves nothing new: the new patch is applied only by its own Apply
    (AGENTS.md: questions are not approvals; one approval per proposal).
-9. **When the rework cannot start.** If the session is in Ask or Plan mode, or
-   its lane is busy (409 `session_working`), the stale patch is still
+9. **When the rework cannot start.** If the session is in a mode that does
+   not allow a patch (Ask, Plan, Review) or the permission profile refuses
+   one, or its lane is busy (409 `session_working`), the stale patch is still
    superseded and the card says why the rework did not start and offers
    **Rework now** (retried by the user) — never a silent nothing. If the
    rework turn fails, the card keeps its stale notice and offers **Rework

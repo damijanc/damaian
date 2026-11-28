@@ -97,6 +97,7 @@ pub(crate) enum Route {
     Ask,
     ProposeEdit,
     ApplyPatch,
+    PatchRework,
     RollbackPatch,
     RejectPatchFiles,
     RejectPatch,
@@ -307,6 +308,7 @@ pub(crate) const ROUTES: &[(&str, &str, Route)] = &[
     ("POST", "/api/ask", Route::Ask),
     ("POST", "/api/propose-edit", Route::ProposeEdit),
     ("POST", "/api/apply-patch", Route::ApplyPatch),
+    ("POST", "/api/patch-rework", Route::PatchRework),
     ("POST", "/api/rollback-patch", Route::RollbackPatch),
     ("POST", "/api/reject-patch-files", Route::RejectPatchFiles),
     ("POST", "/api/reject-patch", Route::RejectPatch),
@@ -412,6 +414,12 @@ impl Route {
             // Patches and checkpoints.
             | Route::ProposeEdit
             | Route::ApplyPatch
+            // Spec 115: builds the rework of a superseded patch. Session work
+            // so a busy lane refuses it (409 `session_working`) before the
+            // window sends the turn; it runs in the session's host like every
+            // patch route, since it reads only the patch store and the session
+            // log, which the host reads as well as the shell does.
+            | Route::PatchRework
             | Route::RollbackPatch
             | Route::RejectPatchFiles
             | Route::RejectPatch
@@ -562,6 +570,7 @@ impl Route {
             Route::ContinueTaskStream | Route::ContinueWorkerResultStream => "Continuing the task",
             Route::RunCommand | Route::ResumeCommandStream => "Running a command",
             Route::ApplyPatch | Route::RollbackPatch => "Applying a patch",
+            Route::PatchRework => "Reworking a patch",
             Route::Rewind => "Rewinding",
             Route::Compact => "Compacting the conversation",
             Route::StartWorker | Route::PlanToWorker => "Starting a worker",
@@ -629,6 +638,7 @@ mod tests {
             "/api/reject-command",
             "/api/propose-edit",
             "/api/apply-patch",
+            "/api/patch-rework",
             "/api/rollback-patch",
             "/api/reject-patch-files",
             "/api/reject-patch",

@@ -408,6 +408,11 @@ fn route_class(route: routes::Route, request: &Request) -> routes::RouteClass {
     if paused.is_some() {
         return routes::RouteClass::SessionWork(paused);
     }
+    // A rework belongs to the stale patch's own session (spec 115 req. 7),
+    // whatever session the window names.
+    if route == routes::Route::PatchRework {
+        return routes::RouteClass::SessionWork(patch_session(&form));
+    }
     let field = routes::session_field(route);
     let named = form
         .get(field)
@@ -634,6 +639,7 @@ fn dispatch(
         Route::ResumeRoundBudgetStream => handle_resume_round_budget_stream(stream, request),
         Route::Ask => handle_ask(stream, request),
         Route::ProposeEdit => handle_propose_edit(stream, request),
+        Route::PatchRework => handle_patch_rework(stream, request),
         Route::ApplyPatch => handle_apply_patch(stream, request),
         Route::RollbackPatch => handle_rollback_patch(stream, request),
         Route::RejectPatchFiles => handle_reject_patch_files(stream, request),
@@ -694,6 +700,10 @@ pub fn effective_data_dir() -> Result<PathBuf, String> {
 mod acceptance_tests;
 #[cfg(test)]
 mod responsive_tests;
+
+/// Spec 115 Task 2: a stale patch's 409 and the rework route.
+#[cfg(test)]
+mod stale_patch_tests;
 
 #[cfg(test)]
 mod tests;
