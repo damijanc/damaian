@@ -126,6 +126,11 @@ pub struct EditProposalResult {
     pub raw_model_output: String,
 }
 
+/// The stored status of a patch refused because its files changed after its
+/// preview (spec 115). Recovery and the pending-decision readers treat it as
+/// settled; it is never applied.
+pub const PATCH_SUPERSEDED: &str = "superseded";
+
 #[derive(Debug, Clone)]
 pub struct PatchStore {
     data_dir: PathBuf,
@@ -824,6 +829,11 @@ impl EditOrchestrator {
         hunk_selection: Option<&std::collections::HashMap<String, Vec<String>>>,
     ) -> Result<Vec<GeneratedSecretWarning>> {
         let patch = self.patch_store.load(patch_id)?;
+        // Spec 115 requirement 4: the secret pre-check runs only for a patch
+        // that is not stale. The shell runs this preview before the apply, so
+        // a stale patch is superseded and reported here, never hidden behind a
+        // secrets prompt for content that will not be written.
+        self.supersede_if_stale(repository_root.as_ref(), &patch, approved_paths)?;
         self.patch_engine.preview_generated_secrets(
             repository_root,
             &patch,
@@ -873,6 +883,12 @@ impl EditOrchestrator {
         // proposed from, whose mode can change after the preview appears.
         self.refuse_unless_mode_and_profile_permit_patches(&patch.session_id)?;
         self.refuse_unless_mode_and_profile_permit_patches(&patch.origin_session_id)?;
+        // Spec 115: every selected file is checked against its base before the
+        // hooks, the marker and the checkpoint, so a stale patch runs no
+        // `before_patch_apply` hook for a write that will not happen, opens no
+        // action, and adds none of its paths to the turn's checkpoint — which
+        // is what would otherwise offer them to commit preparation (spec 35).
+        self.supersede_if_stale(repository_root.as_ref(), &patch, approved_paths)?;
         // Spec 109 D1: no baseline is taken before the patch writes. A check
         // that fails afterwards takes its baseline then, on the task-start tree.
         // Spec 32 `context.md` §3: the last hook before anything is written.
@@ -938,17 +954,18 @@ impl EditOrchestrator {
         let mut result = match applied {
             Ok(result) => result,
             Err(error) => {
-                // A conflict is detected in `prepare_files`, before any file is
-                // written, so this outcome *is* known: nothing changed. Finish
-                // the marker, or the very common stale-patch case would report a
-                // false unknown outcome on every occurrence.
+                // A stale file is detected in `prepare_files`, before any file
+                // is written, so this outcome *is* known: nothing changed.
+                // `supersede_if_stale` above normally catches it first; this is
+                // a file that changed in between. Finish the marker, or it would
+                // report a false unknown outcome.
                 //
                 // Any other failure may have happened mid-write, and
                 // `apply_patch` writes files one at a time — so its marker is
                 // left dangling deliberately. That is the honest answer: part of
                 // the patch may be on disk.
                 if let Some(marker) = apply_marker
-                    && matches!(error, ClientError::PatchConflict(_))
+                    && matches!(error, ClientError::PatchStale(_))
                 {
                     self.session_store.finish_action(marker, "conflict")?;
                 }
@@ -1070,6 +1087,185 @@ impl EditOrchestrator {
             true,
         )?;
         Ok(result)
+    }
+
+    /// Refuses a stale patch with its typed report and marks it superseded
+    /// (spec 115 requirements 1–3, 6). Writes nothing to the working tree.
+    ///
+    /// The first refusal saves the patch as `superseded`, audits it and
+    /// appends `patch_superseded` to its session's log. A later click on the
+    /// same patch reports it again without a second record. A superseded patch
+    /// whose files happen to match its base again is still refused: it was
+    /// replaced by a rework, and applying it now would apply a change the
+    /// session has moved past.
+    fn supersede_if_stale(
+        &self,
+        repository_root: &Path,
+        patch: &ProposedPatch,
+        approved_paths: Option<&[String]>,
+    ) -> Result<()> {
+        let attribute = |event: &crate::patch_engine::FileModifiedEvent,
+                         current_hash: Option<&str>| {
+            self.attribute_file_change(repository_root, event, current_hash)
+        };
+        let already_superseded = patch.status == PATCH_SUPERSEDED;
+        // Every file, not only the selection, once the patch is superseded:
+        // the report then describes the patch, not this click.
+        let selection = if already_superseded {
+            None
+        } else {
+            approved_paths
+        };
+        let mut report =
+            self.patch_engine
+                .find_stale(repository_root, patch, selection, &attribute)?;
+        // A file this patch already applied no longer hashes to its base, but
+        // nothing changed it behind the patch's back: re-selecting it is
+        // refused as already applied and supersedes nothing, so the patch's
+        // other files can still be decided (spec 23 decides file by file).
+        let mut already_applied = Vec::new();
+        if let Some(stale) = report.as_mut() {
+            let applied = self.applied_by_this_patch(repository_root, patch)?;
+            stale.files.retain(|file| {
+                let own = applied.contains(&file.path);
+                if own {
+                    already_applied.push(file.path.clone());
+                }
+                !own
+            });
+            if stale.files.is_empty() {
+                report = None;
+            }
+        }
+        if report.is_none() && !already_applied.is_empty() && !already_superseded {
+            return Err(ClientError::PatchConflict(format!(
+                "Patch file already applied: {}",
+                already_applied.join(", ")
+            )));
+        }
+        let Some(report) = report else {
+            if already_superseded {
+                return Err(ClientError::PatchConflict(format!(
+                    "Patch {} was superseded because its files changed after its preview",
+                    patch.id
+                )));
+            }
+            return Ok(());
+        };
+        if !already_superseded {
+            let mut superseded = patch.clone();
+            superseded.status = PATCH_SUPERSEDED.to_string();
+            self.patch_store.save(&superseded)?;
+            let paths = report
+                .files
+                .iter()
+                .map(|file| file.path.clone())
+                .collect::<Vec<_>>();
+            self.audit_log.record(
+                "patch_superseded",
+                &[
+                    ("actor", "system".to_string()),
+                    ("taskId", patch.task_id.clone().unwrap_or_default()),
+                    ("patchId", patch.id.clone()),
+                    ("files", paths.join(",")),
+                ],
+            )?;
+            if let Some(task_id) = patch.task_id.as_deref()
+                && !patch.session_id.is_empty()
+            {
+                self.session_store.append_patch_superseded(
+                    &patch.session_id,
+                    &crate::session::PatchSuperseded {
+                        task_id: task_id.to_string(),
+                        patch_id: patch.id.clone(),
+                        paths,
+                        files: report.files.clone(),
+                    },
+                )?;
+            }
+        }
+        Err(ClientError::PatchStale(Box::new(report)))
+    }
+
+    /// The paths whose current content is exactly what this patch's own
+    /// recorded apply wrote there.
+    fn applied_by_this_patch(
+        &self,
+        repository_root: &Path,
+        patch: &ProposedPatch,
+    ) -> Result<BTreeSet<String>> {
+        let (Some(task_id), false) = (patch.task_id.as_deref(), patch.session_id.is_empty()) else {
+            return Ok(BTreeSet::new());
+        };
+        let mut own = BTreeSet::new();
+        for decision in self
+            .session_store
+            .read_patch_file_decisions(&patch.session_id, task_id)?
+            .into_iter()
+            .filter(|decision| decision.patch_id == patch.id && decision.applied)
+        {
+            for path in &decision.paths {
+                let current = fs::read(repository_root.join(path))
+                    .ok()
+                    .map(crate::hash::sha256);
+                let matches = match decision.applied_hashes.get(path) {
+                    // A deletion records an empty hash, and the file is gone.
+                    Some(hash) if hash.is_empty() => current.is_none(),
+                    Some(hash) => current.as_deref() == Some(hash.as_str()),
+                    // A decision from before spec 35 recorded no hash.
+                    None => true,
+                };
+                if matches {
+                    own.insert(path.clone());
+                }
+            }
+        }
+        Ok(own)
+    }
+
+    /// Who wrote one `file_modified` event, if it is this repository's: the
+    /// audit log is shared by every repository, and it records paths
+    /// relative to each root.
+    ///
+    /// An event is this repository's when its patch's session belongs to this
+    /// root, or when it wrote exactly the bytes the file holds now — which
+    /// also covers a session in a worktree, whose repository id differs.
+    fn attribute_file_change(
+        &self,
+        repository_root: &Path,
+        event: &crate::patch_engine::FileModifiedEvent,
+        current_hash: Option<&str>,
+    ) -> Option<crate::patch_engine::ChangedBy> {
+        let wrote_current = match current_hash {
+            Some(hash) => event.new_hash == hash,
+            None => event.new_hash.is_empty(),
+        };
+        let session = self
+            .patch_store
+            .load(&event.patch_id)
+            .ok()
+            .filter(|writer| !writer.session_id.is_empty())
+            .and_then(|writer| {
+                self.session_store
+                    .read_session(&writer.session_id)
+                    .ok()
+                    .flatten()
+            });
+        let same_repository = session.as_ref().is_some_and(|session| {
+            session.repository_id == repository_id_for_root(repository_root)
+        });
+        if !same_repository && !wrote_current {
+            return None;
+        }
+        Some(crate::patch_engine::ChangedBy::Patch {
+            patch_id: event.patch_id.clone(),
+            session_id: session
+                .as_ref()
+                .map(|session| session.id.clone())
+                .unwrap_or_default(),
+            session_title: session.map(|session| session.title).unwrap_or_default(),
+            at_ms: u64::try_from(event.at_ms).unwrap_or(u64::MAX),
+        })
     }
 
     /// Records one decision and, when it settles the patch, that verification

@@ -373,6 +373,23 @@ fn replayable_approved_plan(approval: PlanApproval) -> Option<TaskPlan> {
     Some(plan)
 }
 
+/// A stored patch that could not be applied because its files changed after
+/// its preview (spec 115), and so will never be applied.
+///
+/// Its own event, not a `patch_file_decided`: the user did not reject it, and
+/// spec 23's settle logic and spec 35's commit candidates read decisions as
+/// the user's. `files` carries each stale file's change and who made it, so a
+/// reloaded session can draw the same notice the live card showed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchSuperseded {
+    pub task_id: String,
+    pub patch_id: String,
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub files: Vec<crate::patch_engine::StaleFile>,
+}
+
 /// The user's decision about one or more files of a patch.
 ///
 /// A session event rather than a field on the stored patch: neither the apply
@@ -4041,6 +4058,27 @@ impl SessionStore {
             crate::error::ClientError::Io(format!("patch file decision serialization: {error}"))
         })?;
         self.append_session_event(session_id, "patch_file_decided", &payload)
+    }
+
+    /// Appends the record that a patch was superseded because its files
+    /// changed after its preview (spec 115 requirement 6).
+    pub fn append_patch_superseded(&self, session_id: &str, event: &PatchSuperseded) -> Result<()> {
+        let payload = serde_json::to_string(event).map_err(|error| {
+            crate::error::ClientError::Io(format!("patch superseded serialization: {error}"))
+        })?;
+        self.append_session_event(session_id, "patch_superseded", &payload)
+    }
+
+    /// Every superseded patch in the session, in log order.
+    pub fn read_patch_superseded(&self, session_id: &str) -> Result<Vec<PatchSuperseded>> {
+        let Ok(content) = fs::read_to_string(self.session_log_path(session_id)) else {
+            return Ok(Vec::new());
+        };
+        Ok(active_events(&content)
+            .into_iter()
+            .filter(|event| event.event_type == "patch_superseded")
+            .filter_map(|event| serde_json::from_value::<PatchSuperseded>(event.payload).ok())
+            .collect())
     }
 
     /// Every decision this task recorded, in log order. The caller filters by

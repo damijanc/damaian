@@ -866,12 +866,8 @@ fn a_patch_is_refused_when_the_user_changed_the_file_after_the_preview() {
     // being set only proves the apply failed, and an unrelated IO or policy
     // failure would satisfy a vague match while proving nothing about base_hash.
     assert!(
-        apply_error.starts_with("PatchConflict("),
-        "the refusal must be a base_hash PatchConflict, got: {apply_error}"
-    );
-    assert!(
-        apply_error.contains("changed after patch generation"),
-        "and should name why, got: {apply_error}"
+        apply_error.starts_with("PatchStale("),
+        "the refusal must be the base_hash stale-patch report (spec 115), got: {apply_error}"
     );
     assert!(
         apply_error.contains("src/upload.rs"),

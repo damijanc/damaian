@@ -78,6 +78,13 @@ pub enum ClientError {
     AccessDenied(String),
     ApprovalRequired(String),
     PatchConflict(String),
+    /// Applying a stored patch was refused because at least one selected file
+    /// no longer hashes to the patch's base (spec 115). Nothing was written.
+    /// Separate from [`Self::PatchConflict`] so a caller can tell this
+    /// refusal, which names every stale file and what changed it, from a
+    /// rollback conflict or any other failure. Boxed: the report is far
+    /// larger than every other variant.
+    PatchStale(Box<crate::patch_engine::StalePatch>),
     PolicyBlocked(String),
     /// The command's process could not be started at all (spec 102 Task 3).
     /// Narrower than [`Self::Io`] on purpose: only this error is evidence that
@@ -116,6 +123,7 @@ impl ClientError {
             Self::AccessDenied(_) => "access_denied",
             Self::ApprovalRequired(_) => "approval_required",
             Self::PatchConflict(_) => "patch_conflict",
+            Self::PatchStale(_) => "patch_stale",
             Self::PolicyBlocked(_) => "policy_blocked",
             Self::CommandSpawnFailed(_) => "command_spawn_failed",
             Self::Io(_) => "io_error",
@@ -171,6 +179,16 @@ impl Display for ClientError {
             | Self::RequestPreparation(message)
             | Self::Provider(_, message)
             | Self::McpTimeout(message) => formatter.write_str(message),
+            Self::PatchStale(report) => write!(
+                formatter,
+                "Target file changed after patch generation: {}",
+                report
+                    .files
+                    .iter()
+                    .map(|file| file.path.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             Self::Cancelled => formatter.write_str("Stopped by user"),
         }
     }

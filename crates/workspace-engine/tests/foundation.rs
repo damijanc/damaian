@@ -974,7 +974,17 @@ fn blocks_apply_when_target_changes_after_patch_creation() {
     let error = engine
         .apply_patch(&repo, &patch, None, None, "tester", false)
         .expect_err("conflict should block apply");
-    assert!(matches!(error, ClientError::PatchConflict(_)));
+    match error {
+        ClientError::PatchStale(report) => {
+            assert_eq!(report.files.len(), 1);
+            assert_eq!(report.files[0].path, "src/app.js");
+        }
+        other => panic!("expected a stale-patch refusal, got {other:?}"),
+    }
+    assert_eq!(
+        fs::read_to_string(repo.join("src/app.js")).unwrap(),
+        "user edit\n"
+    );
 
     fs::remove_dir_all(repo).unwrap();
 }

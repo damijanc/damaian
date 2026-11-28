@@ -1,6 +1,7 @@
 # Feature Spec: Rework a Patch Whose Files Changed
 
-Status: Not started (specified 2026-11-28; four tasks in [tasks.md](tasks.md))
+Status: In progress (specified and started 2026-11-28; Task 1 of four done in
+[tasks.md](tasks.md))
 Order: 115 of 115
 Plan: none. Written from the owner's use of Damaian on a Snake game repository
 on 2026-11-28.
@@ -73,7 +74,11 @@ That is this spec.
      `new_content` and accepted only when it hashes to `base_hash`);
    - who changed it: the latest `file_modified` audit event for that path after
      the patch was created, naming the patch and its session, or "outside
-     Damaian" when there is none (an editor, a command, `git`).
+     Damaian" when there is none (an editor, a command, `git`). When the audit
+     log is disabled Damaian cannot tell, and says so ("unknown") rather than
+     claiming "outside Damaian". The audit log is shared by every repository,
+     so an event counts only when its patch's session is this repository's or
+     it wrote exactly the file's current content.
    A file whose base cannot be rebuilt, or that was deleted or created since,
    is still reported, with what is known.
 4. **A typed refusal.** `/api/apply-patch` answers a stale patch with HTTP 409

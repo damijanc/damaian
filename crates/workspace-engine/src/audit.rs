@@ -74,6 +74,41 @@ impl AuditLog {
         Ok(json)
     }
 
+    /// Whether events are written at all. A reader that finds nothing must
+    /// know whether that means "nothing happened" or "nothing was recorded".
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Every recorded event of `event_type`, oldest first, each as its string
+    /// fields. Unreadable lines are skipped: the log is append-only and a torn
+    /// last line must not hide the events before it.
+    pub fn read_events(&self, event_type: &str) -> Vec<std::collections::HashMap<String, String>> {
+        if !self.enabled {
+            return Vec::new();
+        }
+        let Ok(content) = fs::read_to_string(self.data_dir.join("audit").join("events.jsonl"))
+        else {
+            return Vec::new();
+        };
+        content
+            .lines()
+            .filter_map(|line| {
+                serde_json::from_str::<std::collections::HashMap<String, serde_json::Value>>(line)
+                    .ok()
+            })
+            .filter(|event| {
+                event.get("eventType").and_then(|value| value.as_str()) == Some(event_type)
+            })
+            .map(|event| {
+                event
+                    .into_iter()
+                    .filter_map(|(key, value)| value.as_str().map(|text| (key, text.to_string())))
+                    .collect()
+            })
+            .collect()
+    }
+
     pub fn cleanup_retention(&self) -> Result<usize> {
         if self.retention_days == 0 {
             return Ok(0);

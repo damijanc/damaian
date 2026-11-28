@@ -225,8 +225,9 @@ pub use model::{
 };
 pub use navigation::{DirectoryListing, NavigationController};
 pub use patch_engine::{
-    GeneratedSecretWarning, PatchApplyResult, PatchEngine, PatchRollbackResult, ProposedChange,
-    ProposedFilePatch, ProposedPatch, parse_hunk_selection,
+    ChangedBy, FileModifiedEvent, GeneratedSecretWarning, PatchApplyResult, PatchEngine,
+    PatchRollbackResult, ProposedChange, ProposedFilePatch, ProposedPatch, StaleFile, StalePatch,
+    parse_hunk_selection,
 };
 pub use path_policy::PathPolicy;
 pub use pending_decisions::{
@@ -292,9 +293,9 @@ pub use secret_scanner::{Redaction, SecretFinding, SecretScanner};
 pub use session::{
     ARCHIVE_RUNNING_WORKER_REFUSAL, ActionMarker, ArchivedFilter, CallModel, ChatMessage,
     CommandSessionApproval, ConsumedWorkerReturn, ContextPin, ContinuedTask, DanglingAction,
-    ExportFormat, HandedPlan, PatchFileDecision, PendingApprovalRef, PlanApproval, SearchOptions,
-    Session, SessionSearchHit, SessionSearchResult, SessionStore, Task, TaskModel, TaskStatus,
-    TaskTerminalSettlement, TaskUsage, TurnNotes, WorkerRecord, WorkerReturn,
+    ExportFormat, HandedPlan, PatchFileDecision, PatchSuperseded, PendingApprovalRef, PlanApproval,
+    SearchOptions, Session, SessionSearchHit, SessionSearchResult, SessionStore, Task, TaskModel,
+    TaskStatus, TaskTerminalSettlement, TaskUsage, TurnNotes, WorkerRecord, WorkerReturn,
     validate_plan_approval,
 };
 pub use stagnation::{

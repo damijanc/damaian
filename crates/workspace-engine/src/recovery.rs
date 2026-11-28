@@ -545,7 +545,8 @@ pub enum ReattachedApproval {
 /// A task whose proposal cannot be loaded is marked [`TaskStatus::Failed`] with
 /// the reason, rather than being left waiting on something that no longer
 /// exists.
-/// Whether the log already holds a decision for every file of `patch_id`.
+/// Whether the log already holds a decision for every file of `patch_id`, or
+/// the patch was superseded.
 pub(crate) fn patch_already_decided(
     store: &SessionStore,
     patches: &PatchStore,
@@ -556,6 +557,12 @@ pub(crate) fn patch_already_decided(
     let Ok(patch) = patches.load(patch_id) else {
         return Ok(false);
     };
+    // A superseded patch (spec 115) has nothing left to decide: its files
+    // changed after the preview and a rework replaces it. Reattaching it
+    // would offer an Apply that can only be refused.
+    if patch.status == crate::edit::PATCH_SUPERSEDED {
+        return Ok(true);
+    }
     let decided: std::collections::BTreeSet<String> = store
         .read_patch_file_decisions(session_id, task_id)?
         .into_iter()

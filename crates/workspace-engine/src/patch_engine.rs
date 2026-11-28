@@ -137,6 +137,66 @@ pub struct GeneratedSecretWarning {
     pub count: usize,
 }
 
+/// Why a stored patch could not be applied: one or more selected files no
+/// longer hash to the patch's base (spec 115). Every stale selected file is
+/// listed, not only the first, so the user and the rework turn see the whole
+/// picture from one click.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StalePatch {
+    pub patch_id: String,
+    pub files: Vec<StaleFile>,
+}
+
+/// One selected file whose current content is not the content the patch was
+/// made against.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StaleFile {
+    pub path: String,
+    /// The change since the patch was made, as a redacted unified diff from
+    /// the patch's base to the current content. `None` when the base cannot be
+    /// rebuilt exactly (its hunks were redacted, or they do not undo to
+    /// `base_hash`): a guessed base would describe a change nobody made.
+    pub change_diff: Option<String>,
+    pub changed_by: ChangedBy,
+}
+
+/// Who made the change that made a file stale.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ChangedBy {
+    /// The latest patch Damaian wrote to this path after the stale patch was
+    /// created, from its `file_modified` audit event. `session_id` and
+    /// `session_title` are empty when that patch names no readable session.
+    #[serde(rename_all = "camelCase")]
+    Patch {
+        patch_id: String,
+        session_id: String,
+        session_title: String,
+        /// `u64`, not the engine's usual `u128`: serde cannot read a `u128`
+        /// back inside an internally tagged enum, and this is read back from
+        /// the session log.
+        at_ms: u64,
+    },
+    /// No Damaian patch wrote this path since: an editor, a command, `git`.
+    Outside,
+    /// The audit log is disabled, so Damaian cannot tell whether one of its
+    /// own patches made the change. Saying "outside Damaian" then would be a
+    /// guess presented as a fact.
+    Unknown,
+}
+
+/// One `file_modified` audit event for a path, as stale-patch attribution
+/// reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileModifiedEvent {
+    pub patch_id: String,
+    pub at_ms: u128,
+    /// The hash of what that patch wrote, empty for a deletion.
+    pub new_hash: String,
+}
+
 /// A selected file resolved against the working tree, with the exact content
 /// it would receive.
 struct PreparedFile<'patch> {
@@ -316,20 +376,12 @@ impl PatchEngine {
             .collect()
     }
 
-    /// Resolves the selected files, verifies they have not drifted since the
-    /// patch was generated, and computes the exact bytes each one would
-    /// receive. Shared by `apply_patch` and `preview_generated_secrets` so the
-    /// content the user is warned about is byte-for-byte the content that
-    /// would be written — including partial-hunk reconstruction.
-    ///
-    /// Does not touch disk beyond reading the current files.
-    fn prepare_files<'patch>(
-        &self,
-        root_path: impl AsRef<Path>,
+    /// The patch's files the caller selected, in patch order, refusing a
+    /// selection that names a file the patch does not have.
+    fn select_files<'patch>(
         patch: &'patch ProposedPatch,
         approved_paths: Option<&[String]>,
-        hunk_selection: Option<&HashMap<String, Vec<String>>>,
-    ) -> Result<PreparedApply<'patch>> {
+    ) -> Result<Vec<&'patch ProposedFilePatch>> {
         let selected_paths = approved_paths
             .map(|paths| paths.to_vec())
             .unwrap_or_else(|| patch.files.iter().map(|file| file.path.clone()).collect());
@@ -361,6 +413,128 @@ impl PatchEngine {
                 "Selected patch files were not found in the stored patch".to_string(),
             ));
         }
+        Ok(selected)
+    }
+
+    /// Checks every selected file against its base hash before anything is
+    /// written, and reports all the stale ones (spec 115 requirements 1–3).
+    ///
+    /// `attribute` turns one `file_modified` event (newest first) into who
+    /// changed the file, or `None` to look at the next older one: the patch
+    /// engine knows the audit log but not sessions or repositories, so the
+    /// orchestrator that does decides which event belongs to this repository
+    /// and names its session. The hash comparison itself is the same strict
+    /// equality the apply always used.
+    pub fn find_stale(
+        &self,
+        root_path: impl AsRef<Path>,
+        patch: &ProposedPatch,
+        approved_paths: Option<&[String]>,
+        attribute: &dyn Fn(&FileModifiedEvent, Option<&str>) -> Option<ChangedBy>,
+    ) -> Result<Option<StalePatch>> {
+        let mut stale = Vec::new();
+        for file in Self::select_files(patch, approved_paths)? {
+            let target = self.path_policy.resolve_for_write(&root_path, &file.path)?;
+            // Before reading: a stale restricted file's change would otherwise
+            // be described in a diff headed for the window and the model.
+            self.path_policy
+                .assert_not_restricted(&target.relative_path, false)?;
+            let current_content = read_existing(&target.absolute_path)?;
+            let current_hash = current_content.as_ref().map(sha256);
+            if current_hash == file.base_hash {
+                continue;
+            }
+            stale.push(StaleFile {
+                path: file.path.clone(),
+                change_diff: self.change_since(file, current_content.as_deref()),
+                changed_by: self.changed_by(patch, &file.path, current_hash.as_deref(), attribute),
+            });
+        }
+        Ok((!stale.is_empty()).then(|| StalePatch {
+            patch_id: patch.id.clone(),
+            files: stale,
+        }))
+    }
+
+    /// The redacted diff from the patch's base to `current`, or `None` when
+    /// the base cannot be rebuilt exactly.
+    fn change_since(&self, file: &ProposedFilePatch, current: Option<&str>) -> Option<String> {
+        let base = match &file.base_hash {
+            Some(base_hash) => rebuild_base(file, base_hash)?,
+            // The file did not exist when the patch was made.
+            None => String::new(),
+        };
+        let text = diff_file(&base, current.unwrap_or_default(), &file.path).text;
+        Some(self.scanner.redact(&text).text)
+    }
+
+    fn changed_by(
+        &self,
+        patch: &ProposedPatch,
+        path: &str,
+        current_hash: Option<&str>,
+        attribute: &dyn Fn(&FileModifiedEvent, Option<&str>) -> Option<ChangedBy>,
+    ) -> ChangedBy {
+        if !self.audit_log.is_enabled() {
+            return ChangedBy::Unknown;
+        }
+        let mut events = self
+            .audit_log
+            .read_events("file_modified")
+            .into_iter()
+            .filter(|event| event.get("resourcePath").map(String::as_str) == Some(path))
+            .filter_map(|event| {
+                let patch_id = event.get("patchId")?.clone();
+                let at_ms = event.get("timestampMs")?.parse::<u128>().ok()?;
+                Some(FileModifiedEvent {
+                    patch_id,
+                    at_ms,
+                    new_hash: event.get("newHash").cloned().unwrap_or_default(),
+                })
+            })
+            // Strictly after: an event at the patch's own millisecond was
+            // already on disk when its preview read the file.
+            .filter(|event| event.at_ms > patch.created_at_ms && event.patch_id != patch.id)
+            .collect::<Vec<_>>();
+        events.sort_by_key(|event| std::cmp::Reverse(event.at_ms));
+        events
+            .iter()
+            .find_map(|event| attribute(event, current_hash))
+            .unwrap_or(ChangedBy::Outside)
+    }
+
+    /// Resolves the selected files, verifies none has drifted since the patch
+    /// was generated, and computes the exact bytes each one would receive.
+    /// Shared by `apply_patch` and `preview_generated_secrets` so the content
+    /// the user is warned about is byte-for-byte the content that would be
+    /// written — including partial-hunk reconstruction.
+    ///
+    /// Every selected file is checked before any content is computed, and one
+    /// stale file refuses the whole selection (spec 115 requirement 2): a
+    /// patch's files usually depend on each other.
+    ///
+    /// Does not touch disk beyond reading the current files.
+    fn prepare_files<'patch>(
+        &self,
+        root_path: impl AsRef<Path>,
+        patch: &'patch ProposedPatch,
+        approved_paths: Option<&[String]>,
+        hunk_selection: Option<&HashMap<String, Vec<String>>>,
+    ) -> Result<PreparedApply<'patch>> {
+        // A caller of the bare engine has no sessions to name, so a Damaian
+        // patch is attributed by its id alone.
+        let by_patch_id = |event: &FileModifiedEvent, _: Option<&str>| {
+            Some(ChangedBy::Patch {
+                patch_id: event.patch_id.clone(),
+                session_id: String::new(),
+                session_title: String::new(),
+                at_ms: u64::try_from(event.at_ms).unwrap_or(u64::MAX),
+            })
+        };
+        if let Some(report) = self.find_stale(&root_path, patch, approved_paths, &by_patch_id)? {
+            return Err(ClientError::PatchStale(Box::new(report)));
+        }
+        let selected = Self::select_files(patch, approved_paths)?;
 
         let mut files = Vec::new();
         // Per file, the hunk ids present in the patch but excluded by the
@@ -372,12 +546,17 @@ impl PatchEngine {
             self.path_policy
                 .assert_not_restricted(&target.relative_path, false)?;
             let current_content = read_existing(&target.absolute_path)?;
-            let current_hash = current_content.as_ref().map(sha256);
-            if current_hash != file.base_hash {
-                return Err(ClientError::PatchConflict(format!(
-                    "Target file changed after patch generation: {}",
-                    file.path
-                )));
+            // Checked again on the content this loop will build from, so the
+            // write can never rest on a read the stale check did not make.
+            if current_content.as_ref().map(sha256) != file.base_hash {
+                return Err(ClientError::PatchStale(Box::new(StalePatch {
+                    patch_id: patch.id.clone(),
+                    files: vec![StaleFile {
+                        path: file.path.clone(),
+                        change_diff: self.change_since(file, current_content.as_deref()),
+                        changed_by: ChangedBy::Outside,
+                    }],
+                })));
             }
 
             let content_to_write = if file.status == "deleted" {
@@ -825,6 +1004,46 @@ fn refuse_copied_placeholders(path: &str, old_content: &str, new_content: &str) 
         }
     }
     Ok(())
+}
+
+/// The file as it was when the patch was made, rebuilt by undoing the patch's
+/// hunks on its `new_content`, or `None` unless it hashes to `base_hash`.
+///
+/// A stored patch keeps no base content. Its hunks hold the old side of every
+/// changed region, but their text may be redacted, and a line's ending is not
+/// stored, so the result is only trusted when its hash proves it exact.
+fn rebuild_base(file: &ProposedFilePatch, base_hash: &str) -> Option<String> {
+    let new_lines = file.new_content.split_inclusive('\n').collect::<Vec<_>>();
+    let mut base = String::new();
+    let mut cursor = 0usize;
+    for hunk in &file.hunks {
+        let end = hunk.new_start.checked_add(hunk.new_lines)?;
+        if hunk.new_start < cursor || end > new_lines.len() {
+            return None;
+        }
+        new_lines[cursor..hunk.new_start]
+            .iter()
+            .for_each(|line| base.push_str(line));
+        for line in hunk.lines.iter().filter(|line| line.tag != "insert") {
+            base.push_str(&line.text);
+            base.push('\n');
+        }
+        cursor = end;
+    }
+    new_lines[cursor..]
+        .iter()
+        .for_each(|line| base.push_str(line));
+    if sha256(&base) == base_hash {
+        return Some(base);
+    }
+    // The base's last line may have had no newline; a hunk line does not say.
+    if base.ends_with('\n') {
+        base.pop();
+        if sha256(&base) == base_hash {
+            return Some(base);
+        }
+    }
+    None
 }
 
 fn read_existing(path: &Path) -> Result<Option<String>> {
