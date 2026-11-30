@@ -80,6 +80,12 @@ pub enum CompletionReasonCode {
     RequiredCheckMissing,
     /// A required check ran and did not pass.
     RequiredCheckFailed,
+    /// A required check could not run or finish in this environment
+    /// ([`CheckOutcome::Environment`]): a timeout, a missing tool, a stop. It
+    /// says nothing about whether the check passes (spec 114 D2). Reports
+    /// written before spec 114 carry [`Self::RequiredCheckFailed`] for this and
+    /// keep it; nothing rewrites them.
+    RequiredCheckCouldNotRun,
     /// A required check ran, but the files it covered have changed since.
     RequiredCheckStale,
     /// A required check was skipped for a reason other than an explicit user
@@ -98,6 +104,7 @@ impl CompletionReasonCode {
             Self::PendingDecision => "pending_decision",
             Self::RequiredCheckMissing => "required_check_missing",
             Self::RequiredCheckFailed => "required_check_failed",
+            Self::RequiredCheckCouldNotRun => "required_check_could_not_run",
             Self::RequiredCheckStale => "required_check_stale",
             Self::RequiredCheckSkipped => "required_check_skipped",
         }
@@ -439,7 +446,7 @@ impl CompletionGateReport {
                     CheckOutcome::Ran { .. } if passing(run) => {}
                     CheckOutcome::Environment { termination } => {
                         reasons.push(CompletionReason {
-                            code: CompletionReasonCode::RequiredCheckFailed,
+                            code: CompletionReasonCode::RequiredCheckCouldNotRun,
                             explanation: format!(
                                 "Required check {} could not run: {}.",
                                 check.label(),

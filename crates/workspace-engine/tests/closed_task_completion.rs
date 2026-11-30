@@ -438,6 +438,67 @@ fn a_started_verification_without_a_finish_blocks_on_its_own() {
     );
 }
 
+/// Spec 114 D2: a required check that could not run reads its own code, not
+/// `required_check_failed`, and lands under "Did not run or finish".
+#[test]
+fn an_environment_failure_of_a_required_check_reads_could_not_run() {
+    let task_id = "task_1";
+    let check = check("", "cargo test");
+    let plan = plan(
+        task_id,
+        vec![checked_step(
+            "implement",
+            "cargo test",
+            StepStatus::Completed,
+        )],
+    );
+    let report = evaluate(
+        task_id,
+        Some(&plan),
+        &state(&[
+            started(task_id, std::slice::from_ref(&check)),
+            VerificationEvent::Check {
+                task_id: task_id.to_string(),
+                check: check.clone(),
+                outcome: CheckOutcome::Environment {
+                    termination: workspace_engine::CheckTermination::MissingExecutable,
+                },
+                file_hashes: BTreeMap::new(),
+                generation: 0,
+            },
+            finished(task_id, VerificationOutcome::Failed),
+        ]),
+        None,
+        &BTreeMap::new(),
+    );
+
+    assert_eq!(
+        report.reason_codes(),
+        vec![CompletionReasonCode::RequiredCheckCouldNotRun]
+    );
+    assert_eq!(
+        CompletionReasonCode::RequiredCheckCouldNotRun.as_str(),
+        "required_check_could_not_run"
+    );
+    assert!(
+        report.reasons[0].explanation.contains("could not run"),
+        "{report:?}"
+    );
+    let groups = workspace_engine::group_completion_reasons(&report);
+    assert_eq!(groups.len(), 1, "{groups:?}");
+    assert_eq!(groups[0].label, "Did not run or finish");
+
+    // A report written before spec 114 keeps the code it was written with.
+    let old: CompletionGateReport = serde_json::from_str(
+        r#"{"taskId":"task_1","eligible":false,"reasons":[{"code":"required_check_failed","explanation":"Required check cargo test (repository root) could not run: the command was not found."}],"waivers":[]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        old.reason_codes(),
+        vec![CompletionReasonCode::RequiredCheckFailed]
+    );
+}
+
 #[test]
 fn a_complete_plan_with_a_passing_current_check_is_eligible() {
     let task_id = "task_1";

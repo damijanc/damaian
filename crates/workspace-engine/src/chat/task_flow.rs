@@ -18,7 +18,17 @@ impl ChatOrchestrator {
             .read_task_outcome(&task.session_id, &task.id)
             .ok()
             .flatten();
-        TaskControl::for_session_with_outcome(Some(task), report.as_ref(), outcome.as_ref())
+        let verification = self
+            .session_store
+            .task_verification_outcome(&task.session_id, &task.id)
+            .ok()
+            .flatten();
+        TaskControl::for_session_with_verification(
+            Some(task),
+            report.as_ref(),
+            outcome.as_ref(),
+            verification,
+        )
     }
 
     /// The live turn's presentation, with the decision it is waiting on read
@@ -41,6 +51,11 @@ impl ChatOrchestrator {
             Some(&task.id),
             outcome,
         );
+        // A failed task draws its Task outcome card only when it has reasons
+        // to show (spec 114 D4); the control decides that from its report.
+        if presentation.show_task_control && task.status == TaskStatus::Failed {
+            presentation.show_task_control = self.task_control_for(task).outcome_card;
+        }
         if !cancelled {
             presentation.pending_decision = TaskControlService::new(&self.session_store, None)
                 .pending_decision(&task.session_id, &task.id, &task.status)
@@ -161,10 +176,11 @@ impl ChatOrchestrator {
         Ok(())
     }
 
-    /// Continues an incomplete task as an explicit engine-authorized action
-    /// (spec 101 Task 3).
+    /// Continues an incomplete or failed task as an explicit engine-authorized
+    /// action (spec 101 Task 3; `failed` since spec 114 D4).
     ///
-    /// The target must still be the newest task, still be `incomplete`, and
+    /// The target must still be the newest task, still be `incomplete` or
+    /// `failed` (not at the repair limit), and
     /// still carry its completion report; the session must belong to the
     /// repository. The prompt is built here from the durable reasons and the
     /// optional user note, so a client never has to type "continue" or
@@ -199,24 +215,25 @@ impl ChatOrchestrator {
             .read_tasks(session_id)?
             .into_iter()
             .last();
-        if !latest
+        let Some(source_status) = latest
             .as_ref()
-            .is_some_and(|task| task.id == task_id && task.status == TaskStatus::Incomplete)
-        {
+            .filter(|task| task.id == task_id && continuable_status(&task.status))
+            .map(|task| task.status.clone())
+        else {
             return Err(ClientError::InvalidInput(
-                "The task is no longer the newest incomplete task".to_string(),
+                "The task is no longer the newest incomplete task or failed task".to_string(),
             ));
-        }
+        };
         let Some(report) = self
             .session_store
             .read_completion_report(session_id, task_id)?
         else {
             return Err(ClientError::InvalidInput(
-                "The incomplete task has no recorded completion report".to_string(),
+                "The task has no recorded completion report".to_string(),
             ));
         };
         let plan = self.session_store.read_task_plan(session_id, task_id)?;
-        let prompt = continuation_prompt(&report, plan.as_ref(), note);
+        let prompt = continuation_prompt_for(&source_status, &report, plan.as_ref(), note);
         let Some(continued) = self.session_store.continue_incomplete_task(
             session_id,
             task_id,
@@ -227,7 +244,9 @@ impl ChatOrchestrator {
         )?
         else {
             return Err(ClientError::InvalidInput(
-                "The task is no longer the newest incomplete task".to_string(),
+                "The task is no longer the newest incomplete task or failed task, or its \
+                 verification ended at the repair limit"
+                    .to_string(),
             ));
         };
         let reasons = report

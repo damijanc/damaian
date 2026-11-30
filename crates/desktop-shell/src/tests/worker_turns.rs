@@ -1451,6 +1451,105 @@ fn continuing_an_incomplete_task_through_the_route_carries_plan_and_reasons() {
     );
 }
 
+/// Spec 114 Task 3: the same route continues a `failed` task (the engine
+/// accepts it; the route filters on no status), refuses a stale second click,
+/// and refuses a failed task whose verification ended at the repair limit.
+#[test]
+fn continuing_a_failed_task_through_the_route_and_refusing_a_stale_one() {
+    isolated_data_dir();
+    let repo = fixture("continue-failed-route");
+    let seed = |name: &str, outcome: workspace_engine::VerificationOutcome| {
+        let session = store()
+            .create_session(&workspace_engine::hash::repository_id_for_root(&repo), name)
+            .unwrap()
+            .id;
+        let task = store()
+            .create_task(&session, "Fix the parser", "mock", "mock")
+            .unwrap();
+        store()
+            .append_verification_event(
+                &session,
+                &workspace_engine::VerificationEvent::Finished {
+                    task_id: task.id.clone(),
+                    outcome,
+                },
+            )
+            .unwrap();
+        store()
+            .update_task_status_with_completion(
+                &task,
+                TaskStatus::Failed,
+                &CompletionGateReport {
+                    task_id: task.id.clone(),
+                    eligible: false,
+                    reasons: vec![CompletionReason {
+                        code: CompletionReasonCode::RequiredCheckFailed,
+                        explanation:
+                            "Required check cargo test (repository root) failed: exit code 101."
+                                .to_string(),
+                    }],
+                    waivers: Vec::new(),
+                    accepted_failures: Vec::new(),
+                },
+            )
+            .unwrap();
+        (session, task.id)
+    };
+    let form_for = |session: &str, task: &str| {
+        HashMap::from([
+            ("repo".to_string(), repo.to_string_lossy().to_string()),
+            ("session_id".to_string(), session.to_string()),
+            ("task_id".to_string(), task.to_string()),
+        ])
+    };
+
+    let (session, task) = seed("Failed", workspace_engine::VerificationOutcome::Failed);
+    let form = form_for(&session, &task);
+    let (events, _discard) = std::sync::mpsc::channel();
+    let adapter = MockModelAdapter::new("I will continue.");
+    let result = run_continue_task_request_with(&form, &CancelToken::new(), &events, &mut |_| {
+        Ok(Box::new(adapter.clone()))
+    })
+    .unwrap();
+    assert_ne!(result.task.id, task);
+    assert!(
+        result
+            .task
+            .user_prompt
+            .starts_with("Continue the task that failed."),
+        "{}",
+        result.task.user_prompt
+    );
+    assert!(
+        result.task.user_prompt.contains("Fails:\n- Required check"),
+        "{}",
+        result.task.user_prompt
+    );
+
+    let (events, _discard) = std::sync::mpsc::channel();
+    let refused = run_continue_task_request_with(&form, &CancelToken::new(), &events, &mut |_| {
+        Ok(Box::new(MockModelAdapter::new("unused")))
+    })
+    .unwrap_err();
+    assert!(refused.contains("newest incomplete task"), "{refused}");
+    assert_eq!(store().read_tasks(&session).unwrap().len(), 2);
+
+    let (session, task) = seed(
+        "At the limit",
+        workspace_engine::VerificationOutcome::RepairLimitExhausted,
+    );
+    let (events, _discard) = std::sync::mpsc::channel();
+    let refused = run_continue_task_request_with(
+        &form_for(&session, &task),
+        &CancelToken::new(),
+        &events,
+        &mut |_| Ok(Box::new(MockModelAdapter::new("unused"))),
+    )
+    .unwrap_err();
+    assert!(refused.contains("repair limit"), "{refused}");
+    assert_eq!(store().read_tasks(&session).unwrap().len(), 1);
+}
+
 /// Spec 100 repair: the route must reject a parent session from another
 /// repository before it builds an adapter or consumes the return.
 #[test]

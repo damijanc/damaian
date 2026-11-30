@@ -500,7 +500,8 @@ fn run_continue_repair_request(
         .map_err(|error| error.to_string())
 }
 
-/// Spec 101 Task 3: one explicit **Continue task** for an incomplete task.
+/// Spec 101 Task 3: one explicit **Continue task** for an incomplete task (or,
+/// since spec 114 D4, a failed one; the engine decides which it accepts).
 ///
 /// This route builds no prompt and chooses no task: it passes the optional note
 /// and the target id to the engine, which rebuilds the prompt from the durable

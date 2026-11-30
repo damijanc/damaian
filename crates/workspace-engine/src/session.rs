@@ -254,6 +254,13 @@ pub struct ConsumedWorkerReturn {
 /// Created by [`SessionStore::continue_incomplete_task`] in one locked batch
 /// with its carried plan. A crash after this point leaves one ordinary
 /// `Created` task for recovery; a refusal leaves no task at all.
+/// Whether **Continue task** may start from a task in `status`: an
+/// `incomplete` task (spec 101) or a `failed` one (spec 114 D4). Both need a
+/// completion report, which the caller compares exactly.
+pub fn continuable_status(status: &TaskStatus) -> bool {
+    matches!(status, TaskStatus::Incomplete | TaskStatus::Failed)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContinuedTask {
     pub task: Task,
@@ -3737,11 +3744,12 @@ impl SessionStore {
         self.append_session_event(&task.session_id, "plan_resumed", &payload)
     }
 
-    /// Carries an incomplete task's plan into a new run in one locked
-    /// transaction (spec 101 Task 3).
+    /// Carries an incomplete or failed task's plan into a new run in one
+    /// locked transaction (spec 101 Task 3; `failed` since spec 114 D4).
     ///
     /// The latest task must still be the named task, must still be
-    /// `incomplete`, and must carry the exact completion report the prompt was
+    /// `incomplete` or `failed` (and, when failed, its verification must not
+    /// have ended at the repair limit), and must carry the exact completion report the prompt was
     /// built from. Comparing the whole report under the lock is what refuses a
     /// second click, a stale browser control, or a request whose task was
     /// re-settled between rendering and clicking. The source plan is carried
@@ -3771,7 +3779,15 @@ impl SessionStore {
         let Some(source) = self.read_tasks(session_id)?.into_iter().last() else {
             return Ok(None);
         };
-        if source.id != source_task_id || source.status != TaskStatus::Incomplete {
+        if source.id != source_task_id || !continuable_status(&source.status) {
+            return Ok(None);
+        }
+        // At the repair limit, spec 96's Continue repair is the one action the
+        // engine offers (spec 114 D4), so this route does not open a second.
+        if source.status == TaskStatus::Failed
+            && self.task_verification_outcome(session_id, source_task_id)?
+                == Some(crate::verification::VerificationOutcome::RepairLimitExhausted)
+        {
             return Ok(None);
         }
         let Some(current_report) = self.read_completion_report(session_id, source_task_id)? else {
@@ -4426,6 +4442,20 @@ impl SessionStore {
             )));
         }
         Ok(events)
+    }
+
+    /// How `task_id`'s own last verification finished, if it ran one.
+    ///
+    /// The verification turn that settles a task `failed` writes its
+    /// `verification_finished` under that task's id, so this is the outcome
+    /// the task's Task outcome card describes (spec 114 D4).
+    pub fn task_verification_outcome(
+        &self,
+        session_id: &str,
+        task_id: &str,
+    ) -> Result<Option<crate::verification::VerificationOutcome>> {
+        let events = self.read_verification_events(session_id, &[task_id])?;
+        Ok(crate::verification::fold_verification(events.iter()).finished)
     }
 
     /// Every verification event in the session belonging to one of

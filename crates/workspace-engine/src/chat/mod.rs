@@ -71,7 +71,7 @@ use crate::request_preparation::{
 use crate::secret_scanner::SecretScanner;
 use crate::session::{
     CallModel, ChatMessage, HandedPlan, PendingApprovalRef, Session, SessionStore, Task,
-    TaskStatus, TaskUsage, validate_plan_approval,
+    TaskStatus, TaskUsage, continuable_status, validate_plan_approval,
 };
 use crate::stagnation::{RepairStall, detect_repair_stall, repair_state_entry};
 use crate::steering::TurnSteering;
@@ -79,7 +79,7 @@ use crate::task_budget::{
     TaskBudgetDimension, TaskBudgetPolicy, TaskBudgetReview, TaskExecutionBudget,
 };
 use crate::task_control::{
-    TaskControl, TaskControlService, TurnPresentation, continuation_prompt,
+    TaskControl, TaskControlService, TurnPresentation, continuation_prompt_for,
     turn_presentation_with_outcome,
 };
 use crate::task_outcomes::{

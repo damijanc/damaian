@@ -1423,3 +1423,297 @@ fn every_other_pause_link_reads_back_as_its_decision() {
         );
     }
 }
+
+// Spec 114 Task 3 (req 5, D2, D4): a failed task explains itself and can be
+// continued, except at the repair limit.
+
+/// A failed verification's gate report: one check fails, one did not run, and
+/// one is accepted as failing before the task.
+fn failed_report(task_id: &str) -> CompletionGateReport {
+    CompletionGateReport {
+        task_id: task_id.to_string(),
+        eligible: false,
+        reasons: vec![
+            CompletionReason {
+                code: CompletionReasonCode::RequiredCheckFailed,
+                explanation: "Required check cargo test (repository root) failed: exit code 101."
+                    .to_string(),
+            },
+            CompletionReason {
+                code: CompletionReasonCode::RequiredCheckCouldNotRun,
+                explanation:
+                    "Required check cargo clippy (repository root) could not run: it timed out."
+                        .to_string(),
+            },
+        ],
+        waivers: Vec::new(),
+        accepted_failures: vec![workspace_engine::CompletionAcceptance {
+            check: workspace_engine::CheckId::new("crates/b", "cargo test"),
+            provenance: workspace_engine::FailureProvenance::PreExisting,
+            explanation: "cargo test (crates/b) still fails exactly as it did before this task."
+                .to_string(),
+        }],
+    }
+}
+
+/// A session whose newest task settled `failed` with `report`, its plan open,
+/// and (when given) its own verification finished with `outcome`.
+fn seed_failed(
+    engine: &WorkspaceEngine,
+    repo: &Path,
+    report_for: fn(&str) -> CompletionGateReport,
+    outcome: Option<workspace_engine::VerificationOutcome>,
+) -> (String, String) {
+    let store = &engine.session_store;
+    let session = store
+        .create_session(&repository_id_for_root(repo), "Failed task")
+        .unwrap();
+    let task = store
+        .create_task(&session.id, "Fix the parser", "mock", "mock")
+        .unwrap();
+    let mut plan = TaskPlan::new(&task.id, 0);
+    plan.steps = vec![step("fix", StepStatus::Completed)];
+    store.create_plan(&task, &plan).unwrap();
+    if let Some(outcome) = outcome {
+        store
+            .append_verification_event(
+                &session.id,
+                &workspace_engine::VerificationEvent::Finished {
+                    task_id: task.id.clone(),
+                    outcome,
+                },
+            )
+            .unwrap();
+    }
+    store
+        .update_task_status_with_completion(&task, TaskStatus::Failed, &report_for(&task.id))
+        .unwrap();
+    (session.id, task.id)
+}
+
+#[test]
+fn a_failed_task_names_its_cause_groups_its_reasons_and_offers_continue_task() {
+    let repo = temp_repo("failed-card");
+    let engine = engine_for(&repo);
+    let (session_id, task_id) = seed_failed(
+        &engine,
+        &repo,
+        failed_report,
+        Some(workspace_engine::VerificationOutcome::Failed),
+    );
+
+    let control = TaskControlService::new(&engine.session_store, Some(&repo))
+        .session_control(&session_id)
+        .unwrap()
+        .expect("a control for the newest task");
+    assert_eq!(control.status.as_deref(), Some("failed"));
+    assert_eq!(control.headline, "Task failed: a check fails");
+    assert!(control.outcome_card, "a failed task draws its card");
+    let groups: Vec<(&str, usize)> = control
+        .reason_groups
+        .iter()
+        .map(|group| (group.label.as_str(), group.items.len()))
+        .collect();
+    assert_eq!(
+        groups,
+        vec![
+            ("Fails", 1),
+            ("Did not run or finish", 1),
+            ("Not caused by this task", 1)
+        ]
+    );
+    assert_eq!(control.accepted_failures.len(), 1);
+    let action = control.primary_action.expect("Continue task");
+    assert_eq!(action.command, workspace_engine::TaskCommand::ContinueTask);
+    assert_eq!(action.label, "Continue task");
+    assert_eq!(action.task_id.as_deref(), Some(task_id.as_str()));
+
+    let json = serde_json::to_value(
+        TaskControlService::new(&engine.session_store, None)
+            .session_control(&session_id)
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(json["outcomeCard"], true);
+    assert_eq!(json["reasonGroups"][0]["kind"], "fails");
+    assert_eq!(json["reasonGroups"][1]["kind"], "not_finished");
+    assert_eq!(json["reasonGroups"][2]["kind"], "not_caused_by_task");
+    assert_eq!(json["acceptedFailures"][0]["provenance"], "pre_existing");
+
+    let presentation = workspace_engine::turn_presentation(&TaskStatus::Failed, false, false, None);
+    assert!(presentation.show_task_control);
+}
+
+#[test]
+fn a_failed_task_with_nothing_under_fails_is_not_verified() {
+    fn unfinished(task_id: &str) -> CompletionGateReport {
+        let mut report = failed_report(task_id);
+        report.reasons.remove(0);
+        report.accepted_failures.clear();
+        report
+    }
+    let repo = temp_repo("failed-unfinished");
+    let engine = engine_for(&repo);
+    let (session_id, _) = seed_failed(&engine, &repo, unfinished, None);
+    let control = TaskControlService::new(&engine.session_store, None)
+        .session_control(&session_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        control.headline,
+        "Task not verified: a check did not finish"
+    );
+    assert_eq!(control.reason_groups.len(), 1);
+    assert_eq!(control.reason_groups[0].label, "Did not run or finish");
+    assert!(control.primary_action.is_some());
+}
+
+#[test]
+fn a_failed_task_at_the_repair_limit_points_to_continue_repair_and_is_not_continued() {
+    let repo = temp_repo("failed-limit");
+    let engine = engine_for(&repo);
+    let (session_id, task_id) = seed_failed(
+        &engine,
+        &repo,
+        failed_report,
+        Some(workspace_engine::VerificationOutcome::RepairLimitExhausted),
+    );
+    let control = TaskControlService::new(&engine.session_store, None)
+        .session_control(&session_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(control.headline, "Task failed: a check fails");
+    assert!(control.primary_action.is_none(), "one primary per surface");
+    assert!(control.outcome_card, "the card is drawn without a button");
+    assert!(
+        control.detail.contains("Continue repair"),
+        "{}",
+        control.detail
+    );
+
+    let before = engine.session_store.read_tasks(&session_id).unwrap().len();
+    let mut adapter = MockModelAdapter::new("Unused.");
+    let refused =
+        continue_task(&engine, &repo, &session_id, &task_id, None, &mut adapter).unwrap_err();
+    assert!(refused.to_string().contains("repair limit"), "{refused}");
+    assert_eq!(
+        engine.session_store.read_tasks(&session_id).unwrap().len(),
+        before,
+        "nothing is created"
+    );
+}
+
+#[test]
+fn a_failed_task_continues_with_its_grouped_reasons_and_a_stale_report_is_refused() {
+    let repo = temp_repo("failed-continue");
+    let engine = engine_for(&repo);
+    let (session_id, task_id) = seed_failed(
+        &engine,
+        &repo,
+        failed_report,
+        Some(workspace_engine::VerificationOutcome::Failed),
+    );
+
+    // The store compares the exact report under the lock: a control rendered
+    // for an older report is refused and writes nothing.
+    let mut stale = failed_report(&task_id);
+    stale.reasons.pop();
+    assert!(
+        engine
+            .session_store
+            .continue_incomplete_task(&session_id, &task_id, &stale, "Continue.", "mock", "mock")
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        engine.session_store.read_tasks(&session_id).unwrap().len(),
+        1
+    );
+
+    let mut adapter = MockModelAdapter::new("I will continue.");
+    let result = continue_task(
+        &engine,
+        &repo,
+        &session_id,
+        &task_id,
+        Some("Look at the parser first"),
+        &mut adapter,
+    )
+    .unwrap();
+    assert_ne!(result.task.id, task_id);
+    let prompt = &result.task.user_prompt;
+    assert!(
+        prompt.starts_with("Continue the task that failed."),
+        "{prompt}"
+    );
+    for expected in [
+        "Fails:\n- Required check cargo test (repository root) failed",
+        "Did not run or finish:\n- Required check cargo clippy",
+        "Not caused by this task:\n- cargo test (crates/b) still fails",
+        "Do not try to fix it as part of this task.",
+        "This continuation is not an approval",
+        "Look at the parser first",
+    ] {
+        assert!(
+            prompt.contains(expected),
+            "missing {expected:?} in {prompt}"
+        );
+    }
+    let resumed = log_events(&repo, &session_id)
+        .into_iter()
+        .any(|event| event["eventType"] == "plan_resumed");
+    assert!(resumed, "the failed task's plan is carried");
+
+    // The continuation now is the newest task, so a second click is refused.
+    let mut adapter = MockModelAdapter::new("Unused.");
+    let refused =
+        continue_task(&engine, &repo, &session_id, &task_id, None, &mut adapter).unwrap_err();
+    assert!(
+        refused.to_string().contains("newest incomplete task"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn an_incomplete_task_uses_the_same_grouping() {
+    let repo = temp_repo("incomplete-groups");
+    let engine = engine_for(&repo);
+    let (session_id, _) = seed_incomplete(&engine, &repo, "Grouped");
+    let control = TaskControlService::new(&engine.session_store, None)
+        .session_control(&session_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(control.headline, "Task incomplete");
+    assert!(control.outcome_card);
+    assert_eq!(control.reason_groups.len(), 1);
+    assert_eq!(control.reason_groups[0].label, "Work still open");
+    assert_eq!(
+        control.reason_groups[0].kind,
+        workspace_engine::TaskReasonGroupKind::OpenWork
+    );
+}
+
+#[test]
+fn a_failed_task_without_a_report_keeps_its_plain_outcome() {
+    let repo = temp_repo("failed-no-report");
+    let engine = engine_for(&repo);
+    let store = &engine.session_store;
+    let session = store
+        .create_session(&repository_id_for_root(&repo), "Provider error")
+        .unwrap();
+    let task = store
+        .create_task(&session.id, "Ask", "mock", "mock")
+        .unwrap();
+    store
+        .update_task_status(&task, TaskStatus::Failed, None)
+        .unwrap();
+    let control = TaskControlService::new(store, None)
+        .session_control(&session.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(control.headline, "Task failed");
+    assert!(!control.outcome_card);
+    assert!(control.primary_action.is_none());
+    assert!(control.reason_groups.is_empty());
+}

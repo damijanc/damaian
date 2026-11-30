@@ -15,10 +15,14 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::completion::{CompletionGateReport, CompletionReason, CompletionWaiver};
+use crate::completion::{
+    CompletionAcceptance, CompletionGateReport, CompletionReason, CompletionReasonCode,
+    CompletionWaiver,
+};
 use crate::error::{ClientError, Result};
 use crate::plan::{StepStatus, TaskPlan};
 use crate::session::{SessionStore, Task, TaskStatus};
+use crate::verification::VerificationOutcome;
 
 /// A running worker with no progress for this long says so. Presentation only;
 /// the engine never calls a worker dead or stuck from the absence of output.
@@ -560,6 +564,137 @@ pub struct TaskControl {
     /// no surface reconstructs it from `status` or a label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_outcome: Option<crate::task_outcomes::TaskTerminalOutcome>,
+    /// The report's accepted failures: required checks that still fail only
+    /// the way they did before this task (spec 106, 114). Named, never a pass.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted_failures: Vec<CompletionAcceptance>,
+    /// The report's reasons and accepted failures in the engine's groups
+    /// (spec 114 D4), in display order, empty groups left out. A renderer
+    /// prints the labels and items; it never groups `reasons` itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reason_groups: Vec<TaskReasonGroup>,
+    /// Whether an ordinary session draws the Task outcome card for this task
+    /// (spec 114 D4): an `incomplete` task, and a `failed` one with a
+    /// completion report. A failed task at the repair limit has a card with
+    /// no primary action, so a surface keys on this, not on `primaryAction`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outcome_card: bool,
+}
+
+/// The engine's groups for a task's completion facts (spec 114 D4).
+///
+/// They split "fails" from "did not run or finish", which share no remedy:
+/// one needs investigating, the other only running again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskReasonGroupKind {
+    /// A required check ran and failed.
+    Fails,
+    /// A required check or the verification has no current, finished result.
+    NotFinished,
+    /// Plan steps or a decision are still open. Not named by D4, which lists
+    /// only verification reasons; an `incomplete` task needs it.
+    OpenWork,
+    /// Accepted failures: failing as before this task, or passing when run
+    /// alone.
+    NotCausedByTask,
+}
+
+impl TaskReasonGroupKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fails => "fails",
+            Self::NotFinished => "not_finished",
+            Self::OpenWork => "open_work",
+            Self::NotCausedByTask => "not_caused_by_task",
+        }
+    }
+
+    /// The engine's label for the group.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fails => "Fails",
+            Self::NotFinished => "Did not run or finish",
+            Self::OpenWork => "Work still open",
+            Self::NotCausedByTask => "Not caused by this task",
+        }
+    }
+
+    /// The group a completion reason belongs to. Exhaustive, so a new reason
+    /// code has to be placed here explicitly.
+    pub fn for_reason(code: CompletionReasonCode) -> Self {
+        match code {
+            CompletionReasonCode::RequiredCheckFailed => Self::Fails,
+            CompletionReasonCode::RequiredCheckMissing
+            | CompletionReasonCode::RequiredCheckCouldNotRun
+            | CompletionReasonCode::RequiredCheckStale
+            | CompletionReasonCode::RequiredCheckSkipped
+            | CompletionReasonCode::VerificationDue
+            | CompletionReasonCode::VerificationUnfinished => Self::NotFinished,
+            CompletionReasonCode::OpenPlanSteps
+            | CompletionReasonCode::BlockedPlanSteps
+            | CompletionReasonCode::PendingDecision => Self::OpenWork,
+        }
+    }
+}
+
+/// One group of a task's completion facts, labelled by the engine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskReasonGroup {
+    pub kind: TaskReasonGroupKind,
+    pub label: String,
+    /// The engine's explanation sentences, in report order.
+    pub items: Vec<String>,
+}
+
+/// Groups a completion report's reasons and accepted failures (spec 114 D4).
+///
+/// Order: Fails, Did not run or finish, Work still open, Not caused by this
+/// task. Waivers are not grouped: the user declined those checks, and they
+/// stay in `waivers`.
+pub fn group_completion_reasons(report: &CompletionGateReport) -> Vec<TaskReasonGroup> {
+    const ORDER: [TaskReasonGroupKind; 4] = [
+        TaskReasonGroupKind::Fails,
+        TaskReasonGroupKind::NotFinished,
+        TaskReasonGroupKind::OpenWork,
+        TaskReasonGroupKind::NotCausedByTask,
+    ];
+    ORDER
+        .into_iter()
+        .filter_map(|kind| {
+            let items: Vec<String> = if kind == TaskReasonGroupKind::NotCausedByTask {
+                report
+                    .accepted_failures
+                    .iter()
+                    .map(|acceptance| acceptance.explanation.clone())
+                    .collect()
+            } else {
+                report
+                    .reasons
+                    .iter()
+                    .filter(|reason| TaskReasonGroupKind::for_reason(reason.code) == kind)
+                    .map(|reason| reason.explanation.clone())
+                    .collect()
+            };
+            (!items.is_empty()).then(|| TaskReasonGroup {
+                kind,
+                label: kind.label().to_string(),
+                items,
+            })
+        })
+        .collect()
+}
+
+impl TaskControl {
+    /// Fills the report-derived fields every surface carries alike.
+    fn with_report_facts(mut self, report: Option<&CompletionGateReport>) -> Self {
+        if let Some(report) = report {
+            self.accepted_failures = report.accepted_failures.clone();
+            self.reason_groups = group_completion_reasons(report);
+        }
+        self
+    }
 }
 
 impl TaskControl {
@@ -575,9 +710,38 @@ impl TaskControl {
         report: Option<&CompletionGateReport>,
         outcome: Option<&crate::task_outcomes::TaskTerminalOutcome>,
     ) -> Self {
+        Self::for_session_with_verification(task, report, outcome, None)
+    }
+
+    /// An ordinary session's view with the outcome of the task's own last
+    /// verification (spec 114 D4). A `failed` task whose verification ended
+    /// at the repair limit offers no primary action: spec 96's **Continue
+    /// repair** on the report is that surface's one action.
+    pub fn for_session_with_verification(
+        task: Option<&Task>,
+        report: Option<&CompletionGateReport>,
+        outcome: Option<&crate::task_outcomes::TaskTerminalOutcome>,
+        verification: Option<VerificationOutcome>,
+    ) -> Self {
         let Some(task) = task else {
             return Self::empty();
         };
+        let mut control = Self::session_control_for(task, report, outcome, verification)
+            .with_report_facts(report);
+        control.outcome_card = matches!(task.status, TaskStatus::Incomplete)
+            || (task.status == TaskStatus::Failed
+                && report.is_some()
+                && control.outcome == TaskOutcomeKind::Failed
+                && control.terminal_outcome.is_none());
+        control
+    }
+
+    fn session_control_for(
+        task: &Task,
+        report: Option<&CompletionGateReport>,
+        outcome: Option<&crate::task_outcomes::TaskTerminalOutcome>,
+        verification: Option<VerificationOutcome>,
+    ) -> Self {
         let reasons = report
             .map(|report| report.reasons.clone())
             .unwrap_or_default();
@@ -632,20 +796,14 @@ impl TaskControl {
                 show_round: false,
                 reasons,
                 waivers,
-                primary_action: Some(
-                    TaskAction::new(
-                        TaskCommand::ContinueTask,
-                        "Continue task",
-                        TaskActionInput::OptionalNote,
-                        Some("Add a note for the continuation (optional)".to_string()),
-                        TaskActionTransport::Stream,
-                    )
-                    .for_task(Some(&task.id)),
-                ),
+                primary_action: Some(continue_task_action(&task.id)),
                 board_action: None,
                 actions: Vec::new(),
                 composer: None,
                 terminal_outcome: outcome.cloned(),
+                accepted_failures: Vec::new(),
+                reason_groups: Vec::new(),
+                outcome_card: false,
             },
             TaskStatus::Complete => Self::terminal(
                 task,
@@ -669,17 +827,45 @@ impl TaskControl {
                 waivers,
                 None,
             ),
-            TaskStatus::Failed => Self::terminal(
-                task,
-                status,
-                TaskOutcomeKind::Failed,
-                WorkerDot::Failed,
-                "Task failed",
-                "The task did not complete.".to_string(),
-                reasons,
-                waivers,
-                None,
-            ),
+            TaskStatus::Failed => {
+                let Some(report) = report else {
+                    // A failure with no completion report (a provider error,
+                    // say) has no reasons to show and nothing to continue.
+                    return Self::terminal(
+                        task,
+                        status,
+                        TaskOutcomeKind::Failed,
+                        WorkerDot::Failed,
+                        "Task failed",
+                        "The task did not complete.".to_string(),
+                        reasons,
+                        waivers,
+                        None,
+                    );
+                };
+                let repair_limit = verification == Some(VerificationOutcome::RepairLimitExhausted);
+                let detail = if repair_limit {
+                    "Repair reached its retry limit. Continue repair on the verification report \
+                     tries one more repair."
+                } else {
+                    "Continuing it carries the same plan and these reasons into a new run."
+                };
+                let mut control = Self::terminal(
+                    task,
+                    status,
+                    TaskOutcomeKind::Failed,
+                    WorkerDot::Failed,
+                    failed_headline(report),
+                    detail.to_string(),
+                    reasons,
+                    waivers,
+                    None,
+                );
+                if !repair_limit {
+                    control.primary_action = Some(continue_task_action(&task.id));
+                }
+                control
+            }
             TaskStatus::ToolBudgetExhausted | TaskStatus::TokenBudgetExhausted => Self::terminal(
                 task,
                 status,
@@ -733,6 +919,9 @@ impl TaskControl {
                 actions: Vec::new(),
                 composer: None,
                 terminal_outcome: outcome.cloned(),
+                accepted_failures: Vec::new(),
+                reason_groups: Vec::new(),
+                outcome_card: false,
             },
         }
     }
@@ -745,6 +934,14 @@ impl TaskControl {
     /// A worker's view with the typed terminal outcome when the task stopped at
     /// an approved-task bound (spec 103 Task 6).
     pub fn for_worker_with_outcome(
+        facts: WorkerTaskFacts<'_>,
+        outcome: Option<&crate::task_outcomes::TaskTerminalOutcome>,
+    ) -> Self {
+        let report = facts.report;
+        Self::worker_control_for(facts, outcome).with_report_facts(report)
+    }
+
+    fn worker_control_for(
         facts: WorkerTaskFacts<'_>,
         outcome: Option<&crate::task_outcomes::TaskTerminalOutcome>,
     ) -> Self {
@@ -868,6 +1065,9 @@ impl TaskControl {
                 actions: vec![primary],
                 composer: None,
                 terminal_outcome: None,
+                accepted_failures: Vec::new(),
+                reason_groups: Vec::new(),
+                outcome_card: false,
             };
         }
 
@@ -907,6 +1107,9 @@ impl TaskControl {
                         .to_string(),
                 }),
                 terminal_outcome: outcome.cloned(),
+                accepted_failures: Vec::new(),
+                reason_groups: Vec::new(),
+                outcome_card: false,
             };
         }
 
@@ -942,6 +1145,9 @@ impl TaskControl {
                     placeholder: "Add a note: the worker reads it as it resumes".to_string(),
                 }),
                 terminal_outcome: outcome.cloned(),
+                accepted_failures: Vec::new(),
+                reason_groups: Vec::new(),
+                outcome_card: false,
             };
         }
 
@@ -965,6 +1171,9 @@ impl TaskControl {
                 actions: Vec::new(),
                 composer: None,
                 terminal_outcome: outcome.cloned(),
+                accepted_failures: Vec::new(),
+                reason_groups: Vec::new(),
+                outcome_card: false,
             };
         }
 
@@ -988,6 +1197,9 @@ impl TaskControl {
                 actions: Vec::new(),
                 composer: None,
                 terminal_outcome: outcome.cloned(),
+                accepted_failures: Vec::new(),
+                reason_groups: Vec::new(),
+                outcome_card: false,
             };
         }
 
@@ -1011,6 +1223,9 @@ impl TaskControl {
                 actions: Vec::new(),
                 composer: None,
                 terminal_outcome: outcome.cloned(),
+                accepted_failures: Vec::new(),
+                reason_groups: Vec::new(),
+                outcome_card: false,
             };
         }
 
@@ -1034,6 +1249,9 @@ impl TaskControl {
                 actions: Vec::new(),
                 composer: Some(composer_for(continue_message_action())),
                 terminal_outcome: outcome.cloned(),
+                accepted_failures: Vec::new(),
+                reason_groups: Vec::new(),
+                outcome_card: false,
             };
         }
 
@@ -1070,6 +1288,9 @@ impl TaskControl {
                 actions: Vec::new(),
                 composer: Some(composer_for(continue_message_action())),
                 terminal_outcome: outcome.cloned(),
+                accepted_failures: Vec::new(),
+                reason_groups: Vec::new(),
+                outcome_card: false,
             };
         }
 
@@ -1101,6 +1322,9 @@ impl TaskControl {
                 placeholder: "Message the worker".to_string(),
             }),
             terminal_outcome: outcome.cloned(),
+            accepted_failures: Vec::new(),
+            reason_groups: Vec::new(),
+            outcome_card: false,
         }
     }
 
@@ -1206,6 +1430,9 @@ impl TaskControl {
             actions: Vec::new(),
             composer: Some(composer_for(action)),
             terminal_outcome: None,
+            accepted_failures: Vec::new(),
+            reason_groups: Vec::new(),
+            outcome_card: false,
         })
     }
 
@@ -1240,6 +1467,9 @@ impl TaskControl {
             actions: Vec::new(),
             composer: None,
             terminal_outcome,
+            accepted_failures: Vec::new(),
+            reason_groups: Vec::new(),
+            outcome_card: false,
         }
     }
 
@@ -1263,6 +1493,9 @@ impl TaskControl {
             actions: Vec::new(),
             composer: None,
             terminal_outcome: None,
+            accepted_failures: Vec::new(),
+            reason_groups: Vec::new(),
+            outcome_card: false,
         }
     }
 
@@ -1315,6 +1548,9 @@ pub fn returned_task_control_with_outcome(
             actions: Vec::new(),
             composer: None,
             terminal_outcome: outcome.cloned(),
+            accepted_failures: Vec::new(),
+            reason_groups: Vec::new(),
+            outcome_card: false,
         };
     };
     let task = Task {
@@ -1330,6 +1566,7 @@ pub fn returned_task_control_with_outcome(
     let mut control = TaskControl::for_session_with_outcome(Some(&task), report, outcome);
     control.task_id = None;
     control.primary_action = None;
+    control.outcome_card = false;
     control
 }
 
@@ -1350,22 +1587,46 @@ pub fn continuation_prompt(
     plan: Option<&TaskPlan>,
     note: Option<&str>,
 ) -> String {
-    let mut prompt = String::from(
-        "Continue the task that ended incomplete. The completion gate recorded these facts:\n",
-    );
-    for reason in &report.reasons {
-        prompt.push_str(&format!("- {}\n", reason.explanation));
+    continuation_prompt_for(&TaskStatus::Incomplete, report, plan, note)
+}
+
+/// [`continuation_prompt`] for a task that settled `status`: `incomplete`, or
+/// `failed` since spec 114 D4. The facts are listed under the engine's reason
+/// groups ([`group_completion_reasons`]), so a continuation reads "fails"
+/// apart from "did not run or finish" the way the Task outcome card does.
+pub fn continuation_prompt_for(
+    status: &TaskStatus,
+    report: &CompletionGateReport,
+    plan: Option<&TaskPlan>,
+    note: Option<&str>,
+) -> String {
+    let ended = if *status == TaskStatus::Failed {
+        "failed"
+    } else {
+        "ended incomplete"
+    };
+    let mut prompt =
+        format!("Continue the task that {ended}. The completion gate recorded these facts:\n");
+    for group in group_completion_reasons(report) {
+        prompt.push_str(&format!("{}:\n", group.label));
+        for item in &group.items {
+            // A failure the task started with is stated as such, so a
+            // continuation does not spend itself "repairing" something it did
+            // not break.
+            if group.kind == TaskReasonGroupKind::NotCausedByTask {
+                prompt.push_str(&format!(
+                    "- {item} Do not try to fix it as part of this task.\n"
+                ));
+            } else {
+                prompt.push_str(&format!("- {item}\n"));
+            }
+        }
     }
-    for waiver in &report.waivers {
-        prompt.push_str(&format!("- {}\n", waiver.explanation));
-    }
-    // A failure the task started with is stated as such, so a continuation
-    // does not spend itself "repairing" something it did not break.
-    for acceptance in &report.accepted_failures {
-        prompt.push_str(&format!(
-            "- {} Do not try to fix it as part of this task.\n",
-            acceptance.explanation
-        ));
+    if !report.waivers.is_empty() {
+        prompt.push_str("Declined by you:\n");
+        for waiver in &report.waivers {
+            prompt.push_str(&format!("- {}\n", waiver.explanation));
+        }
     }
     if report.reasons.is_empty() && report.waivers.is_empty() {
         prompt.push_str("- The task was not closed.\n");
@@ -1546,7 +1807,19 @@ pub fn turn_presentation_with_outcome(
             pending_decision: None,
             worker_suggestion: None,
         },
-        TaskStatus::Failed | TaskStatus::UnknownExternalOutcome => TurnPresentation {
+        // A failed task shows its Task outcome card (spec 114 D4). The
+        // orchestrator clears this when the task has no completion report,
+        // which this function does not see.
+        TaskStatus::Failed => TurnPresentation {
+            indicator_state: TurnIndicatorState::Failed,
+            paused: false,
+            show_task_control: true,
+            stop_notice: None,
+            terminal_outcome,
+            pending_decision: None,
+            worker_suggestion: None,
+        },
+        TaskStatus::UnknownExternalOutcome => TurnPresentation {
             indicator_state: TurnIndicatorState::Failed,
             paused: false,
             show_task_control: false,
@@ -1661,10 +1934,14 @@ impl<'a> TaskControlService<'a> {
             .session_store
             .read_completion_report(session_id, &task.id)?;
         let outcome = self.session_store.read_task_outcome(session_id, &task.id)?;
-        Ok(Some(TaskControl::for_session_with_outcome(
+        let verification = self
+            .session_store
+            .task_verification_outcome(session_id, &task.id)?;
+        Ok(Some(TaskControl::for_session_with_verification(
             Some(&task),
             report.as_ref(),
             outcome.as_ref(),
+            verification,
         )))
     }
 
@@ -1803,6 +2080,37 @@ fn continue_message_action() -> TaskAction {
     )
 }
 
+/// An ordinary session's **Continue task** for `task_id` (spec 101 Task 3;
+/// spec 114 D4 for a failed task).
+fn continue_task_action(task_id: &str) -> TaskAction {
+    TaskAction::new(
+        TaskCommand::ContinueTask,
+        "Continue task",
+        TaskActionInput::OptionalNote,
+        Some("Add a note for the continuation (optional)".to_string()),
+        TaskActionTransport::Stream,
+    )
+    .for_task(Some(task_id))
+}
+
+/// A failed task's headline names the cause (spec 114 D4). A verification
+/// settles `failed` only because a check failed, so "a check fails" is the
+/// default; "not verified" is said only when nothing under **Fails** remains
+/// and something did not run or finish.
+fn failed_headline(report: &CompletionGateReport) -> &'static str {
+    let has = |group: TaskReasonGroupKind| {
+        report
+            .reasons
+            .iter()
+            .any(|reason| TaskReasonGroupKind::for_reason(reason.code) == group)
+    };
+    if !has(TaskReasonGroupKind::Fails) && has(TaskReasonGroupKind::NotFinished) {
+        "Task not verified: a check did not finish"
+    } else {
+        "Task failed: a check fails"
+    }
+}
+
 fn composer_for(action: TaskAction) -> TaskComposer {
     let placeholder = action
         .placeholder
@@ -1900,6 +2208,9 @@ impl TaskControl {
             actions: Vec::new(),
             composer: None,
             terminal_outcome: outcome.cloned(),
+            accepted_failures: Vec::new(),
+            reason_groups: Vec::new(),
+            outcome_card: false,
         }
     }
 }
