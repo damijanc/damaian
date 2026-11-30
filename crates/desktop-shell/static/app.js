@@ -8975,7 +8975,17 @@ function createReattachedApprovalCard(approval) {
       createPatchPreview(approval.payload, repo(), {
         // A patch is answered per file and can end up part applied and part
         // rejected, so "resolved" is the only honest single word for it.
-        onResolved: () => resolveReattachedApproval(approval, "resolved"),
+        onResolved: () => {
+          settlePendingDecision(wrapper);
+          resolveReattachedApproval(approval, "resolved");
+        },
+        // Spec 115: the engine superseded it, so it is no longer waiting.
+        // Closing it out also drops it from `reattachedApprovals`, which would
+        // otherwise redraw it with Apply when the session is opened again.
+        onSuperseded: () => {
+          note.textContent = "Its files changed since it was made, so it no longer applies.";
+          return resolveReattachedApproval(approval, "superseded");
+        },
       }),
     );
   }
@@ -14805,7 +14815,9 @@ function setPendingDecision(message, card, decision, mount = card) {
 // not clear a decision some later turn raised.
 function settlePendingDecision(card = null) {
   if (!pendingDecision) return;
-  if (card && pendingDecision.card !== card) return;
+  // A reattached approval's pending card is the recovery card around it, and
+  // the inner card settles itself (spec 115: a stale patch it superseded).
+  if (card && pendingDecision.card !== card && !pendingDecision.card?.contains(card)) return;
   if (pendingDecision.frame) pendingDecision.frame.dataset.waiting = "false";
   if (pendingDecision.planMessage) markPlanWaiting(pendingDecision.planMessage, false);
   if (pendingDecision.home) unobserveStatusHome(pendingDecision.home);
@@ -16170,12 +16182,22 @@ function createSupersededPatchRecord(record) {
 // proposed it, or at the end of the log when that bubble is not drawn.
 function renderSupersededPatches(records) {
   const log = $("chat-log");
+  // The last record placed after each bubble, so several keep their order.
+  const placed = new Map();
   (records || []).forEach((record) => {
     const bubble = [...log.querySelectorAll(".message.assistant")].findLast(
       (entry) => entry.dataset.taskId === record.taskId,
     );
-    const target = bubble?.querySelector(".message-body") || log;
-    target.append(createSupersededPatchRecord(record));
+    const element = createSupersededPatchRecord(record);
+    if (!bubble) {
+      log.append(element);
+      return;
+    }
+    // After the bubble, never inside its body: a loaded message's body is
+    // re-rendered once `/api/render-markdown` answers (`finalizeChatMessage`
+    // replaces its innerHTML), which wiped a record appended there.
+    (placed.get(bubble) || bubble).after(element);
+    placed.set(bubble, element);
   });
 }
 
@@ -16183,7 +16205,7 @@ function renderSupersededPatches(records) {
 // after a crash: the task it belonged to has to be closed out, or the next
 // launch offers the same patch again. See
 // docs/specs/45_crash_recovery_prompt.md §5.7.
-function createPatchPreview(payload, patchRepo, { onResolved = null } = {}) {
+function createPatchPreview(payload, patchRepo, { onResolved = null, onSuperseded = null } = {}) {
   const state = {
     patchId: payload.patchId,
     initialFileCount: (payload.files || []).length,
@@ -16622,7 +16644,10 @@ function createPatchPreview(payload, patchRepo, { onResolved = null } = {}) {
     wrapper.insertBefore(notice, list);
     settlePendingDecision(wrapper);
     actions.remove();
-    void requestRework();
+    // A reattached card closes its turn out first: that route takes the
+    // session's lane too, and run alongside the rework it made the rework's
+    // request answer "already working".
+    void Promise.resolve(onSuperseded?.()).then(requestRework);
   }
 
   let staleStatus = null;

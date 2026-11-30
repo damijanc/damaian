@@ -47,7 +47,7 @@ coding agents are in [AGENTS.md](../AGENTS.md).
 | Worktrees left over after a crash | [Leftover worktrees after a crash](#leftover-worktrees-after-a-crash) |
 | Rewind did not restore a file, or reports a conflict | [Checkpoints and rewind](#checkpoints-and-rewind) |
 | The assistant replies but never proposes a patch | [The assistant replies but never proposes a patch](#the-assistant-replies-but-never-proposes-a-patch) |
-| Applying a patch fails with a conflict | [Patch apply fails with a conflict](#patch-apply-fails-with-a-conflict) |
+| Applying a patch fails with a conflict, "Target file changed after patch generation", or a card reads **Changed since — reworked** | [Patch apply fails with a conflict](#patch-apply-fails-with-a-conflict) |
 | A patch is refused as modifying a protected task path, and there is no panel to change it | [A patch was refused because a task path is protected](#a-patch-was-refused-because-a-task-path-is-protected) |
 | A session or worker is missing from the sidebar or the Workers board | [A session is missing from the sidebar](#a-session-is-missing-from-the-sidebar) |
 | A plan was declined with changes, but no revised plan came back | [Declining a plan with changes](#declining-a-plan-with-changes) |
@@ -934,7 +934,7 @@ Event types grouped by what they tell you:
 | Worker suggestion | `worker_suggested` |
 | Plan review | `plan_review_decision` |
 | Pending decisions | `pending_decision_superseded` ([An older decision card is gone](#an-older-decision-card-is-gone)) |
-| Patches | `patch_proposed`, `edit_patch_ready_for_approval`, `edit_failed`, `patch_applied`, `patch_hunks_rejected`, `patch_rollback_started`, `patch_rolled_back`, `stored_patch_applied`, `stored_patch_files_rejected`, `stored_patch_rejected`, `stored_patch_rolled_back` |
+| Patches | `patch_proposed`, `edit_patch_ready_for_approval`, `edit_failed`, `patch_applied`, `patch_hunks_rejected`, `patch_rollback_started`, `patch_rolled_back`, `stored_patch_applied`, `stored_patch_files_rejected`, `stored_patch_rejected`, `stored_patch_rolled_back`, `patch_superseded` ([Patch apply fails with a conflict](#patch-apply-fails-with-a-conflict)) |
 | Commands | `command_proposed`, `command_proposal_stored`, `command_executed`, `stored_command_executed`, `stored_command_rejected`, `command_allowlisted`, `command_rule_override`, `repository_allowlist_migrated` |
 | Files & repo | `file_read`, `file_modified`, `file_restored`, `directory_listed`, `content_searched`, `repository_indexed`, `repository_map_rebuilt`, `symbol_index_rebuilt`, `git_status_read`, `git_diff_read`, `git_log_read`, `git_worktrees_listed` |
 | Checkpoints | `checkpoint_created`, `checkpoint_creation_failed`, `checkpoint_files_skipped`, `checkpoint_paths_added`, `checkpoint_restored`, `checkpoint_conflicted`, `checkpoint_cleanup` |
@@ -1194,7 +1194,7 @@ Event types: `session_created`, `session_renamed`, `task_created`,
 `session_mode_set`, `web_diagnostic_recorded`, `finding_recorded`,
 `finding_status_changed`, `worker_spawned`, `worker_returned`,
 `worker_return_consumed`, `worker_plan_handed`, `session_archived`,
-`session_unarchived`, `plan_changes_requested`.
+`session_unarchived`, `plan_changes_requested`, `patch_superseded`.
 
 Every event carries a monotonic `seq`. Events written before that field existed
 are numbered by line order on read, which is their append order, so old
@@ -3054,10 +3054,60 @@ Usually one of three things, distinguishable from the logs:
 
 ### Patch apply fails with a conflict
 
-`ClientError::PatchConflict` means file hashes changed between preview and
-apply — the file was edited after the diff was generated. This check is a
-product guarantee, not a bug. Regenerate the proposal. Pre-edit copies for
-already-applied patches are under `rollback/<patch-id>/`.
+A file a patch targets changed between its preview and the apply — another
+session's patch was applied to it, or an editor, a command or `git` changed
+it. Refusing the apply is a product guarantee, not a bug: nothing in that apply
+is written, including the selected files that are still current.
+
+**The old toast.** Before spec 115 the card toasted the engine's raw message,
+"Target file changed after patch generation: <path>", on every **Apply**, and
+the only way out was **Reject**. Now the card shows a notice (**Changed since —
+reworked**), names each changed file and what changed it, and starts a rework
+in the patch's session; the new patch needs its own **Apply**
+([User Guide](USER_GUIDE.md#when-the-files-changed-after-the-preview)). The
+same text is still the `error` of the response and what `damaian apply-patch`
+prints, because the error's message did not change: only its type
+(`ClientError::PatchStale`, code `patch_stale`) and what the window does with
+it. `/api/apply-patch` answers it with HTTP 409 and `staleFiles`. If you still
+see the toast, the window is older than the shell, or the error was another
+conflict (below).
+
+**The record.** The first refused apply marks the patch `superseded` (the
+`STATUS` field of `patches/pending/<patch-id>.dpatch`). It is not a rejection:
+it never reattaches after a restart and is not offered for a commit. It writes once:
+
+- an audit event `patch_superseded` with `taskId`, `patchId` and `files` (the
+  changed paths, comma-separated);
+- a session event `patch_superseded` with `taskId`, `patchId`, `paths` and
+  `files`, each with its `path`, `changeDiff` (redacted, or `null` when the base
+  could not be rebuilt) and `changedBy`. A one-shot proposal's event is also
+  written to the chat session it was asked from. A reload draws the record from
+  this event.
+
+```bash
+jq -c 'select(.eventType=="patch_superseded")' "$SESSION_FILE"
+grep '"patch_superseded"' "$DATA_DIR/audit/events.jsonl"
+```
+
+**`changedBy`** is the latest `file_modified` audit event for the path after the
+patch was made, when it belongs to a session of this repository or wrote the
+file's current content: `{"kind":"patch", "patchId", "sessionId",
+"sessionTitle", "atMs"}`. With no such event it is `outside` ("changed outside
+Damaian"). When the audit log is disabled (`audit_enabled = false`) Damaian
+cannot tell, so it is `unknown` ("by what is unknown (the audit log is off)"),
+not `outside`.
+
+**Other conflicts.** These keep the plain error shape:
+
+- `Patch <id> was superseded because its files changed after its preview` — an
+  apply of a superseded patch whose files match again. Apply the rework's patch
+  instead.
+- `Patch file already applied: <path>` — that file of the patch was applied
+  earlier; decide the patch's other files.
+- `Target file changed since the patch was applied, refusing rollback` — a
+  rollback, unchanged by spec 115.
+
+Pre-edit copies for already-applied patches are under `rollback/<patch-id>/`.
 
 ### An `edit_file` proposal is refused
 

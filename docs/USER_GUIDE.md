@@ -1043,9 +1043,30 @@ Use the conversation box to request file changes.
 3. Keep checked only the files you want to act on. Each file's hunks have their own checkboxes, so you can also leave out part of a file.
 4. Select **Apply N** to write the checked changes, or **Reject** to record the checked files as rejected without changing the workspace.
 
-Damaian checks file hashes before applying a stored patch. If a target file changed after preview, that file is blocked instead of overwriting newer local work.
+Damaian checks file hashes before applying a stored patch. If a target file changed after preview, nothing is overwritten; see [When the files changed after the preview](#when-the-files-changed-after-the-preview).
 
 Once every file of a patch is applied or rejected, the card drops **Apply N** and **Reject** and its header says what happened, for example **1 applied · 1 rejected**. A proposal that would change nothing, because every file already holds the proposed content, is never shown: the assistant is told the patch changes nothing and carries on. A file that is unchanged beside real changes is left out of the patch. During automatic repair after a failed check, a repair that repeats what is already on disk is instead reported as **Repair stalled**.
+
+### When the files changed after the preview
+
+A patch is made against the files as they were when it was proposed. If one of them changes before you apply it — you applied another session's patch to the same file, edited it yourself, or a command or `git` changed it — **Apply N** writes nothing. Not even the files that are still current are written: a patch's files usually depend on each other.
+
+The card then becomes a record instead of a decision:
+
+- Its header reads **Changed since — reworked**, and **Apply N** and **Reject** are gone. The patch is *superseded*, which is not the same as rejecting it.
+- A notice lists each file that changed and by what: "changed by the patch you applied in *Add a pause and difficulty…* at 09:16", "changed outside Damaian", or, when the audit log is off, "by what is unknown". **Show the change** opens the change made to the file since the patch was proposed; when Damaian cannot rebuild it, the notice says "The change cannot be shown."
+- The prompt box is free again.
+
+On the same click, Damaian starts a rework in the patch's own session. The turn opens with Damaian's message saying which file changed and that it is reworking the change against the current file, and the model is given the old patch's intent and what changed since. It normally ends in a **new patch card**. That new patch is not applied by your click on the old one: review it and select its own **Apply N**. If the new patch's files change before you apply it, the same thing happens again on that click; nothing is reworked without a click.
+
+When the rework cannot start, the notice says why and offers **Rework now**, which tries again:
+
+- the session is in Ask, Plan or Review mode, or the permission profile does not allow a patch (switch the mode first, then select **Rework now**);
+- the session became busy with other work before the rework could start ("already working"). While a session is working, **Apply N** itself is refused with the same message and the patch stays as it was, so this shows only when the work started in between;
+- the rework turn failed or was stopped ("The rework did not finish.");
+- the patch belongs to another session than the one on screen ("Open this patch's session to rework it.").
+
+**Rework now** reads the files again, so a further change made since the first refusal is included. A patch left waiting across a restart works the same way: its card reads "Its files changed since it was made, so it no longer applies." After a reload, the session shows the superseded patch as a settled record, **Changed since — reworked**, with its notice and no Apply or Reject. The rework's turn then shows the request Damaian sent the model as a message of yours; only the live view shows Damaian's one-line notice in its place.
 
 ### Protecting paths from a task's patches
 

@@ -2785,7 +2785,7 @@ fn app_js_shows_a_stale_patch_and_starts_its_rework() {
         "createStaleNotice(staleFiles)",
         "settlePendingDecision(wrapper);",
         "actions.remove();",
-        "void requestRework();",
+        ".then(requestRework);",
     ] {
         assert!(show.contains(needle), "showStale lacks {needle}: {show}");
     }
@@ -2852,6 +2852,45 @@ fn app_js_shows_a_stale_patch_and_starts_its_rework() {
     );
 }
 
+/// Spec 115, found driving acceptance 7: a patch left waiting across a restart
+/// is a reattached approval, whose pending card is the recovery card around
+/// the patch card. A stale refusal there must still free the composer, and
+/// close the approval out, or reopening the session redraws the superseded
+/// patch with Apply from the window's recovery list. An Apply there also
+/// freed nothing until a reload.
+#[test]
+fn app_js_settles_a_reattached_patch_when_it_is_superseded_or_resolved() {
+    let settle = app_js_function("settlePendingDecision");
+    assert!(
+        settle.contains("!pendingDecision.card?.contains(card)"),
+        "an inner card settles the recovery card around it: {settle}"
+    );
+
+    let preview = app_js_function("createPatchPreview");
+    let show = &preview[preview
+        .find("function showStale(")
+        .expect("the card has a stale state")..];
+    let show = &show[..show.find("\n  }\n").expect("showStale ends")];
+    assert!(
+        show.contains("void Promise.resolve(onSuperseded?.()).then(requestRework);"),
+        "the close-out takes the lane before the rework asks for it: {show}"
+    );
+
+    let reattached = app_js_function("createReattachedApprovalCard");
+    let patch = &reattached[reattached
+        .find("createPatchPreview(approval.payload, repo(), {")
+        .expect("a reattached patch is a patch card")..];
+    assert!(
+        patch.contains("settlePendingDecision(wrapper);")
+            && patch.contains(r#"resolveReattachedApproval(approval, "resolved");"#),
+        "{patch}"
+    );
+    assert!(
+        patch.contains(r#"return resolveReattachedApproval(approval, "superseded");"#),
+        "a superseded patch is closed out and leaves the recovery list: {patch}"
+    );
+}
+
 /// Spec 115 requirement 6: a reloaded session draws a superseded patch from
 /// its `patch_superseded` event as a settled record with the stale notice,
 /// and never with Apply.
@@ -2870,6 +2909,18 @@ fn app_js_redraws_a_superseded_patch_as_a_settled_record() {
     assert!(
         render.contains("createSupersededPatchRecord(record)"),
         "{render}"
+    );
+    // Found driving acceptance 7: a record appended to the bubble's body was
+    // wiped when `finalizeChatMessage` replaced that body's innerHTML.
+    assert!(
+        render.contains("(placed.get(bubble) || bubble).after(element);")
+            && !render.contains(".message-body"),
+        "the record follows the bubble, outside the body a render replaces: {render}"
+    );
+    let finalize = app_js_function("finalizeChatMessage");
+    assert!(
+        finalize.contains("target.body.innerHTML = payload.html;"),
+        "if the body is no longer replaced, this placement can be revisited: {finalize}"
     );
     let record = app_js_function("createSupersededPatchRecord");
     assert!(
