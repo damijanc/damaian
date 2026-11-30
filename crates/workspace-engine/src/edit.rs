@@ -1151,15 +1151,23 @@ impl EditOrchestrator {
             if let Some(task_id) = patch.task_id.as_deref()
                 && !patch.session_id.is_empty()
             {
-                self.session_store.append_patch_superseded(
-                    &patch.session_id,
-                    &crate::session::PatchSuperseded {
-                        task_id: task_id.to_string(),
-                        patch_id: patch.id.clone(),
-                        paths,
-                        files: report.files.clone(),
-                    },
-                )?;
+                let event = crate::session::PatchSuperseded {
+                    task_id: task_id.to_string(),
+                    patch_id: patch.id.clone(),
+                    paths,
+                    files: report.files.clone(),
+                };
+                self.session_store
+                    .append_patch_superseded(&patch.session_id, &event)?;
+                // A one-shot proposal lives in an edit session of its own; the
+                // chat it was asked from is the session the user reloads, so
+                // its log carries the record too (spec 115 requirement 6).
+                if !patch.origin_session_id.is_empty()
+                    && patch.origin_session_id != patch.session_id
+                {
+                    self.session_store
+                        .append_patch_superseded(&patch.origin_session_id, &event)?;
+                }
             }
         }
         Err(ClientError::PatchStale(Box::new(report)))

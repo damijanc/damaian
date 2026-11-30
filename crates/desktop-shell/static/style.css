@@ -1257,6 +1257,46 @@ button:disabled {
   color: var(--warn);
 }
 
+/* Spec 115: a stale patch's notice — what changed since its preview, and what
+   became of the rework. */
+.patch-stale-notice {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  background: var(--surface-soft);
+}
+
+.patch-stale-notice strong {
+  color: var(--warn);
+  font-size: 13px;
+}
+
+.patch-stale-notice ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+}
+
+.patch-stale-notice code {
+  font-size: 12px;
+}
+
+.patch-stale-notice span,
+.patch-stale-notice p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.patch-stale-notice .patch-stale-status[hidden],
+.patch-stale-notice .inline-actions[hidden] {
+  display: none;
+}
+
 /* Spec 102 Task 5: engine-owned repair-scope review. Like the secret notice,
    `display` below overrides the UA `[hidden]` rule, so hide it explicitly. */
 .patch-repair-scope[hidden] {

@@ -1,6 +1,6 @@
 # Feature Spec: Rework a Patch Whose Files Changed
 
-Status: In progress (specified and started 2026-11-28; Tasks 1–2 of four done
+Status: In progress (specified and started 2026-11-28; Tasks 1–3 of four done
 in [tasks.md](tasks.md))
 Order: 115 of 115
 Plan: none. Written from the owner's use of Damaian on a Snake game repository

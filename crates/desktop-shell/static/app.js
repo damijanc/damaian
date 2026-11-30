@@ -16085,6 +16085,100 @@ function createWorkerSuggestion(
   return row;
 }
 
+// Spec 115: who changed a stale file, from the engine's `changedBy`. "unknown"
+// is the engine's own answer when the audit log is off; it is never shown as
+// "outside Damaian", which would be a guess.
+function describeStaleChange(changedBy) {
+  if (changedBy?.kind === "patch") {
+    const at = changedBy.atMs
+      ? ` at ${new Date(changedBy.atMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+      : "";
+    return changedBy.sessionTitle
+      ? `changed by the patch you applied in ${changedBy.sessionTitle}${at}`
+      : `changed by a patch Damaian applied${at}`;
+  }
+  if (changedBy?.kind === "outside") return "changed outside Damaian";
+  if (changedBy?.kind === "unknown") return "changed; by what is unknown (the audit log is off)";
+  return "changed";
+}
+
+// Spec 115 requirement 5: the notice a stale patch's card shows in place of a
+// toast — each stale file, who changed it, and the change itself collapsed.
+// `status` is the line below it that says what became of the rework; the
+// live card fills it and offers Rework now, a reloaded record leaves it empty.
+function createStaleNotice(staleFiles) {
+  const notice = document.createElement("div");
+  notice.className = "patch-stale-notice";
+  const title = document.createElement("strong");
+  title.textContent =
+    staleFiles.length === 1
+      ? "This file changed after the patch was made"
+      : `${staleFiles.length} files changed after the patch was made`;
+  const files = document.createElement("ul");
+  staleFiles.forEach((file) => {
+    const item = document.createElement("li");
+    const path = document.createElement("code");
+    path.textContent = file.path;
+    const detail = document.createElement("span");
+    detail.textContent = ` — ${describeStaleChange(file.changedBy)}`;
+    item.append(path, detail);
+    if (file.changeDiff) {
+      const diff = renderColoredDiff(file.changeDiff);
+      item.append(createDisclosure("Show the change", diff), diff);
+    } else {
+      const unknown = document.createElement("p");
+      unknown.textContent = "The change cannot be shown.";
+      item.append(unknown);
+    }
+    files.append(item);
+  });
+  const status = document.createElement("p");
+  status.className = "patch-stale-status";
+  status.hidden = true;
+  const statusActions = document.createElement("div");
+  statusActions.className = "inline-actions";
+  statusActions.hidden = true;
+  notice.append(title, files, status, statusActions);
+  return { notice, status, statusActions };
+}
+
+// A reloaded session's superseded patch (spec 115 requirement 6): a settled
+// record built from its `patch_superseded` event, with the stale notice and
+// never an Apply.
+function createSupersededPatchRecord(record) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "patch-preview settled superseded";
+  wrapper.dataset.patchId = record.patchId || "";
+  const header = document.createElement("div");
+  header.className = "patch-preview-header";
+  const heading = document.createElement("div");
+  heading.className = "patch-preview-heading";
+  const title = document.createElement("strong");
+  title.textContent = "Patch preview";
+  const meta = document.createElement("span");
+  meta.textContent = "Changed since — reworked";
+  heading.append(title, meta);
+  header.append(heading);
+  const files = record.files?.length
+    ? record.files
+    : (record.paths || []).map((path) => ({ path, changeDiff: null, changedBy: null }));
+  wrapper.append(header, createStaleNotice(files).notice);
+  return wrapper;
+}
+
+// Each superseded patch of the session after the bubble of the turn that
+// proposed it, or at the end of the log when that bubble is not drawn.
+function renderSupersededPatches(records) {
+  const log = $("chat-log");
+  (records || []).forEach((record) => {
+    const bubble = [...log.querySelectorAll(".message.assistant")].findLast(
+      (entry) => entry.dataset.taskId === record.taskId,
+    );
+    const target = bubble?.querySelector(".message-body") || log;
+    target.append(createSupersededPatchRecord(record));
+  });
+}
+
 // `onResolved` is called once no file is left pending, for a patch reattached
 // after a crash: the task it belonged to has to be closed out, or the next
 // launch offers the same patch again. See
@@ -16150,6 +16244,11 @@ function createPatchPreview(payload, patchRepo, { onResolved = null } = {}) {
     const settled = !state.files.some((file) => file.state === "pending");
     wrapper.classList.toggle("settled", settled);
     actions.hidden = settled;
+    // Spec 115: a stale patch is a record of what happened, not a decision.
+    if (state.superseded) {
+      meta.textContent = "Changed since — reworked";
+      return;
+    }
     if (settled) {
       // Applied files leave `state.files`; rejected ones stay, marked.
       const rejected = state.files.filter((file) => file.state === "rejected").length;
@@ -16491,8 +16590,103 @@ function createPatchPreview(payload, patchRepo, { onResolved = null } = {}) {
         });
       }
     } catch (error) {
+      // Spec 115: the files changed after this preview. Nothing was written
+      // and nothing is approved; the card says what changed and Damaian
+      // reworks the patch, instead of a toast and an Apply that refuses again.
+      if (error.status === 409 && error.payload?.code === "patch_stale") {
+        showStale(error.payload.staleFiles || []);
+        return;
+      }
       toast(error.message);
       render();
+    }
+  }
+
+  // The engine has marked the patch superseded. The card becomes a settled
+  // record (Apply and Reject removed), the session stops waiting on it, and the
+  // rework starts once — this click's only consequence.
+  function showStale(staleFiles) {
+    clearSecretNotice();
+    state.superseded = staleFiles;
+    state.files.forEach((file) => {
+      if (file.state === "pending") {
+        file.state = "superseded";
+        file.selected = false;
+      }
+    });
+    wrapper.classList.add("superseded");
+    render();
+    const { notice, status, statusActions } = createStaleNotice(staleFiles);
+    staleStatus = status;
+    staleActions = statusActions;
+    wrapper.insertBefore(notice, list);
+    settlePendingDecision(wrapper);
+    actions.remove();
+    void requestRework();
+  }
+
+  let staleStatus = null;
+  let staleActions = null;
+  // Covers the rework request and its turn, so one click starts at most one
+  // rework (requirement 10).
+  let reworking = false;
+
+  function setReworkStatus(text, offerRetry) {
+    staleStatus.textContent = text;
+    staleStatus.hidden = false;
+    staleActions.innerHTML = "";
+    staleActions.hidden = !offerRetry;
+    if (!offerRetry) return;
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "btn-sm btn-primary";
+    retry.textContent = "Rework now";
+    retry.addEventListener("click", () => {
+      retry.disabled = true;
+      void requestRework();
+    });
+    staleActions.append(retry);
+  }
+
+  // Spec 115 requirements 7 and 9: the shell builds the rework in the patch's
+  // own session lane; the turn is shown as Damaian's notice, not as text the
+  // user typed. Whatever stops it, the card says why and offers Rework now.
+  async function requestRework() {
+    if (reworking) return;
+    reworking = true;
+    setReworkStatus("Damaian is reworking the change against the current files.", false);
+    try {
+      const result = await api(
+        "/api/patch-rework",
+        form({ repo: patchRepo, patch_id: state.patchId }),
+      );
+      if (!result.prompt) {
+        setReworkStatus(result.reason || "The rework could not start.", true);
+        return;
+      }
+      // The card is drawn in the session on screen; one the user has since
+      // left must not get this turn.
+      if (result.sessionId && result.sessionId !== currentSessionId) {
+        setReworkStatus("Open this patch's session to rework it.", true);
+        return;
+      }
+      const sent = await sendChatPrompt({
+        prompt: result.prompt,
+        restorePrompt: false,
+        agentic: true,
+        notice: result.notice,
+      });
+      if (sent) {
+        setReworkStatus("Reworked below. The new patch needs its own Apply.", false);
+      } else {
+        setReworkStatus("The rework did not finish.", true);
+      }
+    } catch (error) {
+      // A busy lane answers 409 `session_working`; its `error` says what the
+      // session is doing.
+      setReworkStatus(error.message || "The rework could not start.", true);
+    } finally {
+      reworking = false;
     }
   }
 
@@ -17056,6 +17250,9 @@ async function loadSession(sessionId) {
     isWorker ? null : payload.conversationView?.conversation || null,
   );
   renderSpawnedWorkerEntries(rendered, currentSessionId);
+  // Spec 115: a patch whose files changed after its preview, as the record
+  // the live card became.
+  if (!isWorker) renderSupersededPatches(payload.supersededPatches);
   // Spec 100: a completed worker's durable result follows the conversation it
   // belongs to, with its own explicit continuation.
   renderWorkerResultCards(payload.workerReturns);
@@ -18394,7 +18591,12 @@ async function sendChatPrompt(options = {}) {
     setComposerBusy();
     await ensureDesktopApiReady();
     chatRepo = requireRepo();
-    const userMessage = appendChatMessage("user", prompt);
+    // `notice`: a turn Damaian starts itself (spec 115's rework) opens with
+    // Damaian's own line, not with its prompt shown as the user's text.
+    const userMessage = options.notice
+      ? appendChatMessage("assistant", options.notice)
+      : appendChatMessage("user", prompt);
+    if (options.notice) userMessage.message.classList.add("notice");
     assistantMessage = appendChatMessage("assistant", "");
     // Cleared here rather than after success: the prompt is already echoed in
     // the log above, and leaving it in the box makes it look unsent.

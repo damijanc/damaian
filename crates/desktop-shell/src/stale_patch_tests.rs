@@ -3,7 +3,9 @@
 //! patch with a typed 409, and `/api/patch-rework` builds the rework in the
 //! patch's own session lane without approving or applying anything.
 
-use super::tests::{isolated_data_dir, post_fields_for_test, serve_for_test};
+use super::tests::{
+    get_for_test, isolated_data_dir, percent_encode_for_test, post_fields_for_test, serve_for_test,
+};
 use super::*;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -169,6 +171,72 @@ fn a_stale_apply_is_a_typed_409_and_the_rework_carries_both_changes() {
     let (status, body) = apply(port, &token, &repo_arg, &patch_id);
     assert_eq!(status, 409, "{body}");
     assert_eq!(body["code"], "patch_stale");
+    fs::remove_dir_all(&repo).ok();
+}
+
+/// Spec 115 Task 3: a reloaded session carries each superseded patch's
+/// `patch_superseded` event, with every stale file's change and who made it,
+/// so the window redraws the notice the live card showed.
+#[test]
+fn a_reloaded_session_carries_its_superseded_patches() {
+    let repo = temp_repo("reload");
+    fs::write(repo.join("main.js"), "run();\n").unwrap();
+    let repo_arg = repo.to_string_lossy().to_string();
+    let (chat_session_id, patch_id) = propose(&repo, &[("main.js", "pause();\n")]);
+    fs::write(repo.join("main.js"), "walk();\n").unwrap();
+
+    let (port, token) = serve_for_test();
+    let (status, body) = apply(port, &token, &repo_arg, &patch_id);
+    assert_eq!(status, 409, "{body}");
+
+    // This one-shot proposal has an edit session of its own beside the chat it
+    // was asked from (an agentic turn's patch belongs to the chat itself). The
+    // record must come back with the chat the user reloads, and stays in the
+    // edit session's log, where the rework reads it.
+    let edit_session_id = engine_for_repo(&repo_arg)
+        .unwrap()
+        .patch_store
+        .load(&patch_id)
+        .unwrap()
+        .session_id;
+    assert_ne!(edit_session_id, chat_session_id);
+    for session_id in [&edit_session_id, &chat_session_id] {
+        let (status, body) = parse(&get_for_test(
+            port,
+            &token,
+            &format!(
+                "/api/session?repo={}&session_id={session_id}",
+                percent_encode_for_test(&repo_arg)
+            ),
+        ));
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            body["supersededPatches"].as_array().map(Vec::len),
+            Some(1),
+            "{body}"
+        );
+    }
+
+    let (status, body) = parse(&get_for_test(
+        port,
+        &token,
+        &format!(
+            "/api/session?repo={}&session_id={chat_session_id}",
+            percent_encode_for_test(&repo_arg)
+        ),
+    ));
+    assert_eq!(status, 200, "{body}");
+    let superseded = body["supersededPatches"].as_array().expect("{body}");
+    assert_eq!(superseded.len(), 1, "{body}");
+    assert_eq!(superseded[0]["patchId"], patch_id.as_str());
+    assert!(superseded[0]["taskId"].is_string(), "{body}");
+    let file = &superseded[0]["files"][0];
+    assert_eq!(file["path"], "main.js");
+    assert!(
+        file["changeDiff"].as_str().unwrap().contains("+walk();"),
+        "{file}"
+    );
+    assert!(file["changedBy"]["kind"].is_string(), "{file}");
     fs::remove_dir_all(&repo).ok();
 }
 

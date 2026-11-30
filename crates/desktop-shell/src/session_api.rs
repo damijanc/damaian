@@ -183,13 +183,20 @@ pub(crate) fn handle_session(stream: &mut dyn Write, request: &Request) -> Resul
     let task_control = workspace_engine::TaskControlService::new(&engine.session_store, None)
         .session_control(&session_id)
         .map_err(|error| error.to_string())?;
+    // Spec 115: a patch whose files changed after its preview is a settled
+    // record on reload, drawn from its `patch_superseded` event (each stale
+    // file, its change and who made it), never as a card with Apply.
+    let superseded_patches = engine
+        .session_store
+        .read_patch_superseded(&session_id)
+        .map_err(|error| error.to_string())?;
     write_response(
         stream,
         request,
         200,
         "application/json",
         &format!(
-            "{{\"session\":{},\"messages\":[{}],\"tasks\":[{}],\"conversationView\":{},\"contextState\":{{\"pins\":{},\"restrictedPaths\":{}}},\"verification\":{},\"taskControl\":{},\"workerReturns\":{}}}",
+            "{{\"session\":{},\"messages\":[{}],\"tasks\":[{}],\"conversationView\":{},\"contextState\":{{\"pins\":{},\"restrictedPaths\":{}}},\"verification\":{},\"taskControl\":{},\"workerReturns\":{},\"supersededPatches\":{}}}",
             session_json(&session, engine.session_store.session_mode(&session.id)),
             messages_json(&messages, &question_states),
             task_states_json_with_outcomes(
@@ -209,7 +216,8 @@ pub(crate) fn handle_session(stream: &mut dyn Write, request: &Request) -> Resul
             serde_json::to_string(&context_restriction).unwrap_or_else(|_| "null".to_string()),
             verification,
             serde_json::to_string(&task_control).unwrap_or_else(|_| "null".to_string()),
-            worker_returns_json(&engine, &worker_returns)
+            worker_returns_json(&engine, &worker_returns),
+            serde_json::to_string(&superseded_patches).unwrap_or_else(|_| "[]".to_string())
         ),
     )
 }

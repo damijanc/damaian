@@ -2750,6 +2750,141 @@ fn app_js_settles_a_patch_card_with_no_pending_file() {
     assert!(super::STYLE_CSS.contains(".patch-actions[hidden] {\n  display: none;"));
 }
 
+/// Spec 115 acceptance 6: on `patch_stale` the card shows the stale notice,
+/// settles the pending decision and starts the rework, instead of toasting
+/// the raw "Target file changed…" message.
+#[test]
+fn app_js_shows_a_stale_patch_and_starts_its_rework() {
+    let preview = app_js_function("createPatchPreview");
+    let catch = &preview[preview
+        .find("async function runApply")
+        .expect("the card applies through runApply")..];
+    let catch = &catch[catch.find("} catch (error) {").expect("runApply catches")..];
+    let stale = catch
+        .find(r#"error.payload?.code === "patch_stale""#)
+        .expect("runApply branches on the typed refusal");
+    let toast = catch
+        .find("toast(error.message)")
+        .expect("other errors toast");
+    assert!(
+        stale < toast,
+        "a stale patch is handled before the toast: {catch}"
+    );
+    assert!(
+        catch[stale..toast].contains("showStale(error.payload.staleFiles || []);")
+            && catch[stale..toast].contains("return;"),
+        "the stale branch returns without toasting: {catch}"
+    );
+
+    let show = &preview[preview
+        .find("function showStale(")
+        .expect("the card has a stale state")..];
+    let show = &show[..show.find("\n  }\n").expect("showStale ends")];
+    for needle in [
+        "state.superseded = staleFiles;",
+        "createStaleNotice(staleFiles)",
+        "settlePendingDecision(wrapper);",
+        "actions.remove();",
+        "void requestRework();",
+    ] {
+        assert!(show.contains(needle), "showStale lacks {needle}: {show}");
+    }
+    assert!(
+        preview.contains(r#"meta.textContent = "Changed since — reworked";"#),
+        "{preview}"
+    );
+
+    let rework = &preview[preview
+        .find("async function requestRework(")
+        .expect("the card requests the rework")..];
+    let rework = &rework[..rework.find("\n  }\n").expect("requestRework ends")];
+    assert!(
+        rework.contains("if (reworking) return;"),
+        "one rework at a time: {rework}"
+    );
+    assert!(
+        rework.contains(r#""/api/patch-rework","#)
+            && rework.contains("form({ repo: patchRepo, patch_id: state.patchId })"),
+        "{rework}"
+    );
+    assert!(
+        rework.contains("prompt: result.prompt,")
+            && rework.contains("restorePrompt: false,")
+            && rework.contains("agentic: true,")
+            && rework.contains("notice: result.notice,"),
+        "the prompt goes out as an agentic turn shown as Damaian's notice: {rework}"
+    );
+    // No prompt (a mode that allows no patch), a refusal such as a busy lane,
+    // or a failed turn: the notice says why and offers Rework now.
+    assert!(
+        rework.contains("setReworkStatus(result.reason || ")
+            && rework.contains("setReworkStatus(error.message || ")
+            && rework.contains(r#"setReworkStatus("The rework did not finish.", true);"#),
+        "{rework}"
+    );
+    assert!(
+        preview.contains(r#"retry.textContent = "Rework now";"#),
+        "{preview}"
+    );
+
+    let notice = app_js_function("createStaleNotice");
+    assert!(
+        notice.contains("describeStaleChange(file.changedBy)"),
+        "{notice}"
+    );
+    assert!(
+        notice.contains(r#"createDisclosure("Show the change", diff)"#),
+        "the change diff is collapsed: {notice}"
+    );
+    let describe = app_js_function("describeStaleChange");
+    for needle in [
+        "changed by the patch you applied in ${changedBy.sessionTitle}${at}",
+        r#""changed outside Damaian""#,
+        "unknown",
+    ] {
+        assert!(describe.contains(needle), "{describe}");
+    }
+
+    let send = app_js_function("sendChatPrompt");
+    assert!(
+        send.contains(r#"? appendChatMessage("assistant", options.notice)"#),
+        "a notice turn opens with Damaian's line, not the prompt as the user's: {send}"
+    );
+}
+
+/// Spec 115 requirement 6: a reloaded session draws a superseded patch from
+/// its `patch_superseded` event as a settled record with the stale notice,
+/// and never with Apply.
+#[test]
+fn app_js_redraws_a_superseded_patch_as_a_settled_record() {
+    let load = app_js_function("loadSession");
+    assert!(
+        load.contains("renderSupersededPatches(payload.supersededPatches)"),
+        "{load}"
+    );
+    let render = app_js_function("renderSupersededPatches");
+    assert!(
+        render.contains("entry.dataset.taskId === record.taskId"),
+        "{render}"
+    );
+    assert!(
+        render.contains("createSupersededPatchRecord(record)"),
+        "{render}"
+    );
+    let record = app_js_function("createSupersededPatchRecord");
+    assert!(
+        record.contains(r#""patch-preview settled superseded""#),
+        "{record}"
+    );
+    assert!(record.contains(r#""Changed since — reworked""#), "{record}");
+    assert!(record.contains("createStaleNotice(files)"), "{record}");
+    assert!(
+        !record.contains("Apply"),
+        "a superseded patch never offers Apply: {record}"
+    );
+    assert!(!record.contains("createPatchPreview"), "{record}");
+}
+
 /// Spec 112 fix (2026-11-20): a working-sessions answer from a poll that
 /// started before this window's own turn or action in the session ended still
 /// lists that work. Read as "busy elsewhere", it flipped the slot on and, at
@@ -5262,7 +5397,7 @@ fn png_crc(bytes: &[u8]) -> u32 {
     !crc
 }
 
-fn percent_encode_for_test(value: &str) -> String {
+pub(super) fn percent_encode_for_test(value: &str) -> String {
     value
         .chars()
         .map(|character| match character {
@@ -7169,7 +7304,7 @@ fn post_permission_profile_writes_audits_and_returns_the_new_policy() {
     );
 }
 
-fn get_for_test(port: u16, token: &str, path_and_query: &str) -> String {
+pub(super) fn get_for_test(port: u16, token: &str, path_and_query: &str) -> String {
     send_for_test(
         port,
         format!(
