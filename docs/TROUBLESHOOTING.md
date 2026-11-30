@@ -73,7 +73,10 @@ coding agents are in [AGENTS.md](../AGENTS.md).
 | Findings are missing, stale, or cannot be opened | [Findings](#findings) |
 | A browser diagnostic looks wrong | [Browser diagnostics](#browser-diagnostics) |
 | Command output looks cut short | [Command output](#command-output) |
-| MCP server not working | [MCP server not working](#mcp-server-not-working) |
+| MCP server not working, or its health reads Failed, Unreachable or Timed out | [MCP server not working](#mcp-server-not-working) |
+| An MCP tool is not offered to the assistant, or only `mcp_tool_search` is | [Why a tool is not offered](#why-a-tool-is-not-offered) |
+| What an MCP server's tools actually did | [Invocation history](#invocation-history) |
+| An MCP server reads "Authentication failed" | [Reading an MCP authentication failure](#reading-an-mcp-authentication-failure) |
 | A Docker command fails | [Docker command problems](#docker-command-problems) |
 | Semantic search does nothing | [Semantic search does nothing](#semantic-search-does-nothing) |
 | The terminal panel fails to start | [Terminal panel problems](#terminal-panel-problems) |
@@ -202,6 +205,7 @@ isolated tree — that is the intended way to test without touching real data.
 | `chat/pending/<proposal-id>.json` | Suspended chat turn awaiting a command decision | `PendingCommandStore` ([chat.rs](../crates/workspace-engine/src/chat.rs)) |
 | `sessions/<session-id>.progress.jsonl` | A worker's live progress, the board's and control strip's source. Secret-redacted, truncated when the worker starts, deleted with the session | [worker_progress.rs](../crates/workspace-engine/src/worker_progress.rs) |
 | `workers/<hash>.sock` | A running worker's control socket (`0600` in a `0700` directory), removed when it exits cleanly | [worker.rs](../crates/desktop-shell/src/worker.rs) |
+| `mcp/inventory/<repository-id>/<server-id>.json` | The tools an MCP server listed last time: redacted descriptions and schemas, token estimates, `readOnlyHint`, first-seen times. Decides deferral without contacting the server | `McpToolInventory` ([mcp_inventory.rs](../crates/workspace-engine/src/mcp_inventory.rs)) |
 | `processes/<pid>-<start-time-us>.json` | One live child process this instance spawned, written **before** the child is returned to its caller and unlinked on clean exit | `ProcessRegistry::register` ([process_registry.rs](../crates/workspace-engine/src/process_registry.rs)) |
 | `web-diagnostics/<session-id>/<task-id>/run-<ms>/` | Browser diagnostic screenshots, copied out of the browser server's own output. Images are **not** secret-scanned; they show whatever the page showed | `materialize_browser_artifacts` ([desktop-shell/src/lib.rs](../crates/desktop-shell/src/lib.rs)) |
 | `repository-map/<repo-id>.json` | The repository map: roots, their evidence and commands, and excluded paths. Derived, safe to delete | `RepositoryMapStore` ([repository_map.rs](../crates/workspace-engine/src/repository_map.rs)) |
@@ -938,7 +942,7 @@ Event types grouped by what they tell you:
 | Commands | `command_proposed`, `command_proposal_stored`, `command_executed`, `stored_command_executed`, `stored_command_rejected`, `command_allowlisted`, `command_rule_override`, `repository_allowlist_migrated` |
 | Files & repo | `file_read`, `file_modified`, `file_restored`, `directory_listed`, `content_searched`, `repository_indexed`, `repository_map_rebuilt`, `symbol_index_rebuilt`, `git_status_read`, `git_diff_read`, `git_log_read`, `git_worktrees_listed` |
 | Checkpoints | `checkpoint_created`, `checkpoint_creation_failed`, `checkpoint_files_skipped`, `checkpoint_paths_added`, `checkpoint_restored`, `checkpoint_conflicted`, `checkpoint_cleanup` |
-| MCP | `mcp_tools_listed`, `mcp_tool_called`, `mcp_tool_call_failed`, `mcp_discovery_failed` |
+| MCP | `mcp_tools_listed`, `mcp_tool_called`, `mcp_tool_call_failed`, `mcp_tool_call_declined`, `mcp_discovery_failed`, `mcp_inventory_write_failed` ([Invocation history](#invocation-history)) |
 | Provider refusals | `provider_refusal`, `provider_fallback_offered`, `provider_fallback_decision` |
 | Browser diagnostics | `browser_diagnostic_approval_decision`, `browser_diagnostic_session_approval_used` |
 | Hooks | `hook_invoked`, `hook_widening_attempt`, `hook_depth_exceeded`, `hook_command_refused`, `hook_reviewed` |
@@ -3767,19 +3771,134 @@ changing it would be a spec change, not a configuration fix.
 
 ### MCP server not working
 
-`POST /api/mcp-test` performs a live connect-and-list and returns either
-`toolCount` and the tool names or an error string; the UI exposes it as the
-test button in MCP settings. Then check:
+Start from **Settings › MCP Servers**: each server's row shows its health and
+when it was observed, and **Check**/**Retry** contacts the saved server now.
+Behind the page are two routes:
 
-- `mcp_enabled` is not `false` at admin scope — it is a global kill-switch.
-- `mcp_server_allowlist`, if non-empty, must include the server id.
-- The server's own `enabled=true` — new servers are off by default.
-- Audit events `mcp_discovery_failed` and `mcp_tool_call_failed` for the
-  underlying error.
+- `GET /api/mcp-health?repo=<path>` gathers the health every process holds
+  (the shell, each session host and each worker run MCP in their own process)
+  and keeps the latest per server. Per server it reports `health`,
+  `observedAtMs`, the `sessionId` that observed it, `lastFailure`,
+  `consecutiveFailures`, `reason` (for `failed`), `authReference`, and the
+  tools from the recorded inventory with their effective `enabled`,
+  `requireApproval` and `approvalSetBy` (`tool` or `server`), plus the
+  configuration's `contextCost`.
+- `POST /api/mcp-test` with the editor's fields is the connection test: a live
+  connect-and-list that returns `toolCount` and the tool names, or the error.
+  It records no health. With `retry=true&repo=<path>&id=<server>` it is the
+  manual retry instead: every session host and worker forgets its health for
+  that server (`wasFailedIn` counts how many had it `Failed`), then the shell
+  contacts the **saved** server once and answers `ok`, `health`, the tools or
+  `error`.
+
+Health is held in memory only, never on disk, so a restart forgets it.
+
+| Health | What it implies | What to do |
+|---|---|---|
+| `unknown` | Nothing contacted the server in any live process. Servers start lazily, so this is normal for a server whose tools nobody has used. Not a sign of health | **Check** it if you want to know |
+| `ready` | The last contact listed tools or got an answer to a call (a call the server answered with an error still reads `ready`) | — |
+| `unauthenticated` | HTTP 401 or 403: the server refused the credentials | See [reading an authentication failure](#reading-an-mcp-authentication-failure) |
+| `timeout` | Connect, `tools/list` or `tools/call` exceeded `mcp_connect_timeout_ms`, `mcp_list_timeout_ms` or `mcp_call_timeout_ms` (15 s, 15 s, 60 s by default) | Check whether the server is slow or hung; raise the timeout in user config if it is merely slow |
+| `unreachable` | Spawn, network, handshake or listing failed, or a stdio server exited before answering ("The MCP server exited before answering") | Run the server's command by hand; see below |
+| `failed` | Three failed contacts in a row in one process (a session's host, a worker, or the shell). That process no longer contacts the server or offers its tools, and a call to it is refused with `reason` before any approval card. Nothing retries it automatically | Fix the cause, then **Retry**, which clears the latch in every process |
 
 For stdio servers the `command` must be resolvable in the app's environment,
 which for a GUI launch is not your shell's `PATH` — prefer an absolute path
 ([why](#the-app-does-not-see-your-shells-environment)).
+
+#### Why a tool is not offered
+
+A tool reaches the model only if every layer allows it, and any layer can
+remove it:
+
+- `mcp_enabled` is not `false` — it is a global kill-switch, and a repository
+  or admin may turn it off.
+- `mcp_server_allowlist`, if non-empty, includes the server id.
+- The server's own `enabled` is `true`.
+- `mcp_server.<server>.tool.<tool>.enabled` is not `false` at any scope. A
+  disabled tool is absent from the tool list, not refused on call; the
+  settings page shows "Turned off by repository, admin or profile config" when
+  the restriction is not yours.
+- The [working mode](USER_GUIDE.md#working-modes) offers tools without a
+  read-only claim only in Code, and a profile with
+  `allow_mutating_mcp_tools=false` refuses every MCP call, claimed read-only or
+  not.
+- The server is not `failed` in the session's process (`reason` says so).
+- Native tool-calling is on for the provider.
+- **Deferral.** When the offered tools' estimated schema cost is over
+  `mcp_deferral_ceiling_tokens` (default 8,000), or the server has never been
+  listed, its tools are not in the tool list at all: the model sees
+  `mcp_tool_search` and pinned tools only, and a tool becomes callable from the
+  step after a search found it. The settings page's cost line says which case
+  applies. If the model should always have one tool without searching, pin it
+  (`mcp_server.<server>.tool.<tool>.pinned=true`, user or admin scope). A
+  search result lists `unreachable_servers` it could not list and
+  `failed_servers` it skipped.
+
+The recorded tool list per server is
+`<data_dir>/mcp/inventory/<repository-id>/<server-id>.json`: each tool's name,
+redacted description and schema, estimated tokens, `readOnlyHint`, content hash
+and when it was first seen. It is refreshed only when the server is actually
+listed (a call, a search of an unknown server, or a Check), so a server whose
+tools changed shows its old list until then. Deleting the file makes the server
+unknown cost again; a corrupt file reads as no inventory.
+
+#### Invocation history
+
+Every MCP call is in the audit log, `audit/events.jsonl`:
+
+| Event | When |
+|---|---|
+| `mcp_tool_called` | The call returned (including a tool that reported an error) |
+| `mcp_tool_call_failed` | The call could not be made or got no answer |
+| `mcp_tool_call_declined` | You declined its approval card; nothing was sent |
+| `mcp_tools_listed`, `mcp_discovery_failed` | A server was listed, or listing it failed (a manual retry writes these with no session) |
+
+Each call event carries `server`, `tool`, `sessionId`, `durationMs`,
+`approvalDecision` (`not_required`, `approved` or `declined`),
+`serverReadOnlyClaim` (`claimed_read_only`, `claimed_not_read_only` or
+`no_claim` — the server's claim, never a local judgement), `arguments`, and
+`result` or `error`. `outcome` is one of:
+
+| `outcome` | Meaning |
+|---|---|
+| `ok` | The server answered |
+| `tool_error` | The server answered that the tool failed |
+| `failed` | The server refused the call (an error answer, or refused credentials) |
+| `not_sent` | Nothing reached the server: it could not be started or connected to, or it was `failed` |
+| `unknown` | The request was sent and no answer came: a timeout, a Stop, or a server that exited. **It may have acted.** Damaian never retries such a call; check the remote system before asking again |
+
+`arguments` and `result` are redacted through the secret scanner and then cut
+to 2,000 characters, so the cut cannot leave half a secret behind. Tool
+descriptions and schemas a server supplies are redacted too, before they reach
+the model, a search result or the inventory file.
+
+```bash
+jq -c 'select(.eventType | startswith("mcp_tool_"))' "$DATA_DIR"/audit/events.jsonl | tail
+```
+
+#### Reading an MCP authentication failure
+
+`auth_token_env` holds a reference — `keychain:<account>` or an environment
+variable name — never the token. Every diagnostic names that reference and
+never the value: the settings row reads "Authentication failed for
+`keychain:github-token`", the retry's error reads the same, and the audit
+events carry no token. The resolved value is used only for the
+`Authorization` header.
+
+Health `unauthenticated` means the server answered HTTP 401 or 403. Two
+causes look the same from there:
+
+- **The token was sent and refused:** it expired, was revoked, or lacks a
+  scope. Replace it in the server form (it goes to Keychain; only the
+  reference is saved) and **Retry**.
+- **The reference did not resolve,** so the request went out with no token:
+  no Keychain item under that account, or an environment variable the app
+  cannot see. An app opened from Finder does not see variables exported in
+  your shell profile ([why](#the-app-does-not-see-your-shells-environment));
+  prefer a `keychain:` reference. Check the item exists with
+  `security find-generic-password -a <account>` (without `-w`, which would
+  print the token).
 
 ### Docker command problems
 

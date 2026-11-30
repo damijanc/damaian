@@ -6,7 +6,7 @@ Plan: `docs/PLAN/05_phase_5_delivery_workflows.md`, Phase 5, Work
 Package 4 (Must). That directory is local-only and not committed, so the
 reference is a name rather than a link; this spec is self-contained.
 Depends on: [#33](33_mcp_management_and_deferred_discovery/proposal.md) (the MCP client
-it publishes through) — **not built**; [#35](35_commit_preparation/proposal.md) (commit
+it publishes through) — **not built** (all ten tasks landed 2026-11-30; built once CI confirms the close-out); [#35](35_commit_preparation/proposal.md) (commit
 preparation) — built (Done 2026-10-26); [#36](36_branch_and_worktree_delivery/proposal.md) (branch
 delivery) — built (Done 2026-10-28; CI run outstanding). Everything else named
 below is a cross-reference, not a prerequisite. #37 stays blocked on #33.

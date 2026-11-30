@@ -2331,6 +2331,46 @@ Two checkboxes follow. **Enabled — offer this server's tools to the assistant*
 
 Which MCP tools a session may call also depends on its [working mode](#working-modes) and the repository's [permission profile](#permission-profiles): a tool its server does not mark read-only is offered only in Code mode. A repository can turn MCP or a server off, never on.
 
+### Servers, tools and their health
+
+**Configured servers** lists every server with its transport, whether it is enabled, how many tools it has and roughly how many tokens their schemas cost, its auth reference (never the token), and its health:
+
+| Health | What it means |
+|---|---|
+| **Not contacted yet** | Nothing in any open session has spoken to the server. It is not a sign of trouble, and it is not a sign of health either, so it is never shown green. Damaian starts a server only when a session needs it (see below), so most servers read this until a tool of theirs is used. |
+| **Ready** | The last contact listed its tools or answered a call. |
+| **Authentication failed** | The server refused the credentials. The row reads "Authentication failed for `keychain:…`", naming the reference you configured, never its value. |
+| **Timed out** | Starting it, listing its tools, or a call took longer than its timeout. |
+| **Unreachable** | It could not be started or connected to, or it exited before answering. |
+| **Failed — not retried automatically** | Three contacts in a row failed in one session. That session stops contacting it and stops offering its tools, and the row says why. |
+
+The time after the health is when it was last observed. **Check** (or **Retry**, when something is wrong) contacts the saved server now and shows what happened. It also clears a **Failed** state in every open session, so their next turn offers the server's tools again. **Test Connection** in the form below still tests the fields as you typed them, before you save.
+
+**Tools.** "N tools" under a server expands its tool list, which is known once the server has been listed at least once. For each tool:
+
+- **Offered** turns the tool on or off. A tool that is off is not offered to the assistant at all, so it costs no tokens and cannot be tried. Its server's other tools are unaffected.
+- The approval menu sets whether a call waits for your approval: **Follows the server** (the server's **Require approval** setting, shown as "asks" or "doesn't ask"), **Always asks**, or **Doesn't ask**. A tool's own setting outranks its server's, and it applies to that one tool only: "Doesn't ask" on `search_code` never changes `create_issue`.
+- **New** marks a tool that appeared since you last expanded that server's list, so an update that adds a tool does not slip in unnoticed. The mark is remembered in this window's browser storage, so the first time you look after a reinstall nothing is marked.
+- **server says read-only** and **pinned** show what the server claims and what you pinned, and each tool shows its own token estimate.
+
+These controls write `mcp_server.<server>.tool.<tool>.*` lines to your user config, the same file the server form writes. A repository, admin or profile setting can only make a tool stricter, and the page shows it when one does: a checkbox locked with "Turned off by repository, admin or profile config", or "Asks anyway" under a tool you set to Doesn't ask. To always send one tool's schema even when the others are deferred, set `mcp_server.<server>.tool.<tool>.pinned=true` in your user config; there is no button for it. The keys are in [CONFIGURATION.md](CONFIGURATION.md).
+
+**A tool its server calls read-only still asks.** A tool's description of itself comes from whoever wrote the server, about a system Damaian cannot see. If that claim could skip approval, a server would only have to describe its writes as reads. So the claim is shown, attributed — the approval card says "The server `<id>` describes this tool as read-only. That is the server's own claim, which Damaian cannot check, so the call still needs your approval." — and it never removes the card. It also cannot get a tool past a permission profile that turns off mutating MCP tools. The claim does still decide whether a tool is *offered* in Ask, Plan and Review modes; offering is not approving. The only way a tool runs without asking is your own **Doesn't ask** for that exact tool (or `require_approval=false` on its whole server).
+
+### Deferred discovery: tools behind search
+
+Each tool's schema is sent to the model with every request, and a large MCP setup can cost thousands of tokens per request before your question is read. The line above the server list states the cost of your configuration against a ceiling, `mcp_deferral_ceiling_tokens` (8,000 tokens by default):
+
+- **Under the ceiling**, every offered tool's schema is sent directly, as before. A small setup pays nothing extra.
+- **Over the ceiling**, the model gets one small tool instead, `mcp_tool_search`, plus any pinned tools. It searches by what it needs ("create issue"), gets back up to eight matching tool names with one-line descriptions, and from the next step on the tools it found are callable. In practice the agent takes one extra step the first time it needs an MCP tool in a turn.
+- **A server that has never been listed** has an unknown cost, so it is always behind search until something lists it. A search lists such a server once to learn its tools.
+
+Search only finds tools you would be offered anyway: an off tool, a tool the mode or profile excludes, or a Failed server's tools never match. A tool reached through search asks for approval exactly as it would if it had been sent directly.
+
+**Servers start only when used.** Opening a session starts no MCP server. A server is started when a tool of its is called, or when a search needs to list a server it has never seen. The schemas of a server already listed are sent from what Damaian recorded at its last listing, without starting it. A session that never uses an MCP tool starts none. The startup, listing and call timeouts (15, 15 and 60 seconds) are `mcp_connect_timeout_ms`, `mcp_list_timeout_ms` and `mcp_call_timeout_ms`. A call that times out is reported to the assistant as a failed tool call and is never retried automatically: the server may have acted on it.
+
+Every call is recorded, redacted, in the audit log; see [MCP server not working](TROUBLESHOOTING.md#mcp-server-not-working).
+
 ## Hooks
 
 A **hook** is a program that runs at one of nine points in a session and

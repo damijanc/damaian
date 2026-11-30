@@ -1,6 +1,6 @@
 # Feature Spec: MCP Management and Deferred Discovery
 
-Status: In progress (planned 2026-11-09)
+Status: In progress (planned 2026-11-09; Tasks 1–10 landed by 2026-11-30 — only CI's confirmation of the Task 10 close-out remains before Done)
 Order: 33 of 33
 Plan: `docs/PLAN/04_phase_4_customization_and_extensibility.md`, Phase 4,
 Work Package 4 (Must). That directory is local-only and not committed, so the
@@ -417,15 +417,101 @@ authentication failure without exposing the token.
 
 ## 7. Implementation Notes
 
-To be completed during implementation. Record:
+The plan asked for four records here. Recorded in Task 10 (2026-11-30) from
+the progress rows in [`tasks.md`](tasks.md) and a re-run of the measuring test
+on the integrated tree; the design decisions they rest on are in
+[`context.md`](context.md) D2, D4, D5, D7 and D10.
 
-- **The measured token figures**: schemas for the test configuration sent in
-  full, versus with deferral, and the deferral ceiling chosen. This is the
-  work package's primary claim and the one number that proves it.
-- How often the model called `mcp_tool_search` versus failing to find a
-  capability it needed. A model that never searches has effectively lost those
-  tools, and that is a regression the token saving does not justify — if it
-  happens, record it before tuning the ceiling upward.
-- Whether lazy startup broke any server that expected an early handshake.
-- Which servers were tested, and whether any declared `readOnlyHint` on a tool
-  that turned out to write.
+### 7.1 Token figures: schemas in full versus deferred
+
+| Configuration | Tools | Tokens per request |
+|---|---|---|
+| Every schema sent in full | 60 (3 servers: 40, 15, 5) | **13,665** |
+| Deferred: `mcp_tool_search` alone | 1 | **152** |
+| Deferral ceiling, `mcp_deferral_ceiling_tokens` | — | **8,000** (default) |
+
+Deferral sends about 1.1% of the full figure, a saving of 13,513 tokens on
+every request of every turn in that session.
+
+- **How it was measured.** `foundation`
+  `mcp_deferral_decision_reads_the_inventory_and_measures_the_saving`: three
+  fake stdio servers list 40, 15 and 5 tools shaped like an issue tracker's,
+  an error tracker's and a docs server's. The full figure is D7's estimate
+  (spec 26's estimator at the structured rate, over description plus
+  serialized input schema) summed over every listed tool, and it equals what
+  the persisted inventory records. The deferred figure is the same estimate
+  over every MCP-related definition in the request of a real turn on that
+  configuration (the `MockModelAdapter` captures the request), which is
+  `mcp_tool_search` alone. The test asserts the deferred figure is under a
+  tenth of the full one and prints both. Task 3's first figure, 125, used a
+  stand-in search definition; Task 4 replaced it with the real one (152).
+  Re-run on 2026-11-30 against the tree that closes the spec: the same
+  figures.
+- **These are estimates, not provider counts.** The test runs with no model
+  provider, so the figures are the estimator's, the same estimate spec 26's
+  budget uses. The structured rate has not been checked against a provider's
+  own count of tool-schema tokens.
+- **The ceiling.** 8,000 was chosen in planning (D2), not tuned from a
+  measurement: it is well under the 60-tool configuration (13,665) and far
+  over a handful of tools (the 3-tool server of the Task 9 manual check cost
+  about 114 tokens). The user or admin may set it; a repository or profile may
+  only lower it. Pinned tools count against it (D10).
+
+### 7.2 Search hits: not measured
+
+**How often a model calls `mcp_tool_search` when it needs a capability, and
+how often it fails to find one, was not measured.** Every turn in the tests
+and the deterministic eval tier is scripted, so the model's search behaviour
+is the script's, not a model's; the eval harness has no MCP scenario in either
+tier, and no live run over an over-ceiling configuration has been made. What is
+missing is exactly this: a live-tier run (a real provider, a configuration
+over the ceiling, and prompts that each need one MCP tool) counting turns that
+searched and then called the right tool, turns that searched and gave up, and
+turns that answered without searching. Until that run exists, the token saving
+in §7.1 is proven and the cost it might carry in lost capability is not
+known. If that run finds models do not search, the plan's rule stands: record
+it before raising the ceiling.
+
+What the deterministic tests do establish: a search finds tools by name
+(weight 2) and by server id or description (weight 1), returns at most 8
+matches, never matches a tool the turn could not call (off, mode, profile,
+`Failed`), lists only servers of unknown cost, and a matched tool's schema is
+in the next round's request and its call runs and still asks for approval
+(`agent_tools`, Task 4).
+
+### 7.3 Lazy startup
+
+- **No server needed an early handshake, but only fake servers were tried.**
+  Every test server is a `sh` script speaking stdio JSON-RPC, plus an HTTP
+  server on a closed loopback port; none expected to be started with the
+  session. No real third-party server was run against lazy startup.
+- **Lazy startup goes further than planned:** offering a known server's tools
+  under the ceiling is served from the inventory's recorded schemas, so
+  offering starts nothing; only a call, or a search of a server never listed,
+  starts one (Task 6). A session that uses no MCP tool starts no server, and
+  `a_session_that_uses_no_mcp_tool_starts_no_server` and
+  `offering_a_known_server_directly_starts_nothing` assert an empty process
+  registry.
+- **The cost of that:** the inventory refreshes only when the server is
+  actually listed (a call, a search of an unknown server, or a manual
+  Check/Retry). A server that adds or changes tools keeps its old record — and
+  the model its old schemas — until then. To serve schemas without listing,
+  the inventory stores each tool's `inputSchemaJson` (Task 4), which makes the
+  file roughly the size of the schemas it holds; an older record without it
+  makes Damaian list the server instead.
+- **Found on the way (Task 6):** a stdio server that exited before answering
+  was reported as a timeout; it now reads `Unreachable` with "The MCP server
+  exited before answering". The HTTP transport never checked the status code;
+  a 401 or 403 now reads `Unauthenticated` without the token.
+
+### 7.4 Servers tested and `readOnlyHint`
+
+Only Damaian's own fake servers: the `foundation` and `agent_tools` stdio
+scripts (one of them claiming `readOnlyHint: true` on a tool that writes, to
+prove the claim still asks), an HTTP server on a closed port, and in the Task 9
+manual check a three-tool stdio server, a stdio server with a missing binary
+and an HTTP server on a closed port with an environment-variable reference. No
+real third-party server (GitHub, Playwright or another) was exercised, so
+whether any real server declares `readOnlyHint` on a tool that writes was not
+observed. The design does not depend on the answer: the claim never removes an
+approval (§5.5).
