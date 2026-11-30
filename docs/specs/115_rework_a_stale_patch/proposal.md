@@ -1,7 +1,7 @@
 # Feature Spec: Rework a Patch Whose Files Changed
 
 Status: Done 2026-11-30 (specified and started 2026-11-28; all four tasks in
-[tasks.md](tasks.md))
+[tasks.md](tasks.md); the full seven-check gate passed in CI on 2026-11-30, Quality run 46448647670)
 Order: 115 of 115
 Plan: none. Written from the owner's use of Damaian on a Snake game repository
 on 2026-11-28.
