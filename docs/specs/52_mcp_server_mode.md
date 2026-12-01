@@ -7,7 +7,7 @@ Work Package 6 (Could). That directory is local-only and not committed, so the
 reference is a name rather than a link; this spec is self-contained.
 Depends on: [#31](31_permission_profiles/proposal.md) (the profile the exposed set
 narrows) — built; [#33](33_mcp_management_and_deferred_discovery/proposal.md)
-(the MCP runtime) — **not built** (all ten tasks landed 2026-11-30; built once CI confirms the close-out). Everything else named below is a
+(the MCP runtime) — built (Done 2026-11-30). Everything else named below is a
 cross-reference, not a prerequisite.
 Related implementation specs:
 [`06_mcp_support.md`](06_mcp_support.md) (the client half, whose protocol code

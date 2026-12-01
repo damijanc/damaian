@@ -1,6 +1,6 @@
 # Feature Spec: MCP Management and Deferred Discovery
 
-Status: In progress (planned 2026-11-09; Tasks 1–10 landed by 2026-11-30 — only CI's confirmation of the Task 10 close-out remains before Done)
+Status: Done 2026-11-30 (planned 2026-11-09; all ten tasks in [tasks.md](tasks.md); the full seven-check gate passed in CI on 2026-11-30, Quality run 46458116120)
 Order: 33 of 33
 Plan: `docs/PLAN/04_phase_4_customization_and_extensibility.md`, Phase 4,
 Work Package 4 (Must). That directory is local-only and not committed, so the
