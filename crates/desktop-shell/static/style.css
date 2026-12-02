@@ -1097,6 +1097,44 @@ button:disabled {
   background: #f3f4f4;
 }
 
+/* An engine status line (spec 116 req. 13): a pause, a request, a plan or a
+   report, drawn as a quiet row rather than an answer bubble. Placed after the
+   role rules so it wins over `.message.assistant .message-body`. Cards and
+   trailers keep their own frames inside it. */
+.message.status {
+  align-self: flex-start;
+}
+
+.message.status .message-body {
+  border: 0;
+  background: none;
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.message.status .message-body > p:last-child,
+.status-detail > :last-child {
+  margin-bottom: 0;
+}
+
+/* Scoped to the row so it wins over `.disclosure`, which is declared later. */
+.message.status .status-trigger {
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+}
+
+.status-detail {
+  margin-top: 4px;
+  border-left: 2px solid var(--line);
+  padding-left: 8px;
+}
+
+.status-detail[hidden] {
+  display: none;
+}
+
 .web-diagnostic-artifacts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));

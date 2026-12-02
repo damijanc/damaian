@@ -1176,6 +1176,52 @@ fn the_resume_plan_route_refuses_changes_with_an_approval() {
 }
 
 #[test]
+fn status_rows_are_chosen_by_the_engines_kinds_and_never_by_text() {
+    // Spec 116 req. 12–13, 16: the client's list is exactly the engine's
+    // eight kinds, and the status row decides by `kind` alone.
+    use workspace_engine::session::message_kind;
+    let app = include_str!("../static/app.js");
+    let list = app
+        .split("const STATUS_ROW_KINDS = new Set([")
+        .nth(1)
+        .and_then(|rest| rest.split("]);").next())
+        .expect("the status row kinds");
+    let client: Vec<&str> = list
+        .split(',')
+        .map(|item| item.trim().trim_matches('"'))
+        .filter(|item| !item.is_empty())
+        .collect();
+    assert_eq!(
+        client,
+        [
+            message_kind::PATCH_PREPARED,
+            message_kind::CHECKS_NEED_APPROVAL,
+            message_kind::BASELINE_OFFER,
+            message_kind::QUESTION_PAUSED,
+            message_kind::APPROVAL_REQUEST,
+            message_kind::PLAN_PROPOSAL,
+            message_kind::PLAN_DECISION,
+            message_kind::VERIFICATION_REPORT,
+        ]
+    );
+    let row = app
+        .split("function isStatusRow")
+        .nth(1)
+        .and_then(|rest| rest.split("// The model's reason from").next())
+        .expect("the status row renderer");
+    for engine_words in [
+        "Before going further",
+        "I've prepared a patch",
+        "Asks first",
+        "I need an answer",
+        "needs your approval",
+        "The user reviewed the plan",
+    ] {
+        assert!(!row.contains(engine_words), "{engine_words}");
+    }
+}
+
+#[test]
 fn the_plan_card_renders_budget_rows_without_dimension_logic() {
     // The JS must not map dimensions to labels, units or policy. It shows
     // the rows the engine sends and posts the typed budget back untouched.
@@ -5155,6 +5201,7 @@ fn serves_the_ui_for_manual_inspection() {
     let command_activity_session = command_activity_session(&engine, &repository_id, &repo_arg);
     let question_session = pending_question_session(&engine, &repository_id);
     let thinking_session = thinking_session(&engine, &repository_id);
+    let status_session = status_rows_session(&engine, &repository_id, &repo_arg);
 
     // 4899 unless overridden, so two checkouts can be inspected at once
     // without stopping each other's server.
@@ -5189,6 +5236,9 @@ fn serves_the_ui_for_manual_inspection() {
     );
     println!(
         "  thinking session (spec 116: Thinking rows before two steps, one cut, and on the answer) = {thinking_session}"
+    );
+    println!(
+        "  status rows session (spec 116: all eight tagged kinds as quiet rows) = {status_session}"
     );
     println!("  data_dir = {}", data_dir.display());
     run_server(options).expect("serve the UI");
@@ -5292,6 +5342,188 @@ fn thinking_session(engine: &WorkspaceEngine, repository_id: &str) -> String {
     think(&answer.id, 4, last, last_chars);
     store
         .update_task_status(&task, workspace_engine::TaskStatus::Complete, None)
+        .unwrap();
+    session.id
+}
+
+/// One message of every kind spec 116 requirement 12 tags, in the engine's
+/// own words, across three turns: a plan review that ends in a prepared
+/// patch (with an approved command folded into its Activity step), a
+/// verification that ends in a long report, and a turn paused on a question
+/// that carries a plan and usage. One short and one long row carry thinking.
+/// Returns the session id.
+fn status_rows_session(engine: &WorkspaceEngine, repository_id: &str, root: &str) -> String {
+    use workspace_engine::session::message_kind;
+    let store = &engine.session_store;
+    let session = store.create_session(repository_id, "Status rows").unwrap();
+    let think = |task_id: &str, message_id: &str, text: &str| {
+        store
+            .append_model_thinking(
+                &session.id,
+                Some(task_id),
+                message_id,
+                1,
+                &workspace_engine::MessageThinking {
+                    text: text.to_string(),
+                    chars: text.chars().count(),
+                    truncated: false,
+                },
+            )
+            .unwrap();
+    };
+    let usage = |task_id: &str, run: &str| {
+        store
+            .record_task_usage_for_task_id(
+                &session.id,
+                task_id,
+                None,
+                run,
+                None,
+                workspace_engine::TokenUsage::estimated(4100, 380),
+                None,
+                None,
+            )
+            .unwrap();
+    };
+
+    // A plan review, approved, then a command that asked first and ran, then
+    // the prepared patch that ends the turn.
+    let planned = store
+        .create_task(
+            &session.id,
+            "add retry to the upload client",
+            "mock",
+            "mock",
+        )
+        .unwrap();
+    let say = |task_id: &str, role: &str, content: &str, kind: Option<&str>| {
+        store
+            .append_message_with_kind(&session.id, Some(task_id), role, content, kind)
+            .unwrap()
+    };
+    say(&planned.id, "user", "Add retry to the upload client.", None);
+    let plan = say(
+        &planned.id,
+        "assistant",
+        "Before going further, here is the plan:\n1. Read the upload client\n2. Add a retry helper\n3. Wire it into upload()\n4. Run the tests",
+        Some(message_kind::PLAN_PROPOSAL),
+    );
+    think(
+        &planned.id,
+        &plan.id,
+        "Two files change, so propose a plan before editing.",
+    );
+    say(
+        &planned.id,
+        "user",
+        "The user reviewed the plan and approved it. Continue with the current step. You were about to: apply a patch to upload.rs.",
+        Some(message_kind::PLAN_DECISION),
+    );
+    let cause = workspace_engine::ApprovalCause::ShellControl {
+        constructs: "`|`".into(),
+    }
+    .plain_words();
+    say(
+        &planned.id,
+        "assistant",
+        &format!("{cause}\n`cargo test 2>&1 | tail -3`"),
+        Some(message_kind::APPROVAL_REQUEST),
+    );
+    say(
+        &planned.id,
+        "assistant",
+        "Ran `cargo test 2>&1 | tail -3` — See whether the tests pass before the change.",
+        None,
+    );
+    say(
+        &planned.id,
+        "tool",
+        &format!(
+            "Command: cargo test 2>&1 | tail -3\nWorking directory: {root}\nExit code: 0\n\nSTDOUT:\ntest result: ok. 4 passed\n\nSTDERR:\n"
+        ),
+        None,
+    );
+    let patch = say(
+        &planned.id,
+        "assistant",
+        "I've prepared a patch (`patch_inspection`) for 2 files. Review the diff and apply or reject it when ready.",
+        Some(message_kind::PATCH_PREPARED),
+    );
+    think(
+        &planned.id,
+        &patch.id,
+        "The helper and its call site are ready; hand the diff over.",
+    );
+    usage(&planned.id, "run_status_rows_plan");
+    store
+        .update_task_status(&planned, workspace_engine::TaskStatus::Complete, None)
+        .unwrap();
+
+    // Verification: two pauses, then the report that ends the turn.
+    let verifying = store
+        .create_task(&session.id, "verify the patch", "mock", "mock")
+        .unwrap();
+    say(
+        &verifying.id,
+        "assistant",
+        "These checks need your approval before verification can continue.",
+        Some(message_kind::CHECKS_NEED_APPROVAL),
+    );
+    say(
+        &verifying.id,
+        "assistant",
+        "A check failed. Run it on the files as they were before this task's changes to tell whether the failure is new?",
+        Some(message_kind::BASELINE_OFFER),
+    );
+    say(
+        &verifying.id,
+        "assistant",
+        "The change verified with one failure that was already there. 3 of 4 plan steps finished.\n\
+         The tests failed before this change too.\n\
+         \n\
+         Files changed        upload.rs, retry.rs\n\
+         Checks passed        cargo check   (all ran, exit 0)\n\
+         Checks failed        cargo test — 1 test failed (already failing before the change)",
+        Some(message_kind::VERIFICATION_REPORT),
+    );
+    usage(&verifying.id, "run_status_rows_verify");
+    store
+        .update_task_status(&verifying, workspace_engine::TaskStatus::Complete, None)
+        .unwrap();
+
+    // A turn paused on a question: its row carries the plan and usage.
+    let asking = store
+        .create_task(&session.id, "retry on 4xx?", "mock", "mock")
+        .unwrap();
+    say(
+        &asking.id,
+        "user",
+        "Should the retry cover every error?",
+        None,
+    );
+    say(
+        &asking.id,
+        "assistant",
+        "I need an answer from you before continuing.",
+        Some(message_kind::QUESTION_PAUSED),
+    );
+    let mut plan = workspace_engine::TaskPlan::new(&asking.id, 1);
+    plan.steps.push(workspace_engine::PlanStep {
+        id: "step_1".to_string(),
+        title: "Decide which errors to retry".to_string(),
+        detail: None,
+        status: workspace_engine::StepStatus::Pending,
+        depends_on: Vec::new(),
+        started_at_ms: None,
+        completed_at_ms: None,
+        evidence: Vec::new(),
+        check: None,
+        build: None,
+    });
+    store.create_plan(&asking, &plan).unwrap();
+    usage(&asking.id, "run_status_rows_question");
+    store
+        .update_task_status(&asking, workspace_engine::TaskStatus::Complete, None)
         .unwrap();
     session.id
 }

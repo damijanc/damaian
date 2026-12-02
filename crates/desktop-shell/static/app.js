@@ -7827,6 +7827,67 @@ function prependThinkingRow(body, thinking) {
   if (row && body) body.prepend(row);
 }
 
+// Spec 116 req. 12–13: the engine's own lines — a pause, a request, a plan,
+// a report — tagged by `kind` where the engine writes them. They render as a
+// quiet row rather than an answer bubble. The kind decides, never the text, so
+// an untagged message (every message of an old log) renders as before.
+const STATUS_ROW_KINDS = new Set([
+  "patch_prepared",
+  "checks_need_approval",
+  "baseline_offer",
+  "question_paused",
+  "approval_request",
+  "plan_proposal",
+  "plan_decision",
+  "verification_report",
+]);
+const STATUS_ROW_MAX_LINES = 3;
+const STATUS_ROW_MAX_CHARS = 300;
+
+function isStatusRow(message) {
+  return STATUS_ROW_KINDS.has(message.kind);
+}
+
+// A short line is shown whole, through the client Markdown renderer. A longer
+// one (a plan, a verification report) shows its first line as the trigger
+// and the whole text as the collapsed detail. The row keeps `.message-body`,
+// so a turn's trailers and reattached cards land in it as on an answer.
+function renderStatusRow(message) {
+  const article = document.createElement("article");
+  // An assistant-role line keeps `assistant`: a paused turn's cards are put
+  // back under its last `.message.assistant` on reload. A plan decision is a
+  // user-role message the user did not type, so it is neither `user` nor
+  // labelled "You" (req. 13), like the plan reminder.
+  article.className = message.role === "assistant" ? "message assistant status" : "message status";
+  article.dataset.kind = message.kind;
+  const label = document.createElement("div");
+  label.className = "visually-hidden";
+  label.textContent = "Status";
+  const body = document.createElement("div");
+  body.className = "message-body";
+  article.append(label, body);
+
+  const text = message.content || "";
+  const lines = resultTextLines(text.trim());
+  if (lines.length <= STATUS_ROW_MAX_LINES && text.length <= STATUS_ROW_MAX_CHARS) {
+    body.innerHTML = renderMarkdown(text);
+    prependThinkingRow(body, message.thinking);
+  } else {
+    const detail = document.createElement("div");
+    detail.className = "status-detail";
+    detail.innerHTML = renderMarkdown(text);
+    // A round's reasoning belongs to the whole line, so it opens with it.
+    prependThinkingRow(detail, message.thinking);
+    const firstLine = lines.find((line) => line.trim()) || "";
+    const trigger = createDisclosure(firstLine.trim(), detail);
+    trigger.classList.add("status-trigger");
+    body.append(trigger, detail);
+  }
+  $("chat-log").append(article);
+  $("chat-log").scrollTop = $("chat-log").scrollHeight;
+  return { message: article, body };
+}
+
 // The model's reason from `Ran \`<command>\` — <reason>`. The prefix is built
 // from the known command rather than split on the first "` — ", because a
 // command may itself contain one.
@@ -8145,6 +8206,31 @@ function renderMessages(
   const usageByTask = new Map(
     tasks.filter((task) => typeof task.inputTokens === "number").map((task) => [task.id, task]),
   );
+  // What a turn carries under its last assistant message, whether that is an
+  // answer or a status row (spec 116 req. 14). `finalized` settles once the
+  // body's Markdown is final; the context link must come after it.
+  const attachTurnTrailers = (bubble, message, finalized) => {
+    markMessageTurnStop(
+      bubble,
+      { turnPresentation: turnPresentationByTask.get(message.taskId) },
+      message.sessionId,
+    );
+    if (planByTask.has(message.taskId)) {
+      renderPlanPanel(bubble, planByTask.get(message.taskId));
+    }
+    (diagnosticsByTask.get(message.taskId) || []).forEach((record) => {
+      renderWebDiagnosticCard(bubble, record);
+    });
+    appendTurnNotes(bubble.body, notesByTask.get(message.taskId));
+    void finalized.then(() => appendContextLink(bubble.body, contextByTask.get(message.taskId)));
+    // Drawn once, under the turn's last assistant message, rather than under
+    // each of the turn's messages (spec 68 §3 req. 1).
+    markMessageUsage(
+      bubble,
+      usageByTask.get(message.taskId),
+      turnDurationMs(message.taskId, messages, pausedTaskIds),
+    );
+  };
   // A turn's intermediate work is written as an assistant summary followed by
   // its tool result. Draw each consecutive run of those pairs as one collapsed
   // Activity instead of one full bubble per action. This is structural, so it
@@ -8204,6 +8290,18 @@ function renderMessages(
         const bubble = appendChatMessage("system", message.content);
         prependThinkingRow(bubble.body, message.thinking);
         if (message.seq) bubble.message.dataset.seq = message.seq;
+        return { message, bubble };
+      }
+      // An engine status line (spec 116 req. 13). A plan decision is never a
+      // rewind anchor, and the turn's trailers attach to whichever line ends
+      // it, as they do to an answer (req. 14).
+      if (isStatusRow(message)) {
+        const bubble = renderStatusRow(message);
+        if (message.seq) bubble.message.dataset.seq = message.seq;
+        if (message.taskId) bubble.message.dataset.taskId = message.taskId;
+        if (message.role === "assistant" && message.taskId && endsTheTurn(message)) {
+          attachTurnTrailers(bubble, message, Promise.resolve());
+        }
         return { message, bubble };
       }
       if (message.role === "question") {
@@ -8270,30 +8368,7 @@ function renderMessages(
         const finalized = finalizeChatMessage(bubble, message.content);
         void finalized.then(() => prependThinkingRow(bubble.body, message.thinking));
         if (message.taskId && endsTheTurn(message)) {
-          markMessageTurnStop(
-            bubble,
-            { turnPresentation: turnPresentationByTask.get(message.taskId) },
-            message.sessionId,
-          );
-          if (planByTask.has(message.taskId)) {
-            renderPlanPanel(bubble, planByTask.get(message.taskId));
-          }
-          (diagnosticsByTask.get(message.taskId) || []).forEach((record) => {
-            renderWebDiagnosticCard(bubble, record);
-          });
-          appendTurnNotes(bubble.body, notesByTask.get(message.taskId));
-          void finalized.then(() =>
-            appendContextLink(bubble.body, contextByTask.get(message.taskId)),
-          );
-        }
-        // Drawn once, under the turn's last assistant message, rather than under
-        // each of the turn's messages (spec 68 §3 req. 1).
-        if (message.taskId && endsTheTurn(message)) {
-          markMessageUsage(
-            bubble,
-            usageByTask.get(message.taskId),
-            turnDurationMs(message.taskId, messages, pausedTaskIds),
-          );
+          attachTurnTrailers(bubble, message, finalized);
         }
       }
       return { message, bubble };

@@ -1378,6 +1378,56 @@ If it does, reuse it; otherwise add with_retry in retry.rs.</div>
         </p>
       </div>
       <div class="sg-card">
+        <div class="message assistant status">
+          <div class="visually-hidden">Status</div>
+          <div class="message-body">
+            <p>
+              I've prepared a patch (<code>patch_3f2a</code>) for 2 files. Review the diff and apply
+              or reject it when ready.
+            </p>
+          </div>
+        </div>
+        <div class="message status">
+          <div class="visually-hidden">Status</div>
+          <div class="message-body">
+            <button type="button" class="disclosure status-trigger" aria-expanded="false">
+              <span class="disclosure-caret" aria-hidden="true"></span> The user reviewed the plan
+              and approved it. The plan is now:
+            </button>
+            <div class="status-detail" hidden>
+              <p>
+                The user reviewed the plan and approved it. The plan is now:<br />1. Read the upload
+                client<br />2. Add a retry helper<br />3. Wire it into upload()<br />4. Run the
+                tests<br />Continue with the current step.
+              </p>
+            </div>
+          </div>
+        </div>
+        <div class="message assistant status">
+          <div class="visually-hidden">Status</div>
+          <div class="message-body">
+            <button type="button" class="disclosure status-trigger" aria-expanded="true">
+              <span class="disclosure-caret" aria-hidden="true"></span> Before going further, here
+              is the plan:
+            </button>
+            <div class="status-detail">
+              <p>
+                Before going further, here is the plan:<br />1. Read the upload client<br />2. Add a
+                retry helper<br />3. Wire it into upload()<br />4. Run the tests
+              </p>
+            </div>
+          </div>
+        </div>
+        <p class="sg-note">
+          Status rows: the engine's own lines (a prepared patch, a pause, a request, a plan, a plan
+          decision, a report), chosen by the message's <code>kind</code>, never its text. A line of
+          at most 3 lines and 300 characters is shown whole (the first row). A longer one shows its
+          first line as the trigger, with the whole text below: collapsed (the plan decision, a
+          user-role line that is never labelled You) and expanded. A turn's usage, plan panel and
+          stop row attach to the row that ends it. Untagged messages keep their bubbles. Spec 116.
+        </p>
+      </div>
+      <div class="sg-card">
         <div class="plan-panel">
           <div class="plan-panel-header">
             <strong>Plan</strong>
