@@ -2,3 +2,7 @@
 name = "fixture-upload"
 version = "0.1.0"
 edition = "2021"
+
+# Its own workspace, so `cargo test` runs here in place: the repository's
+# root workspace would otherwise claim it (OBSERVATIONS 76).
+[workspace]

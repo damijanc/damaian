@@ -2137,6 +2137,21 @@ fn names_read_only_program(words: &[&str]) -> bool {
         Some(&("cat" | "head" | "tail" | "wc" | "sed" | "grep")) => {
             file_read_admission(words).is_some()
         }
+        Some(&"date") => is_admitted_date(words),
+        _ => false,
+    }
+}
+
+/// `date`, `date -u`, `date +FORMAT` and `date -u +FORMAT` (OBSERVATIONS 76,
+/// spec 64 §5.2): they only print the time. Like spec 70's programs, `date`
+/// is named only in these forms, so any other one — an operand, which sets the
+/// clock, `-r <file>`, which reads a file, `-j`, `-f`, `-v` — is judged
+/// exactly as before and asks.
+fn is_admitted_date(words: &[&str]) -> bool {
+    let is_format = |word: &str| word.starts_with('+');
+    match words {
+        ["date"] | ["date", "-u"] => true,
+        ["date", format] | ["date", "-u", format] => is_format(format),
         _ => false,
     }
 }
@@ -2344,6 +2359,8 @@ fn command_verdict(words: &[&str]) -> ReadOnlyVerdict {
         // Spec 70 requirement 4: expansion is already refused, so `echo`
         // prints only its literal words.
         "echo" => ReadOnlyVerdict::Admitted(Admission::default()),
+        // `names_read_only_program` admitted the form; it names no path.
+        "date" => ReadOnlyVerdict::Admitted(Admission::default()),
         "cat" | "head" | "tail" | "wc" | "sed" | "grep" => match file_read_admission(words) {
             Some(admission) => ReadOnlyVerdict::Admitted(admission),
             None => refuse_argument(words[0], words.get(1).copied().unwrap_or_default()),
@@ -3447,6 +3464,48 @@ mod tests {
                     classification.reasons
                 );
                 assert!(classification.is_read_only_without_approval(), "{command}");
+            }
+        }
+
+        /// OBSERVATIONS 76: `date` that only prints the time runs unasked; any
+        /// other form still asks, because an operand sets the clock and `-r`
+        /// reads a file.
+        #[test]
+        fn date_runs_unasked_only_when_it_prints_the_time() {
+            let repo = Repository::new("date");
+            for command in [
+                "date",
+                "date -u",
+                "date +%F",
+                "date -u +%Y-%m-%dT%H:%M:%SZ",
+                "date '+%F %T'",
+                "date +%F | head -1",
+                "cd crates && date +%F",
+            ] {
+                let classification = repo.classify(command);
+                assert!(
+                    runs_unasked(&classification),
+                    "{command}: {:?}",
+                    classification.reasons
+                );
+                assert!(classification.is_read_only_without_approval(), "{command}");
+            }
+            for command in [
+                "date 010100002030",
+                "date -r Cargo.toml",
+                "date -r 0",
+                "date -u 010100002030",
+                "date +%F +%T",
+                "date -j -f %s 0 +%F",
+                "date -v+1d +%F",
+                "date -n 0101",
+                "date -s now",
+                "date -u -u",
+                "date +$(touch x)",
+                "date \"+$HOME\"",
+                "ls && date 010100002030",
+            ] {
+                assert_needs_approval(&repo.classify(command));
             }
         }
 

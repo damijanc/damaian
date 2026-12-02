@@ -166,6 +166,7 @@ asks for approval rather than running.
 | `git log` | `--oneline`, `-n N`, `--max-count=N`, `--stat`, `--name-only`, `--name-status`, `--format=…`, `--pretty=…`, `--decorate`, `--graph`, revision ranges, `--` and paths; not `-p`, `--patch` or `-u` (requirement 5) |
 | `git diff`, `git show` | none — not admitted (requirement 5, after #60): `read_git_diff` replaces them |
 | `git` (global) | `--no-pager` only |
+| `date` | none, `-u`, and one `+FORMAT` word (a literal word starting with `+`), in that order; any other operand or option is refused (an operand sets the clock, `-r` reads a file). Added 2026-12-02, OBSERVATIONS 76 |
 
 `ls -R` is admitted only with a path argument that is not the repository root,
 so a recursive listing cannot walk into restricted directories unasked; the path
@@ -464,3 +465,13 @@ boundary, so Plan mode's check and Code's decide alike. Read-only admission
 is now a default under the command rules: a user `deny` overrides it, and a
 user `allow` runs a command without it but does not make it read-only for
 Plan, Review or Ask.
+
+**`date`, 2026-12-02 (OBSERVATIONS 76).** A planning task's `date +%F` asked
+for approval because Damaian did not know the program. The owner admitted it
+narrowly: `date`, `date -u`, `date +FORMAT` and `date -u +FORMAT`
+(`is_admitted_date` in `command_policy.rs`). As with spec 70 requirement 9,
+`names_read_only_program` names `date` only in those forms, so every other
+form — `date 010100002030` (sets the clock), `date -r Cargo.toml` (reads a
+file), `-j`, `-f`, `-v`, `-n`, two formats, expansion in the format — is
+judged exactly as before and asks. `date` names no path, so it needs no path
+check. Test: `read_only_boundary::date_runs_unasked_only_when_it_prints_the_time`.

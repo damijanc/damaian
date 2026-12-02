@@ -78,6 +78,13 @@ partly fixed by spec 107 D3), 86 (main-checkout test-process overhead) and 89
   `is_read_only_pipeline` and `is_source_writing_command`. `Uncertain` stays:
   a log written before spec 109 still carries it, and a required check whose
   run was cancelled reaches classification without a baseline.
+  *D1 also closes OBSERVATIONS 76 (checked 2026-12-02):* on v0.64.0 a
+  documentation-only planning task's first command, `date +%F`, needed approval
+  as an unknown program, and R18 then baselined `cargo test` at every detected
+  root. Under D1 a command triggers no baseline and documentation selects no
+  check (`verification::is_documentation`), so such a task runs neither a check
+  nor a baseline. `plan_turn::a_documentation_task_with_an_approved_command_runs_no_check_and_no_baseline`
+  pins it with a repository whose `cargo test` fails.
 - **D2 — the pre-patch tree (confirmed by the owner 2026-11-11).** Build it in a temporary
   git worktree at `HEAD`, then apply the task's state *before* the patch under
   verification: the uncommitted changes that existed when the task started plus

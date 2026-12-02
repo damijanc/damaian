@@ -73,15 +73,13 @@ edit either.
   - In `resume_after_command_decision_with_options`, after the approved
     command runs, `record_command_effects` returns the changed paths and
     `record_command_verification_due` appends the `Due`.
-  - Before the approved command runs, the same resume takes spec 102 R18's
-    task-start required-check baseline: after the approval, before the census
-    and execution, and through the ordinary baseline batch. A command that
-    cannot plausibly change source files takes none (an admitted read-only
-    command, a read-only shell pipeline, a validation command, or a
-    `Check`/`Exploration` purpose); a formatter, fixer, generator, script,
-    package manager or unknown command takes it. If a skipped command changes
-    files, this spec's census still detects it and its required checks have no
-    task-start baseline, so they report `uncertain`.
+  - *Superseded by spec 109 D1 (2026-11-12):* the resume no longer takes a
+    baseline before the approved command runs. Spec 102 R18 used to take the
+    task-start required-check baseline here for any command that could change
+    source files, including an unknown one such as `date +%F`
+    (OBSERVATIONS 76). Now a check that the command's changes select and that
+    then fails takes its baseline on the task-start tree rebuilt from the
+    command's checkpoint.
   - When the resumed turn has run, `verify_after_command_turn` checks
     whether the turn finished (no proposal, not cancelled, status
     `complete`) and a command's `Due` is pending. If so, it calls
@@ -109,8 +107,12 @@ All in `tests/verification_loop.rs`:
   empty` records no `Due` and returns no report.
 - `an_unavailable_census_reports_no_changed_paths`.
 
-Spec 102 review fix R18 adds the command-first baseline coverage in
-`tests/plan_turn.rs`: `a_command_first_task_baselines_before_the_command_and_repairs_its_regression`,
+Spec 109 Task 3 removed R18's pre-command baseline and these tests with it;
+the command-first case is now
+`plan_turn::a_command_first_task_takes_a_failure_time_baseline_and_repairs_its_regression`,
+and `plan_turn::a_documentation_task_with_an_approved_command_runs_no_check_and_no_baseline`
+guards OBSERVATIONS 76. Historically, spec 102 review fix R18 added the
+command-first baseline coverage in `tests/plan_turn.rs`: `a_command_first_task_baselines_before_the_command_and_repairs_its_regression`,
 `a_command_baseline_runs_after_approval_and_before_the_command`,
 `a_read_only_command_that_needs_approval_takes_no_baseline`,
 `a_shell_control_read_only_pipeline_as_the_first_approved_command_takes_no_baseline`,

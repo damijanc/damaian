@@ -5321,6 +5321,84 @@ fn a_command_first_task_takes_a_failure_time_baseline_and_repairs_its_regression
     );
 }
 
+/// A documentation task's first command needs approval only because the policy
+/// does not know it, and its only change is a Markdown file. Nothing it does
+/// selects a check, so no check and no baseline runs and no check card is
+/// offered, even though the repository's `cargo test` fails (OBSERVATIONS 76:
+/// under R18 the approved `date +%F` started a `cargo test` baseline of every
+/// detected root). `date +%F` itself now runs unasked, so an unknown
+/// `stamp-date` stands in for it.
+#[test]
+fn a_documentation_task_with_an_approved_command_runs_no_check_and_no_baseline() {
+    let repo = temp_repo("obs76-docs-only");
+    fs::create_dir_all(repo.join("docs")).expect("the docs directory");
+    fs::write(
+        repo.join("Cargo.toml"),
+        "[package]\nname = \"root\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .expect("the root manifest");
+    fs::write(repo.join("docs/plan.md"), "# Plan\n").expect("the plan document");
+    let shell = repo.join("check-shell.sh");
+    fs::write(
+        &shell,
+        "#!/bin/sh\ncase \"$2\" in *\"cargo test\"*) exit 101 ;; esac\nexit 0\n",
+    )
+    .expect("the fake shell");
+    let mut permissions = fs::metadata(&shell)
+        .expect("the fake shell metadata")
+        .permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&shell, permissions).expect("the fake shell is executable");
+    commit_task_start(&repo);
+    let engine = check_engine(&repo, &shell, &[]);
+
+    let mut first = scripted(vec![vec![run_command_call("stamp-date docs/plan.md")]]);
+    let proposed = ask(&engine, &repo, "Date the plan document", &mut first);
+    let command = proposed
+        .command_proposal
+        .as_ref()
+        .unwrap_or_else(|| panic!("an unknown command asks first: {proposed:?}"))
+        .id
+        .clone();
+
+    let mut resumed = scripted(vec![vec![patch_call_with(
+        "docs/plan.md",
+        "# Plan\n\nDated today.\n",
+    )]]);
+    let patched = try_approve_command(&engine, &command, &mut resumed).expect("the command runs");
+    assert!(
+        patched.check_batch.is_none(),
+        "an approved command offers no baseline card: {patched:?}"
+    );
+    let patch = patched
+        .patch_proposal
+        .as_ref()
+        .unwrap_or_else(|| panic!("the documentation patch is proposed: {patched:?}"))
+        .patch_id
+        .clone();
+    apply_patch_with_baselines(&engine, &repo, &patch, false);
+
+    let mut due = MockModelAdapter::new("Done.");
+    let verified = run_verification_due(&engine, &repo, &proposed.session.id, &mut due);
+    assert!(
+        verified.check_batch.is_none(),
+        "a documentation change offers no check card: {verified:?}"
+    );
+    let baselines = stored_baselines(&engine, &proposed.session.id, &proposed.task.id);
+    assert!(
+        baselines.is_empty(),
+        "nothing selected a check, so nothing baselines: {baselines:?}"
+    );
+    let ran = engine
+        .session_store
+        .read_verification_events(&proposed.session.id, &[])
+        .expect("the log should read")
+        .into_iter()
+        .filter(|event| matches!(event, VerificationEvent::Check { .. }))
+        .count();
+    assert_eq!(ran, 0, "no check ran for a documentation-only task");
+}
+
 // --- R11: two patches in one implementation step (spec 105 requirement 9) ---
 //
 // Review fix R11 (2026-11-06): the only coverage for "two patches in one

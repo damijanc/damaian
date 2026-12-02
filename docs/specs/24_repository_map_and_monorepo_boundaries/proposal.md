@@ -450,6 +450,14 @@ the order of the steps is tested but not tuned on real data.
   rule, and `project_roots_removed` exists to correct it. No fixture heuristic
   was added. Such a rule would be a second notion of "project", which §5.2
   warns against.
+  *2026-12-02 (OBSERVATIONS 76):* the fixture's detected `cargo test` cannot
+  run in place: Cargo stops with "current package believes it's in a
+  workspace when it's not". `exclude = ["crates/eval-harness/fixtures"]` in
+  the root `Cargo.toml` does not fix that, and neither does naming the fixture
+  itself. Cargo 1.98 ignores `exclude` for any path under an explicit member,
+  and `crates/eval-harness` is one. Running it in place needs an empty
+  `[workspace]` table in the fixture's own manifest (`single_worker_spec`
+  already has its own `[workspace]`). That is not done yet.
 - **The repository root's evidence reads `package.json`, not `Cargo.toml`.**
   Both sit at the root, and `package.json` is first in `PROJECT_MANIFESTS`.
   That order is `detect_project_commands`' own. The evidence is true but less

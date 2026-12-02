@@ -511,7 +511,10 @@ Decision D2's second piece narrowed the rule above. `select_roots` now returns
 `select_floor_roots` is the separate owning-plus-enclosing selection. The
 completion floor still uses the wider set: `verification::floor_checks` and
 `BaselineCoordinator::prepare` were left on it, so R15's obligations and R14's
-task-start baselines (including an enclosing root) are unchanged. When a
+task-start baselines (including an enclosing root) are unchanged. (Spec 109
+D1 later removed `BaselineCoordinator::prepare` and spec 102 R18's pre-command
+baseline: a check now takes its baseline only when it has run and failed, so a
+documentation-only task, which selects no check, takes none.) When a
 verification has no open or blocked primary plan step, `propose_completion_checks`
 selects the floor roots without the Cargo member de-duplication, so the task's
 completion run records the workspace root's check and refreshes a member check

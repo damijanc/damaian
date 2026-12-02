@@ -836,9 +836,14 @@ fn spawn_hands_over_the_cached_key_on_stdin_only() {
         .collect();
     // What the stub's `/bin/sh` changes on its own: it manages these
     // four, and macOS's System Integrity Protection strips `DYLD_*`
-    // when it runs a protected binary. The real worker is neither.
-    let set_by_sh =
-        |name: &str| matches!(name, "PWD" | "OLDPWD" | "SHLVL" | "_") || name.starts_with("DYLD_");
+    // when it runs a protected binary. The real worker is neither. macOS
+    // also resets `XPC_SERVICE_NAME` to `0` for a child of an app-launched
+    // process, so the test failed when run from inside Damaian
+    // (OBSERVATIONS 76).
+    let set_by_sh = |name: &str| {
+        matches!(name, "PWD" | "OLDPWD" | "SHLVL" | "_" | "XPC_SERVICE_NAME")
+            || name.starts_with("DYLD_")
+    };
     for (name, value) in std::env::vars().filter(|(name, _)| !set_by_sh(name)) {
         assert_eq!(
             child_env.get(&name),

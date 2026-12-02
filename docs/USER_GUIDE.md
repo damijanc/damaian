@@ -2137,6 +2137,7 @@ asks for approval.
 | `git diff`, `git show` | not admitted — they print file contents a command line cannot bound or keep restricted paths out of; the assistant reads them through the `read_git_diff` tool instead |
 | `git` (global) | `--no-pager`, and one `-C <dir>` where `<dir>` is inside the repository |
 | `echo` | any literal text |
+| `date` | alone, `-u`, and one `+FORMAT` (for example `date +%F`); setting the clock, `-r <file>` and other options ask |
 | `cat` | `-n` and at least one file |
 | `head`, `tail` | `-n N` (or `-nN`, `-N`) and at least one file; not `tail -f` |
 | `wc` | `-l`, `-w`, `-c` and at least one file |

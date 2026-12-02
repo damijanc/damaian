@@ -704,6 +704,18 @@ policy path; it does not take a new baseline.
 
 ### Review fix 2026-11-06: command-first task-start baselines (R18)
 
+> **Superseded by spec 109 D1 (2026-11-12).** R18 and its follow-up below
+> describe behavior that no longer exists. No baseline runs before a command
+> or before a patch: a check takes its baseline only after it has been selected,
+> has run and has failed, on the rebuilt task-start tree
+> ([#109](109_fast_verification/proposal.md), `context.md` D1 and D2). A
+> command, side-effecting or not, never triggers one by itself, and a task
+> whose changes are all documentation selects no check, so it never takes a
+> baseline. OBSERVATIONS 76 (v0.64.0) was a docs-only task asked to approve
+> `cargo test` baselines because its first command, `date +%F`, triggered R18;
+> `plan_turn::a_documentation_task_with_an_approved_command_runs_no_check_and_no_baseline`
+> now guards that case. The text below is kept as the record of R18.
+
 The 2026-11-04 review found that R14/R15 take the required-check baseline only
 at the first patch's pre-apply gate: `edit.rs` was the only caller of
 `BaselineCoordinator::prepare`. A task whose first file change came from an
