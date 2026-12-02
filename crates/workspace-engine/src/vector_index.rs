@@ -77,12 +77,12 @@ impl VectorIndex {
             .unwrap_or_default()
     }
 
+    /// Replaced whole (spec 110 D4): two session hosts in one project fill the
+    /// same repository's vectors, and two in-place writes can interleave into a
+    /// file that still decodes, with one chunk's hash beside another's vector.
     fn save(&self, path: &Path) {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         if let Ok(bytes) = bincode::serialize(self) {
-            let _ = std::fs::write(path, bytes);
+            let _ = crate::shared_file::write_replacing(path, &bytes);
         }
     }
 
@@ -476,6 +476,72 @@ mod tests {
     use super::*;
     use crate::error::ClientError;
     use crate::indexer::FileRecord;
+
+    /// Spec 110 D4: two session hosts in one project save the same
+    /// repository's vectors while others load them; two projects use two
+    /// files. Fixed by Task 2: `save` wrote in place, so a load could catch a
+    /// truncated file (an empty index, re-embedding everything) or two saves
+    /// interleaved into one that still decodes with mismatched vectors. Each
+    /// entry's vector here encodes its own hash, so any mix shows.
+    #[test]
+    fn concurrent_saves_and_loads_see_one_whole_index() {
+        let dir = std::env::temp_dir().join(format!(
+            "damaian-vectors-race-{}-{}",
+            std::process::id(),
+            crate::hash::create_id("t")
+        ));
+        let files = [dir.join("repo_a.bin"), dir.join("repo_b.bin")];
+        let index_of = |writer: usize| VectorIndex {
+            entries: (0..400)
+                .map(|ordinal| StoredChunkVector {
+                    path: format!("src/file{ordinal}.rs"),
+                    ordinal,
+                    text_hash: format!("{writer}:{ordinal}"),
+                    vector: vec![writer as f32; 96],
+                })
+                .collect(),
+        };
+        for file in &files {
+            index_of(0).save(file);
+        }
+        let mut work = Vec::new();
+        for file in &files {
+            for writer in 1..=2 {
+                work.push((file.clone(), Some(index_of(writer))));
+            }
+            for _ in 0..2 {
+                work.push((file.clone(), None));
+            }
+        }
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(work.len()));
+        let handles: Vec<_> = work
+            .into_iter()
+            .map(|(file, written)| {
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    for _ in 0..30 {
+                        match &written {
+                            Some(index) => index.save(&file),
+                            None => {
+                                let loaded = VectorIndex::load(&file);
+                                assert_eq!(loaded.entries.len(), 400, "a torn load");
+                                for entry in &loaded.entries {
+                                    let writer = entry.text_hash.split(':').next().unwrap();
+                                    assert_eq!(entry.vector[0].to_string(), writer);
+                                    assert_eq!(entry.vector.len(), 96);
+                                }
+                            }
+                        }
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// Records the size of every batch it is asked to embed.
     #[derive(Default)]

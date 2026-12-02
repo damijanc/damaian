@@ -70,7 +70,14 @@ impl AuditLog {
             .create(true)
             .append(true)
             .open(log_path)?;
-        writeln!(file, "{json}")?;
+        // One `write` per event, newline included: the shell, every session
+        // host and every worker append to this file at once (spec 110 D4), and
+        // `writeln!` writes the event and its newline as two calls, between
+        // which another process's event can land and join two lines into one.
+        let mut line = String::with_capacity(json.len() + 1);
+        line.push_str(&json);
+        line.push('\n');
+        file.write_all(line.as_bytes())?;
         Ok(json)
     }
 
@@ -123,7 +130,14 @@ impl AuditLog {
         let mut removed = 0;
         for entry in fs::read_dir(audit_dir)? {
             let entry = entry?;
-            let metadata = entry.metadata()?;
+            // Another process's cleanup can remove a file between the listing
+            // and here; it is gone either way, and failing would fail the
+            // `record` that called this.
+            let metadata = match entry.metadata() {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
             if !metadata.is_file() {
                 continue;
             }
@@ -131,8 +145,11 @@ impl AuditLog {
                 continue;
             };
             if modified < cutoff {
-                fs::remove_file(entry.path())?;
-                removed += 1;
+                match fs::remove_file(entry.path()) {
+                    Ok(()) => removed += 1,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
             }
         }
         Ok(removed)

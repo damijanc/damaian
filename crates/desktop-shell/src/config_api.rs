@@ -797,10 +797,9 @@ fn model_key_status_json(repo: &str, provider: Option<&str>) -> Result<String, S
 
 pub(crate) fn save_config_file(path: &Path, content: &str) -> Result<(), String> {
     workspace_engine::ConfigOverlay::parse(content).map_err(|error| error.to_string())?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    fs::write(path, content).map_err(|error| error.to_string())
+    // Replaced whole: a session host may be loading this file (spec 110 D4).
+    workspace_engine::shared_file::write_replacing(path, content.as_bytes())
+        .map_err(|error| error.to_string())
 }
 
 pub(crate) fn update_config_overlay(

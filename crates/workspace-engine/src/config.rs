@@ -4741,12 +4741,11 @@ impl ConfigOverlay {
         }
     }
 
+    /// Replaced whole, so a session host loading config while the shell saves
+    /// it reads the old file or the new one, never a truncated one that would
+    /// load as defaults (spec 110 D4). Two saves at once: the last one wins.
     pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
-        if let Some(parent) = path.as_ref().parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(path, self.to_policy_text())?;
-        Ok(())
+        crate::shared_file::write_replacing(path.as_ref(), self.to_policy_text().as_bytes())
     }
 
     pub fn set(&mut self, key: &str, value: &str) -> Result<()> {

@@ -679,6 +679,10 @@ impl PatchEngine {
         approved_by: &str,
         allow_generated_secrets: bool,
     ) -> Result<PatchApplyResult> {
+        // Held from the hash check to the last write: two sessions' hosts in
+        // one checkout could otherwise both find a file at its base hash and
+        // the second write would silently undo the first (spec 110 D4).
+        let _checkout = self.lock_checkout(root_path.as_ref())?;
         let PreparedApply {
             files: prepared,
             excluded_hunks,
@@ -824,6 +828,21 @@ impl PatchEngine {
         })
     }
 
+    /// The cross-process lock every patch write in the checkout at `root`
+    /// holds, kept in the data directory rather than the user's repository.
+    /// It orders Damaian's own writers only; the hash check still catches an
+    /// edit made from outside.
+    fn lock_checkout(&self, root: &Path) -> Result<crate::shared_file::CrossProcessLock> {
+        let repository_id = crate::hash::repository_id_for_root(root);
+        crate::shared_file::CrossProcessLock::acquire(
+            &self
+                .config
+                .data_dir
+                .join("locks")
+                .join(format!("patch-{repository_id}.lock")),
+        )
+    }
+
     /// Restores the workspace to its pre-apply state using the redacted
     /// snapshot captured in `apply_patch`. Refuses per-file if the target has
     /// changed since the patch was applied (mirroring the conflict check in
@@ -872,6 +891,9 @@ impl PatchEngine {
         let mut deleted_files = Vec::new();
         let mut warnings = Vec::new();
 
+        // The same lock as `apply_patch`: the conflict check below must still
+        // hold when the snapshot is written back.
+        let _checkout = self.lock_checkout(root_path.as_ref())?;
         let files_to_roll_back = patch
             .files
             .iter()

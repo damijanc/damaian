@@ -60,6 +60,7 @@ pub mod request_preparation;
 pub mod secret_scanner;
 pub mod session;
 pub mod session_approval;
+pub mod shared_file;
 pub mod shell_path;
 pub mod stagnation;
 pub mod steering;

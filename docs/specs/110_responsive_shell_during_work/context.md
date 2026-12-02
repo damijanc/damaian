@@ -166,6 +166,18 @@ when the turn ended. Local OBSERVATIONS 94.
   atomic replace).
   Config writes: last write wins, as today. Two sessions in one checkout: the
   patch engine's hash check already refuses a stale patch; no new guarantee.
+  As built (Task 2, 2026-12-02): session logs, the process registry, the
+  index cache (per process), the repository-map and symbol stores (unique
+  temp file and `rename`) and the LSP hub (per process) were already safe.
+  Fixed: an audit event is one `write` with its newline; a paused turn is
+  taken by `rename` to a claim name, so exactly one taker wins, and saved by
+  replace; the vector index, `ConfigOverlay::save` and the shell's raw config
+  save replace the file whole (`shared_file::write_replacing`, which follows a
+  symlink and keeps the file's mode). Two sessions in one checkout did need a
+  new guarantee after all: two hosts could both pass the hash check before
+  either wrote, so `apply_patch` and `rollback_patch` now hold a per-checkout
+  `flock` (`<data_dir>/locks/patch-<repository_id>.lock`) from the check to
+  the last write; the loser gets spec 115's stale report.
 - **D7 — messages to a working session are steering notes (decided by the
   owner, 2026-11-12: "deliver it").** Spec 57 built this for workers: a
   `TurnSteering` on the `TurnSink` queues notes, and the turn loop's round

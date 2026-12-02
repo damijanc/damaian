@@ -1653,6 +1653,62 @@ fn a_running_server_has_one_registry_entry_until_shutdown_all() {
     assert_eq!(fixture.spawns(), 1);
 }
 
+/// Spec 110 D4: the hub is per process, so each session host in a project
+/// starts its own server and holds only its own. Already safe: nothing of the
+/// hub is on disk but its registry entries, one per server, each removed by
+/// its own hub. Two hosts in each of two projects (a hub each) ask at once.
+#[test]
+fn concurrent_hosts_each_run_and_record_their_own_server() {
+    let fixtures = [
+        ServerFixture::new("lsp-hosts-a"),
+        ServerFixture::new("lsp-hosts-b"),
+    ];
+    let mut work = Vec::new();
+    for (project, fixture) in fixtures.iter().enumerate() {
+        for host in 1..=2 {
+            let mut launch = fixture.launch("normal");
+            launch.session_id = format!("ses_p{project}h{host}");
+            let hub =
+                LanguageServerHub::with_limits(limits(START_TIMEOUT, Duration::from_secs(600)));
+            work.push((launch, Arc::new(hub)));
+        }
+    }
+    let barrier = Arc::new(std::sync::Barrier::new(work.len()));
+    let threads: Vec<_> = work
+        .iter()
+        .map(|(launch, hub)| {
+            let (launch, hub, barrier) = (launch.clone(), Arc::clone(hub), Arc::clone(&barrier));
+            std::thread::spawn(move || {
+                barrier.wait();
+                document_symbol(&hub, &launch)
+            })
+        })
+        .collect();
+    for thread in threads {
+        assert_eq!(
+            thread.join().unwrap().expect("each host's server answers"),
+            serde_json::json!([])
+        );
+    }
+    for (project, fixture) in fixtures.iter().enumerate() {
+        assert_eq!(fixture.spawns(), 2, "one server per host");
+        let mut entries = fixture.registry_entries();
+        entries.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+        let sessions: Vec<_> = entries.iter().map(|e| e.session_id.clone()).collect();
+        assert_eq!(
+            sessions,
+            vec![format!("ses_p{project}h1"), format!("ses_p{project}h2")]
+        );
+        assert_ne!(entries[0].pid, entries[1].pid);
+    }
+    for (_, hub) in &work {
+        hub.shutdown_all();
+    }
+    for fixture in &fixtures {
+        assert!(fixture.registry_entries().is_empty());
+    }
+}
+
 #[test]
 fn an_idle_server_is_stopped_and_its_entry_removed() {
     let fixture = ServerFixture::new("lsp-idle");

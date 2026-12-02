@@ -10,7 +10,7 @@ use crate::command_policy::{CommandPolicy, CommandRisk, PROJECT_MANIFESTS};
 use crate::config::{Config, ConfigOverlay};
 use crate::context_manager::{AGENT_INSTRUCTIONS_FILE, agent_instruction_paths};
 use crate::error::{ClientError, Result};
-use crate::hash::{create_id, now_millis, sha256};
+use crate::hash::{now_millis, sha256};
 use crate::indexer::{RepositoryIndex, SkippedFile};
 use crate::path_policy::PathPolicy;
 use serde::{Deserialize, Serialize};
@@ -935,23 +935,7 @@ fn stored_map(
     Ok(map)
 }
 
-/// Writes `path` through a temp file in the same directory and a rename, so
-/// a crash leaves the old file or the new one, never half of either. The
-/// temp name is unique, so two processes rebuilding at once do not write
-/// into each other's file.
-pub(crate) fn write_replacing(path: &Path, bytes: &[u8]) -> Result<()> {
-    let directory = path
-        .parent()
-        .ok_or_else(|| ClientError::Io(format!("{} has no parent", path.display())))?;
-    fs::create_dir_all(directory)?;
-    let file_name = path.file_name().unwrap_or_default().to_string_lossy();
-    let temp_path = directory.join(format!(".{file_name}.{}.tmp", create_id("map")));
-    let written = fs::write(&temp_path, bytes).and_then(|()| fs::rename(&temp_path, path));
-    if written.is_err() {
-        let _ = fs::remove_file(&temp_path);
-    }
-    Ok(written?)
-}
+pub(crate) use crate::shared_file::write_replacing;
 
 /// Root detection with the user's overrides applied, the part of
 /// [`RepositoryMap::build`] that reads neither the disk nor the commands.

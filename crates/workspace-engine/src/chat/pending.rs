@@ -1229,7 +1229,10 @@ impl PendingCommandStore {
         let json = serde_json::to_string(pending).map_err(|error| {
             ClientError::InvalidInput(format!("Failed to serialize pending chat turn: {error}"))
         })?;
-        fs::write(path, json)?;
+        // Replaced whole: the shell reads a paused turn's session to route a
+        // request while the session's host may be rewriting it (spec 110 D4),
+        // and a half-written file would read as no paused turn at all.
+        crate::shared_file::write_replacing(&path, json.as_bytes())?;
         Ok(())
     }
 
@@ -1247,15 +1250,36 @@ impl PendingCommandStore {
 
     /// Loads and removes the pending state — a command decision can only be
     /// resumed once.
+    ///
+    /// The file is first renamed to a name only this call knows. `rename` is
+    /// atomic, so of two callers in any processes exactly one moves it and the
+    /// other finds nothing (spec 110 D4): reading and then removing let both
+    /// read it before either removed it, and both resumed the turn.
     pub(super) fn take(&self, proposal_id: &str) -> Result<PendingChatTurn> {
         let path = self.path_for(proposal_id);
-        let content = fs::read_to_string(&path).map_err(|_| {
+        let missing = || {
             ClientError::InvalidInput(format!("No pending chat turn for proposal: {proposal_id}"))
-        })?;
-        let pending: PendingChatTurn = serde_json::from_str(&content).map_err(|error| {
-            ClientError::InvalidInput(format!("Failed to parse pending chat turn: {error}"))
-        })?;
-        let _ = fs::remove_file(&path);
-        Ok(pending)
+        };
+        // Not `.json`, so no reader by id mistakes it for a paused turn.
+        let claimed = path.with_extension(format!("{}.taking", create_id("take")));
+        fs::rename(&path, &claimed).map_err(|_| missing())?;
+        let parsed = fs::read_to_string(&claimed)
+            .map_err(|_| missing())
+            .and_then(|content| {
+                serde_json::from_str::<PendingChatTurn>(&content).map_err(|error| {
+                    ClientError::InvalidInput(format!("Failed to parse pending chat turn: {error}"))
+                })
+            });
+        match parsed {
+            Ok(pending) => {
+                let _ = fs::remove_file(&claimed);
+                Ok(pending)
+            }
+            Err(error) => {
+                // An unreadable turn stays where it was, as before.
+                let _ = fs::rename(&claimed, &path);
+                Err(error)
+            }
+        }
     }
 }
