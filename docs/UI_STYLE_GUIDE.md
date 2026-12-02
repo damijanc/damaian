@@ -506,6 +506,53 @@ to click through approvals. It lives in `.question-card`.
 - **The question and options are model-authored text**, so they are set with
   `textContent`: no markdown, no links, no HTML.
 
+### Verification report (verdict card)
+
+Spec 114 D6. The report card follows the turn's answer, so it must not read as
+the last word or push the answer out of view.
+
+- **The verdict leads.** The engine's `verdict.headline` (13px, 600) and
+  `verdict.detail` (12px, `--muted`) are the card's two visible lines. The
+  headline is coloured by `verdict.kind` (`data-verdict` on the card) with the
+  state tokens only: `passed` in `--ok`; `build_failed` and `caused_by_task` in
+  `--danger`; `cause_unknown`, `not_caused_by_task` and `not_verified` in
+  `--warn`. No new colour, and no outcome badge: the raw `report.outcome` is
+  never printed.
+- **The rows are details.** Files changed, checks, provenance groups, actions
+  and baselines sit in one collapsed `createDisclosure` panel
+  (`.verification-report-details`), labelled with counts ("Details · 3 checks
+  · 2 files"). The trigger shares a footer with **Continue repair** (§7).
+- **The words are the engine's.** The card prints the verdict, labels and
+  lines verbatim; it never derives a verdict from the outcome or the counts.
+- A reloaded report stays text; it starts with the same headline.
+
+### Baseline tag
+
+Spec 114 D5. A baseline runs a check on the files as they were before this
+task's changes. One quiet `.baseline-tag` (10px uppercase, `--muted` text,
+`--line-strong` pill border) marks it in three places: the running turn row,
+a baseline's check card heading, and each row of the report's **Baselines**
+list. Draw it with `createBaselineTag()`.
+
+- **Keyed on data.** The running row reads the phase's `baseline` flag, the
+  check card the batch's `baseline` flag, and the report its `baselines`
+  list. Never recognise a baseline from label text.
+- It is a tag, not a state: no state colour, no fill.
+
+### Task outcome card
+
+Spec 101 and 114 D4. `renderTaskControlInto` draws the card when the engine's
+`taskControl.outcomeCard` is true (or it carries a primary action), not only
+when there is a button: a failed task at the repair limit has a card with no
+button, because **Continue repair** on the report is that surface's one action.
+
+- The headline names the cause ("Task failed: a check fails", "Task not
+  verified: a check did not finish"); it is the engine's.
+- Reasons are printed under the engine's `reasonGroups` labels
+  (`.task-control-group`, 12px 600) with each group's items as a list. The
+  card never groups `reasons` itself. Declined checks (`waivers`) are an
+  unlabelled list before the groups.
+
 ---
 
 ## 6. Density

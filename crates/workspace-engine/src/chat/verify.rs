@@ -575,6 +575,7 @@ impl ChatOrchestrator {
             checks: entries,
             title: Some(batch.title.clone()),
             note: Some(batch.note.clone()),
+            baseline: true,
         };
         self.pending_commands.save(&PendingChatTurn {
             proposal_id: batch_id.clone(),
@@ -1740,6 +1741,7 @@ impl ChatOrchestrator {
             checks: entries,
             title: is_build.then(|| BUILD_CHECK_CARD_TITLE.to_string()),
             note: is_build.then(|| BUILD_CHECK_CARD_NOTE.to_string()),
+            baseline: false,
         };
         self.pending_commands.save(&PendingChatTurn {
             proposal_id: batch_id.clone(),

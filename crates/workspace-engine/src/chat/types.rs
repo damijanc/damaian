@@ -409,6 +409,9 @@ pub struct AgentCheckBatch {
     /// says why it asks. `None` keeps the renderer's ordinary wording.
     pub title: Option<String>,
     pub note: Option<String>,
+    /// Whether this card asks to run a failed check's baseline (spec 114 D5),
+    /// so the UI marks it with the Baseline tag without reading `title`.
+    pub baseline: bool,
 }
 
 /// A patch the model proposed mid-conversation via the `propose_patch` tool

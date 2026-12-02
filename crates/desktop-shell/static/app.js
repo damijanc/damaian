@@ -7218,6 +7218,16 @@ function renderMarkdown(markdown) {
   return html;
 }
 
+// Spec 114 D5: the one quiet Baseline tag, drawn wherever the engine marks a
+// run as a baseline (a running row, a check card, a report's baseline row).
+// Callers key on the engine's typed marker, never on label text.
+function createBaselineTag() {
+  const tag = document.createElement("span");
+  tag.className = "baseline-tag";
+  tag.textContent = "Baseline";
+  return tag;
+}
+
 // One disclosure implementation for every caller: builds the trigger, hides
 // the panel, and wires `aria-expanded` to it. The caller places both. Always
 // starts collapsed and is deliberately never remembered — see
@@ -7310,7 +7320,9 @@ function clearWaitingIndicator() {
 function showWaitingIndicator(row, label) {
   clearWaitingIndicator();
   row.dataset.state = "waiting";
-  for (const part of row.querySelectorAll(".turn-indicator-output, .turn-indicator-total")) {
+  for (const part of row.querySelectorAll(
+    ".turn-indicator-output, .turn-indicator-total, .baseline-tag",
+  )) {
     part.remove();
   }
   const text = row.querySelector(".turn-indicator-label");
@@ -7393,7 +7405,11 @@ function startTurnIndicator(target, onStop = null) {
   total.className = "turn-indicator-total";
   total.setAttribute("aria-hidden", "true");
 
-  row.append(dot, label, elapsed, total, output);
+  // Spec 114 D5: shown while the engine's phase carries the baseline marker.
+  const baselineTag = createBaselineTag();
+  baselineTag.hidden = true;
+
+  row.append(dot, baselineTag, label, elapsed, total, output);
   // Spec 112 requirement 3: the row has no Stop of its own. The composer's
   // button stops this action (`composerStopTarget`), so there is one Stop.
   const running = beginRunningAction({ stop: onStop || null });
@@ -7485,6 +7501,8 @@ function startTurnIndicator(target, onStop = null) {
           ? ` · notes ${formatCharCount(payload.notesChars)}`
           : "";
       if (running.stopRequested) return;
+      // Keyed on the typed marker, never on the label's wording.
+      baselineTag.hidden = payload.baseline !== true;
       label.textContent = `${text}${rounds}${reads}${notes}`;
       running.setLabel(text);
     },
@@ -7492,6 +7510,7 @@ function startTurnIndicator(target, onStop = null) {
       if (done || streaming) return;
       streaming = true;
       beginActivity();
+      baselineTag.hidden = true;
       if (running.stopRequested) return;
       label.textContent = "Streaming";
       running.setLabel("Streaming");
@@ -7511,6 +7530,7 @@ function startTurnIndicator(target, onStop = null) {
         label.textContent = "Stopped by you";
         elapsed.remove();
         total.remove();
+        baselineTag.remove();
         return;
       }
       // Spec 107 requirement 3: a turn paused on the user is still alive, so
@@ -9780,9 +9800,13 @@ function renderWorkerResultCards(workerReturns) {
 // Spec 101 Task 3: an ordinary session's engine-provided outcome and action.
 // The card draws `control`; it does not decide whether the task is complete or
 // which command to run.
+// Spec 114 D4: the engine's `outcomeCard` says when the card is drawn. A failed
+// task at the repair limit has a card and no primary action (Continue repair
+// on the report is that surface's one action), so the card does not key on
+// `primaryAction`. A control with an action and no `outcomeCard` keeps its card.
 function renderTaskControlInto(target, control, sessionId) {
-  const action = control?.primaryAction;
-  if (!target || !action) return null;
+  const action = control?.primaryAction || null;
+  if (!target || !(control?.outcomeCard || action)) return null;
   const card = document.createElement("section");
   card.className = "recovery-card task-control-card";
   card.dataset.taskId = control.taskId || "";
@@ -9799,16 +9823,40 @@ function renderTaskControlInto(target, control, sessionId) {
   detail.textContent = control.detail;
   card.append(eyebrow, headline, detail);
 
-  const facts = [...(control.reasons || []), ...(control.waivers || [])];
-  if (facts.length) {
+  const factList = (texts) => {
     const list = document.createElement("ul");
     list.className = "task-control-reasons";
-    facts.forEach((fact) => {
+    texts.forEach((text) => {
       const item = document.createElement("li");
-      item.textContent = fact.explanation;
+      item.textContent = text;
       list.append(item);
     });
-    card.append(list);
+    return list;
+  };
+  // Waivers are the checks the user declined: not grouped, and listed before
+  // the groups so an unlabelled list never reads as part of the last group.
+  if (control.waivers?.length) {
+    card.append(factList(control.waivers.map((fact) => fact.explanation)));
+  }
+  // The engine groups the reasons and accepted failures and names each group;
+  // this file prints them and never groups `reasons` itself. A control with no
+  // groups (written before spec 114) keeps its flat list.
+  const groups = control.reasonGroups || [];
+  if (groups.length) {
+    groups.forEach((group) => {
+      const label = document.createElement("p");
+      label.className = "task-control-group";
+      label.dataset.kind = group.kind;
+      label.textContent = group.label;
+      card.append(label, factList(group.items || []));
+    });
+  } else if (control.reasons?.length) {
+    card.append(factList(control.reasons.map((fact) => fact.explanation)));
+  }
+
+  if (!action) {
+    target.append(card);
+    return card;
   }
 
   const actions = document.createElement("div");
@@ -14103,6 +14151,9 @@ function createCheckBatchCard(
   const count = document.createElement("span");
   count.className = "check-batch-count";
   count.textContent = `${batch.checks.length} check${batch.checks.length === 1 ? "" : "s"}`;
+  // Spec 114 D5: the engine's typed marker, not the title, says this card
+  // asks to run a baseline.
+  if (batch.baseline === true) title.append(" ", createBaselineTag());
   header.append(title, count);
 
   const note = document.createElement("p");
@@ -14283,16 +14334,25 @@ function createVerificationReportCard(report, reportRepo, { onContinueRepair = n
   const card = document.createElement("section");
   card.className = "verification-report";
 
-  const header = document.createElement("div");
-  header.className = "verification-report-header";
-  const title = document.createElement("strong");
-  title.textContent = "Verification report";
-  const outcome = document.createElement("span");
-  outcome.className = "verification-report-outcome";
-  outcome.dataset.outcome = report.due ? "due" : report.outcome || "running";
-  outcome.textContent = report.due ? "due" : (report.outcome || "").replaceAll("_", " ");
-  header.append(title, outcome);
-  card.append(header);
+  // Spec 114 D6: the engine's verdict leads, coloured by its kind; today's rows
+  // sit behind one collapsed disclosure so the card stays two lines and the
+  // answer above it stays in view. The words are the engine's; this file
+  // never derives a verdict from the outcome or the counts.
+  const verdict = report.verdict || null;
+  card.dataset.verdict = verdict?.kind || "";
+  const headline = document.createElement("p");
+  headline.className = "verification-report-verdict";
+  headline.textContent = verdict?.headline || "Verification report";
+  card.append(headline);
+  if (verdict?.detail) {
+    const detail = document.createElement("p");
+    detail.className = "verification-report-detail";
+    detail.textContent = verdict.detail;
+    card.append(detail);
+  }
+
+  const panel = document.createElement("div");
+  panel.className = "verification-report-details";
 
   const section = (label, items) => {
     const row = document.createElement("div");
@@ -14311,7 +14371,7 @@ function createVerificationReportCard(report, reportRepo, { onContinueRepair = n
       });
     }
     row.append(name, value);
-    card.append(row);
+    panel.append(row);
     return value;
   };
 
@@ -14426,6 +14486,14 @@ function createVerificationReportCard(report, reportRepo, { onContinueRepair = n
       const heading = document.createElement("span");
       heading.textContent = `${item.label} — ${item.reason}`;
       row.append(heading);
+      // Spec 114 requirement 2: the engine's line on what this check's
+      // baseline found.
+      if (item.baseline) {
+        const baseline = document.createElement("div");
+        baseline.className = "verification-report-baseline-line";
+        baseline.textContent = item.baseline;
+        row.append(baseline);
+      }
       for (const line of item.evidenceLines || []) {
         const evidence = document.createElement("div");
         evidence.className = "verification-report-evidence";
@@ -14456,27 +14524,58 @@ function createVerificationReportCard(report, reportRepo, { onContinueRepair = n
       document.createTextNode(`${action.label} — ${action.detail}`),
     ),
   );
-  section("Outcome", [
-    document.createTextNode(
-      report.due ? "verification is due" : (report.outcome || "not finished").replaceAll("_", " "),
-    ),
-  ]);
+  // Spec 114 D5: the baselines the failed checks were compared against, each
+  // with the Baseline tag and the engine's own line.
+  if (report.baselines?.length) {
+    section(
+      "Baselines",
+      report.baselines.map((item) => {
+        const line = document.createElement("span");
+        line.className = "verification-report-baseline";
+        line.append(createBaselineTag(), " ", item.label);
+        return line;
+      }),
+    );
+  }
+
+  // The disclosure names what is inside with counts (style guide §7). A check
+  // can sit in more than one list (passed and reused), so it is counted once.
+  const checkCount = new Set(
+    [
+      ...(report.passed || []),
+      ...(report.reused || []),
+      ...(report.failed || []).map((item) => item.check),
+      ...(report.skipped || []).map((item) => item.check),
+      ...(report.stale || []),
+    ].map(checkLabel),
+  ).size;
+  const fileCount = (report.filesChanged || []).length;
+  const counts = ["Details"];
+  if (checkCount) counts.push(`${checkCount} ${checkCount === 1 ? "check" : "checks"}`);
+  if (fileCount) counts.push(`${fileCount} ${fileCount === 1 ? "file" : "files"}`);
+  const footer = document.createElement("div");
+  footer.className = "verification-report-footer";
+  footer.append(createDisclosure(counts.join(" · "), panel));
+  card.append(panel, footer);
 
   // Spec 96: at the repair limit, the explicit decision starts exactly one
   // more repair attempt. It does not raise the limit and nothing retries on
   // its own; every patch and command still goes through its own approval.
   if (report.outcome === "repair_limit_exhausted" && onContinueRepair) {
-    const note = document.createElement("p");
-    note.className = "check-batch-note";
-    note.textContent =
-      "The repair limit was reached. Continue repair starts one more repair attempt with the " +
-      "failing evidence; every patch and command still needs your approval.";
+    const note =
+      "Continue repair starts one more repair attempt with the failing evidence; every patch " +
+      "and command still needs your approval.";
+    const explanation = document.createElement("p");
+    explanation.className = "check-batch-note";
+    explanation.textContent = note;
+    panel.prepend(explanation);
     const actions = document.createElement("div");
     actions.className = "verification-report-actions";
     const button = document.createElement("button");
     button.type = "button";
     button.className = "btn-sm btn-primary";
     button.textContent = "Continue repair";
+    button.title = note;
     let running = false;
     button.addEventListener("click", async () => {
       if (running) return;
@@ -14493,7 +14592,7 @@ function createVerificationReportCard(report, reportRepo, { onContinueRepair = n
       }
     });
     actions.append(button);
-    card.append(note, actions);
+    footer.append(actions);
   }
 
   wireFileReferences(card, reportRepo);

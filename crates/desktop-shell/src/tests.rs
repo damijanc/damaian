@@ -3599,10 +3599,148 @@ fn a_check_card_shows_the_engines_title_and_note_when_it_has_them() {
         checks: Vec::new(),
         title: Some("A check failed: is the failure new?".to_string()),
         note: None,
+        baseline: false,
     }));
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(value["title"], "A check failed: is the failure new?");
     assert!(value["note"].is_null(), "{value}");
+    assert!(value.get("baseline").is_none(), "{value}");
+}
+
+/// Spec 114 D5: a baseline is marked by the engine's typed marker, never by
+/// its wording, and the same one Baseline tag is drawn on the running row,
+/// on a baseline's check card and on the report's baseline rows.
+#[test]
+fn app_js_a_baseline_marker_draws_the_baseline_tag() {
+    let tag = app_js_function("createBaselineTag");
+    assert!(tag.contains("tag.className = \"baseline-tag\";"), "{tag}");
+    assert!(tag.contains("tag.textContent = \"Baseline\";"), "{tag}");
+    assert!(
+        super::STYLE_CSS.contains("\n.baseline-tag {"),
+        "one .baseline-tag style"
+    );
+
+    let indicator = app_js_function("startTurnIndicator");
+    assert!(
+        indicator.contains("const baselineTag = createBaselineTag();"),
+        "{indicator}"
+    );
+    assert!(
+        indicator.contains("baselineTag.hidden = payload.baseline !== true;"),
+        "{indicator}"
+    );
+
+    let card = app_js_function("createCheckBatchCard");
+    assert!(
+        card.contains("if (batch.baseline === true) title.append(\" \", createBaselineTag());"),
+        "{card}"
+    );
+
+    let report = app_js_function("createVerificationReportCard");
+    assert!(report.contains("report.baselines"), "{report}");
+    assert!(
+        report.contains("line.append(createBaselineTag(), \" \", item.label);"),
+        "{report}"
+    );
+
+    // Keyed on data: no surface recognises a baseline from its label text.
+    for surface in [indicator, card, report] {
+        assert!(!surface.contains("Checking whether"), "{surface}");
+        assert!(!surface.contains("before this task"), "{surface}");
+    }
+
+    let marked = super::check_batch_json(Some(&workspace_engine::AgentCheckBatch {
+        id: "checkbatch_2".to_string(),
+        checks: Vec::new(),
+        title: Some("A check failed: is the failure new?".to_string()),
+        note: None,
+        baseline: true,
+    }));
+    let value: serde_json::Value = serde_json::from_str(&marked).unwrap();
+    assert_eq!(value["baseline"], true, "{value}");
+}
+
+/// Spec 114 D6 and requirement 6: the live report card leads with the
+/// engine's verdict, coloured by kind with the state tokens, and puts today's
+/// rows behind one collapsed disclosure. The raw outcome badge is gone and
+/// Continue repair stays in the footer.
+#[test]
+fn app_js_the_report_card_leads_with_the_verdict_and_collapses_its_rows() {
+    let card = app_js_function("createVerificationReportCard");
+    for drawn in [
+        "const verdict = report.verdict || null;",
+        "card.dataset.verdict = verdict?.kind || \"\";",
+        "headline.textContent = verdict?.headline || \"Verification report\";",
+        "detail.textContent = verdict.detail;",
+        "panel.append(row);",
+        "footer.append(createDisclosure(counts.join(\" · \"), panel));",
+        "footer.append(actions);",
+        "item.baseline",
+    ] {
+        assert!(card.contains(drawn), "{drawn} missing from {card}");
+    }
+    // The verdict's words are the engine's: no badge from the outcome enum,
+    // no "Outcome" row, and no verdict derived from the outcome.
+    for forbidden in [
+        "verification-report-outcome",
+        "replaceAll(\"_\", \" \")",
+        "section(\"Outcome\"",
+        "card.append(row)",
+    ] {
+        assert!(!card.contains(forbidden), "{forbidden} in {card}");
+    }
+    // Continue repair is still offered at the repair limit only.
+    assert!(
+        card.contains("report.outcome === \"repair_limit_exhausted\" && onContinueRepair"),
+        "{card}"
+    );
+
+    let css = super::STYLE_CSS;
+    for (kind, token) in [
+        ("passed", "var(--ok)"),
+        ("caused_by_task", "var(--danger)"),
+        ("build_failed", "var(--danger)"),
+        ("cause_unknown", "var(--warn)"),
+        ("not_caused_by_task", "var(--warn)"),
+        ("not_verified", "var(--warn)"),
+    ] {
+        let selector =
+            format!(".verification-report[data-verdict=\"{kind}\"] .verification-report-verdict");
+        let rule = css
+            .split(&selector)
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .unwrap_or_else(|| panic!("no rule for {kind}"));
+        assert!(rule.contains(token), "{kind}: {rule}");
+    }
+    assert!(css.contains(".verification-report-details[hidden] {"));
+}
+
+/// Spec 114 D4 and requirement 5: a failed task's Task outcome card is drawn
+/// when the engine says so (`outcomeCard`), with or without a primary action,
+/// and its reasons are printed under the engine's group labels.
+#[test]
+fn app_js_a_failed_task_control_draws_its_card_with_grouped_reasons() {
+    let card = app_js_function("renderTaskControlInto");
+    assert!(
+        card.contains("if (!target || !(control?.outcomeCard || action)) return null;"),
+        "{card}"
+    );
+    assert!(!card.contains("if (!target || !action)"), "{card}");
+    for drawn in [
+        "control.reasonGroups",
+        "label.textContent = group.label;",
+        "group.items",
+        "control.waivers",
+        "if (!action) {",
+    ] {
+        assert!(card.contains(drawn), "{drawn} missing from {card}");
+    }
+    // The card prints the engine's groups; it never groups `reasons` itself
+    // or picks a headline from the status.
+    for forbidden in ["fact.code", "required_check_failed", "control.outcome ==="] {
+        assert!(!card.contains(forbidden), "{forbidden} in {card}");
+    }
 }
 
 /// Spec 107 Task 3, requirement 3: a turn paused on the user keeps its

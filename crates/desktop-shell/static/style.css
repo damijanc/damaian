@@ -3901,6 +3901,25 @@ code.fetch-approval-flag-value {
   font-size: 12px;
 }
 
+/* Spec 114 D4: the Task outcome card's reasons under the engine's group
+   labels. A label sits tight on its own list, so the groups read apart. */
+.task-control-group {
+  margin: 0;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.task-control-reasons {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+}
+
+.task-control-group + .task-control-reasons {
+  margin-top: -6px;
+}
+
 /* Same footer shape as an approval card: disclosure left, actions right. */
 .recovery-card-footer {
   display: flex;
@@ -6417,43 +6436,81 @@ body.worker-view #chat-model-menu {
   padding: 12px 14px;
 }
 
-.verification-report-header {
+/* Spec 114 D6: the engine's verdict leads the card, coloured by its kind with
+   the state tokens; the rows sit behind one collapsed disclosure. */
+.verification-report-verdict {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.verification-report[data-verdict="passed"] .verification-report-verdict {
+  color: var(--ok);
+}
+
+.verification-report[data-verdict="build_failed"] .verification-report-verdict,
+.verification-report[data-verdict="caused_by_task"] .verification-report-verdict {
+  color: var(--danger);
+}
+
+.verification-report[data-verdict="cause_unknown"] .verification-report-verdict,
+.verification-report[data-verdict="not_caused_by_task"] .verification-report-verdict,
+.verification-report[data-verdict="not_verified"] .verification-report-verdict {
+  color: var(--warn);
+}
+
+.verification-report-detail {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.verification-report-details {
+  display: grid;
+  gap: 4px;
+  max-height: 360px;
+  overflow: auto;
+  margin-top: 4px;
+}
+
+/* The panel sets `display`; see docs/UI_STYLE_GUIDE.md §7. */
+.verification-report-details[hidden] {
+  display: none;
+}
+
+/* Disclosure left, Continue repair right, as one footer (style guide §7). */
+.verification-report-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 4px;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
-.verification-report-outcome {
+.verification-report-baseline-line {
+  color: var(--muted);
+}
+
+/* Spec 114 D5: the one quiet Baseline tag, on a baseline's running row, its
+   check card and the report's baseline rows. */
+.baseline-tag {
+  display: inline-block;
   border: 1px solid var(--line-strong);
   border-radius: 999px;
-  padding: 1px 8px;
+  padding: 0 6px;
   color: var(--muted);
   font-size: 10px;
   font-weight: 700;
+  line-height: 15px;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
+  vertical-align: 1px;
+  white-space: nowrap;
 }
 
-.verification-report-outcome[data-outcome="passed"] {
-  border-color: #bfe0c6;
-  background: #f0faf2;
-  color: #22643a;
-}
-
-.verification-report-outcome[data-outcome="failed"],
-.verification-report-outcome[data-outcome="repair_limit_exhausted"],
-.verification-report-outcome[data-outcome="no_repair_applied"] {
-  border-color: #e3b4b4;
-  background: #fdecec;
-  color: #8d1f1f;
-}
-
-.verification-report-outcome[data-outcome="due"],
-.verification-report-outcome[data-outcome="nothing_verified"] {
-  border-color: var(--warn-line);
-  background: var(--warn-soft);
-  color: var(--warn-ink);
+.baseline-tag[hidden] {
+  display: none;
 }
 
 .verification-report-row {
@@ -6495,7 +6552,9 @@ body.worker-view #chat-model-menu {
 }
 
 .verification-report-actions {
-  margin-top: 8px;
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
 }
 
 @media (max-width: 720px) {

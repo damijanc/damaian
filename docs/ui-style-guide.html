@@ -569,46 +569,144 @@
     <section class="sg-section">
       <h2>Verification report</h2>
       <p class="sg-hint">
-        What was actually checked after a patch was applied. A check appears in exactly one of
-        passed, failed, skipped or stale; an unrun check is never shown as passed, and
-        <strong>No checks were available</strong> is its own line rather than an empty pass list.
+        The engine's verdict leads: its headline, coloured by kind with <code>--ok</code>,
+        <code>--warn</code> or <code>--danger</code>, and one sentence on what happens next. The
+        rows sit behind one collapsed <strong>Details</strong> disclosure labelled with counts, so
+        the card is two lines and never buries the answer above it. <strong>Continue
+        repair</strong>, when offered, is in the same footer.
       </p>
-      <div class="sg-card verification-report">
-        <div class="verification-report-header">
-          <strong>Verification report</strong
-          ><span class="verification-report-outcome" data-outcome="passed">passed</span>
-        </div>
-        <div class="verification-report-row">
-          <span class="verification-report-label">Files changed</span>
-          <div class="verification-report-value"><code>src/upload.rs</code></div>
-        </div>
-        <div class="verification-report-row">
-          <span class="verification-report-label">Checks passed</span>
-          <div class="verification-report-value">cargo test (crates/engine), cargo test (repository root)</div>
-        </div>
-        <div class="verification-report-row">
-          <span class="verification-report-label">Checks failed</span>
-          <div class="verification-report-value">none</div>
-        </div>
-        <div class="verification-report-row">
-          <span class="verification-report-label">Checks skipped</span>
-          <div class="verification-report-value">npm run lint (packages/web) — declined by you</div>
-        </div>
-        <div class="verification-report-row">
-          <span class="verification-report-label">Checks stale</span>
-          <div class="verification-report-value">
-            <span class="verification-stale">cargo test (crates/cli) — stale</span>
+      <div class="sg-card verification-report" data-verdict="caused_by_task">
+        <p class="verification-report-verdict">This task's changes break 1 check</p>
+        <p class="verification-report-detail">
+          The repair limit was reached: use Continue repair for another attempt, or fix the
+          failures yourself.
+        </p>
+        <div class="verification-report-footer">
+          <button type="button" class="disclosure" aria-expanded="false">
+            <span class="disclosure-caret" aria-hidden="true"></span>Details · 2 checks · 1 file
+          </button>
+          <div class="verification-report-actions">
+            <button type="button" class="btn-sm btn-primary">Continue repair</button>
           </div>
         </div>
-        <div class="verification-report-row">
-          <span class="verification-report-label">Behaviour verified</span>
-          <div class="verification-report-value">browser check http://127.0.0.1:3000/</div>
+      </div>
+      <div class="sg-card verification-report" data-verdict="not_caused_by_task">
+        <p class="verification-report-verdict">
+          Checks fail, but not because of this task's changes
+        </p>
+        <p class="verification-report-detail">
+          The failing tests pass when run alone, so they depend on the order they run in; no
+          repair was attempted.
+        </p>
+        <div class="verification-report-details">
+          <div class="verification-report-row">
+            <span class="verification-report-label">Files changed</span>
+            <div class="verification-report-value"><code>src/upload.rs</code></div>
+          </div>
+          <div class="verification-report-row">
+            <span class="verification-report-label">Checks passed</span>
+            <div class="verification-report-value">cargo test (crates/cli)</div>
+          </div>
+          <div class="verification-report-row">
+            <span class="verification-report-label">Checks stale</span>
+            <div class="verification-report-value">
+              <span class="verification-stale">npm test (packages/web) — stale</span>
+            </div>
+          </div>
+          <div class="verification-report-row">
+            <span class="verification-report-label">Passes when run alone</span>
+            <div class="verification-report-value">
+              <div class="verification-report-check">
+                <span>cargo test (crates/engine) — exit code 101</span>
+                <div class="verification-report-baseline-line">
+                  Before this task's changes: the 2 failing tests passed when run alone, and on
+                  the current files too
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="verification-report-row">
+            <span class="verification-report-label">Baselines</span>
+            <div class="verification-report-value">
+              <span class="verification-report-baseline"
+                ><span class="baseline-tag">Baseline</span> Before this task's changes: cargo
+                test (crates/engine) passed</span
+              >
+            </div>
+          </div>
+        </div>
+        <div class="verification-report-footer">
+          <button type="button" class="disclosure" aria-expanded="true">
+            <span class="disclosure-caret" aria-hidden="true"></span>Details · 3 checks · 1 file
+          </button>
+        </div>
+      </div>
+      <div class="sg-card verification-report" data-verdict="passed">
+        <p class="verification-report-verdict">Checks passed</p>
+        <div class="verification-report-footer">
+          <button type="button" class="disclosure" aria-expanded="false">
+            <span class="disclosure-caret" aria-hidden="true"></span>Details · 2 checks · 1 file
+          </button>
         </div>
       </div>
       <p class="sg-note">
-        Stale checks are marked inline, never silently rerun: the files they saw changed after
-        the run.
+        The verdict's words are the engine's; the card never derives them from the outcome or the
+        counts. Stale checks are still marked inline in the details, never silently rerun.
       </p>
+    </section>
+
+    <section class="sg-section">
+      <h2>Baseline tag</h2>
+      <p class="sg-hint">
+        One quiet <code>.baseline-tag</code> marks a run on the files as they were before this
+        task's changes: on its running row, on its check card and on the report's baseline rows.
+        It is drawn from the engine's typed marker, never from label text.
+      </p>
+      <p class="turn-indicator" data-state="running">
+        <span class="turn-indicator-dot" aria-hidden="true"></span
+        ><span class="baseline-tag">Baseline</span
+        ><span class="turn-indicator-label"
+          >Checking whether cargo test (crates/engine) failed before this task's changes, only
+          the 2 failing tests</span
+        ><span class="turn-indicator-elapsed">0:04</span>
+      </p>
+      <div class="sg-card check-batch">
+        <div class="check-batch-header">
+          <strong>A check failed: is the failure new? <span class="baseline-tag">Baseline</span></strong
+          ><span class="check-batch-count">1 check</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="sg-section">
+      <h2>Task outcome card</h2>
+      <p class="sg-hint">
+        A task that ended <code>incomplete</code> or <code>failed</code>. The headline names the
+        cause; the reasons are printed under the engine's group labels. At the repair limit the
+        card has no button: <strong>Continue repair</strong> on the report is that surface's one
+        action, and the detail points to it.
+      </p>
+      <section class="sg-card recovery-card task-control-card" data-outcome="failed">
+        <p class="recovery-card-eyebrow">Task outcome</p>
+        <p class="recovery-card-headline">Task failed: a check fails</p>
+        <p class="recovery-card-note">
+          Continuing it carries the same plan and these reasons into a new run.
+        </p>
+        <p class="task-control-group">Fails</p>
+        <ul class="task-control-reasons">
+          <li>Required check cargo test (crates/engine) failed.</li>
+        </ul>
+        <p class="task-control-group">Not caused by this task</p>
+        <ul class="task-control-reasons">
+          <li>
+            cargo test (crates/cli) still fails, but it failed the same way before this task's
+            changes.
+          </li>
+        </ul>
+        <div class="command-approval-actions">
+          <button type="button" class="btn-sm btn-primary">Continue task</button>
+        </div>
+      </section>
     </section>
 
     <section class="sg-section">

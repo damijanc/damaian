@@ -395,11 +395,18 @@ pub(crate) fn check_batch_json(batch: Option<&AgentCheckBatch>) -> String {
             |text| format!("\"{}\"", escape_json(text)),
         )
     };
+    // Spec 114 D5: a baseline's card carries a typed marker, written only when
+    // set, so the UI draws the Baseline tag from data rather than the title.
     format!(
-        "{{\"proposalId\":\"{}\",\"title\":{},\"note\":{},\"checks\":[{}]}}",
+        "{{\"proposalId\":\"{}\",\"title\":{},\"note\":{},{}\"checks\":[{}]}}",
         escape_json(&batch.id),
         optional(batch.title.as_ref()),
         optional(batch.note.as_ref()),
+        if batch.baseline {
+            "\"baseline\":true,"
+        } else {
+            ""
+        },
         batch
             .checks
             .iter()
