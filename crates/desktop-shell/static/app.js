@@ -7790,6 +7790,43 @@ function renderResultBlock(text, { tailLines = 0 } = {}) {
   return block;
 }
 
+// The engine's `MAX_STORED_THINKING_CHARS` (spec 116 D7). A cut record keeps
+// its original count, so the row can say what the text was cut from.
+const STORED_THINKING_CAP = 32000;
+
+// Spec 116 req. 4: a round's stored reasoning as a collapsed row, or null
+// when the message carries none (old logs, providers without reasoning, req.
+// 7). The text is the model's own words, already redacted by the engine, so it
+// goes in as plain text and never through Markdown.
+function renderThinkingRow(thinking) {
+  if (!thinking || typeof thinking.text !== "string" || !thinking.text) return null;
+  const row = document.createElement("div");
+  row.className = "thinking-row";
+  const detail = document.createElement("div");
+  detail.className = "thinking-detail";
+  const text = document.createElement("div");
+  text.className = "thinking-text";
+  text.textContent = thinking.text;
+  detail.append(text);
+  if (thinking.truncated) {
+    const cut = document.createElement("div");
+    cut.className = "thinking-cut";
+    cut.textContent = `Cut at ${STORED_THINKING_CAP.toLocaleString("en-US")} of ${thinking.chars.toLocaleString("en-US")} characters.`;
+    detail.append(cut);
+  }
+  const trigger = createDisclosure(`Thinking (${formatCharCount(thinking.chars)} chars)`, detail);
+  trigger.classList.add("thinking-trigger");
+  row.append(trigger, detail);
+  return row;
+}
+
+// The row at the top of a message's body. Callers whose body is replaced by a
+// Markdown render call this after that render, or the row is wiped with it.
+function prependThinkingRow(body, thinking) {
+  const row = renderThinkingRow(thinking);
+  if (row && body) body.prepend(row);
+}
+
 // The model's reason from `Ran \`<command>\` — <reason>`. The prefix is built
 // from the known command rather than split on the first "` — ", because a
 // command may itself contain one.
@@ -7939,6 +7976,13 @@ function renderActivityGroup(pairs) {
   detail.tabIndex = 0;
   detail.setAttribute("aria-label", "Activity detail");
   pairs.forEach(({ action, result, request }) => {
+    // A round's thinking sits before the step its first message opened (spec
+    // 116 req. 4). It is a sibling of the steps, not one, so the count holds.
+    // An absorbed approval request was its own round's first message.
+    [request?.thinking, action.thinking].forEach((thinking) => {
+      const row = renderThinkingRow(thinking);
+      if (row) detail.append(row);
+    });
     const step = document.createElement("section");
     step.className = "activity-step";
     const parsed = parseCommandResult(result.content);
@@ -8158,6 +8202,7 @@ function renderMessages(
       // "remember that…" became no card (spec 29 §5.5).
       if (message.kind === "plan_reminder" || message.kind === "memory_refusal") {
         const bubble = appendChatMessage("system", message.content);
+        prependThinkingRow(bubble.body, message.thinking);
         if (message.seq) bubble.message.dataset.seq = message.seq;
         return { message, bubble };
       }
@@ -8196,7 +8241,10 @@ function renderMessages(
               : null,
           },
         );
-        article.append(label, card);
+        article.append(label);
+        const thinkingRow = renderThinkingRow(message.thinking);
+        if (thinkingRow) article.append(thinkingRow);
+        article.append(card);
         $("chat-log").append(article);
         return { message, bubble: { message: article, body: card } };
       }
@@ -8214,10 +8262,13 @@ function renderMessages(
         const checkpoint = sessionCheckpoints.find((entry) => entry.userMessageId === message.id);
         if (checkpoint) markMessageRewindable(bubble, checkpoint);
       }
+      if (message.role !== "assistant") prependThinkingRow(bubble.body, message.thinking);
       if (message.role === "assistant") {
         // The context link is added after the markdown render, because
-        // `finalizeChatMessage` replaces the body's children.
+        // `finalizeChatMessage` replaces the body's children. So is the
+        // Thinking row (spec 116 req. 4).
         const finalized = finalizeChatMessage(bubble, message.content);
+        void finalized.then(() => prependThinkingRow(bubble.body, message.thinking));
         if (message.taskId && endsTheTurn(message)) {
           markMessageTurnStop(
             bubble,
@@ -13887,6 +13938,8 @@ function createQuestionCard(question, questionRepo, { answered = null, onAnswer 
               assistantText = payload.response;
               updateChatMessage(assistantMessage, assistantText);
             }
+            // The answer's Thinking row, live (spec 116 req. 5).
+            prependThinkingRow(assistantMessage.body, payload.thinking);
             appendProposals(assistantMessage, payload, questionRepo);
             followTurnSession(indicator?.action, payload.sessionId);
             appendContextDisclosure(assistantMessage.body, payload.contextFiles || []);
@@ -14075,6 +14128,8 @@ function createFetchApproval(proposal, proposalRepo, sessionId = currentSessionI
               assistantText = payload.response;
               updateChatMessage(assistantMessage, assistantText);
             }
+            // The answer's Thinking row, live (spec 116 req. 5).
+            prependThinkingRow(assistantMessage.body, payload.thinking);
             appendProposals(assistantMessage, payload, proposalRepo);
             followTurnSession(indicator?.action, payload.sessionId);
             if (payload.taskId) assistantMessage.message.dataset.taskId = payload.taskId;
@@ -14140,6 +14195,8 @@ async function runVerificationStream(streamCall, targetRepo) {
           text = payload.response;
           updateChatMessage(target, text);
         }
+        // The answer's Thinking row, live (spec 116 req. 5).
+        prependThinkingRow(target.body, payload.thinking);
         appendProposals(target, payload, targetRepo);
         appendContextDisclosure(target.body, payload.contextFiles || []);
         markMessageUsage(target, payload.usage, liveTurnDurationMs(payload, indicator));
@@ -15427,6 +15484,8 @@ function createFallbackOffer(proposal, proposalRepo) {
               assistantText = payload.response;
               updateChatMessage(assistantMessage, assistantText);
             }
+            // The answer's Thinking row, live (spec 116 req. 5).
+            prependThinkingRow(assistantMessage.body, payload.thinking);
             appendProposals(assistantMessage, payload, proposalRepo);
             followTurnSession(indicator?.action, payload.sessionId);
             if (payload.taskId) assistantMessage.message.dataset.taskId = payload.taskId;
@@ -15593,6 +15652,8 @@ function createContextReview(review, reviewRepo) {
               assistantText = payload.response;
               updateChatMessage(assistantMessage, assistantText);
             }
+            // The answer's Thinking row, live (spec 116 req. 5).
+            prependThinkingRow(assistantMessage.body, payload.thinking);
             appendProposals(assistantMessage, payload, reviewRepo);
             followTurnSession(indicator?.action, payload.sessionId);
             appendContextDisclosure(assistantMessage.body, payload.contextFiles || []);
@@ -15713,6 +15774,8 @@ function createRoundBudgetOffer(proposal, proposalRepo) {
               assistantText = payload.response;
               updateChatMessage(assistantMessage, assistantText);
             }
+            // The answer's Thinking row, live (spec 116 req. 5).
+            prependThinkingRow(assistantMessage.body, payload.thinking);
             appendProposals(assistantMessage, payload, proposalRepo);
             followTurnSession(indicator?.action, payload.sessionId);
             if (payload.taskId) assistantMessage.message.dataset.taskId = payload.taskId;
@@ -16072,6 +16135,8 @@ function createPlanReview(
               assistantText = payload.response;
               updateChatMessage(assistantMessage, assistantText);
             }
+            // The answer's Thinking row, live (spec 116 req. 5).
+            prependThinkingRow(assistantMessage.body, payload.thinking);
             appendProposals(assistantMessage, payload, proposalRepo);
             followTurnSession(indicator?.action, payload.sessionId);
             if (payload.taskId) assistantMessage.message.dataset.taskId = payload.taskId;
@@ -17231,6 +17296,8 @@ function createCommandApprovalPreview(
               assistantText = payload.response;
               updateChatMessage(assistantMessage, assistantText);
             }
+            // The answer's Thinking row, live (spec 116 req. 5).
+            prependThinkingRow(assistantMessage.body, payload.thinking);
             appendProposals(assistantMessage, payload, proposalRepo);
             followTurnSession(indicator?.action, payload.sessionId);
             if (payload.taskId) assistantMessage.message.dataset.taskId = payload.taskId;
@@ -18871,6 +18938,8 @@ async function sendChatPrompt(options = {}) {
           // Awaited so the command-approval preview appended below survives
           // finalize's innerHTML replacement instead of being wiped by it.
           await finalizeChatMessage(assistantMessage, assistantText);
+          // The answer's Thinking row, live (spec 116 req. 5).
+          prependThinkingRow(assistantMessage.body, payload.thinking);
           appendProposals(assistantMessage, payload, chatRepo);
           appendContextDisclosure(assistantMessage.body, payload.contextFiles || []);
           appendTurnNotes(assistantMessage.body, payload.turnNotes);
@@ -18999,6 +19068,8 @@ async function askAgainFromExhausted(sessionId, taskId) {
             assistantText = payload.response;
           }
           await finalizeChatMessage(assistantMessage, assistantText);
+          // The answer's Thinking row, live (spec 116 req. 5).
+          prependThinkingRow(assistantMessage.body, payload.thinking);
           appendProposals(assistantMessage, payload, askRepo);
           appendContextDisclosure(assistantMessage.body, payload.contextFiles || []);
           appendTurnNotes(assistantMessage.body, payload.turnNotes);

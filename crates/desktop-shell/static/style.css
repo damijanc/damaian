@@ -5674,6 +5674,50 @@ body.worker-view #chat-model-menu {
   overflow-wrap: anywhere;
 }
 
+/* A round's stored reasoning (spec 116 req. 4): a collapsed row before the
+   Activity step it led to, or at the top of the message it belongs to. It is
+   the model's plain text, so it wraps as written rather than as Markdown, and
+   it has no scroll box of its own: inside an Activity the detail's cap is the
+   only scroll (D8). */
+.thinking-row {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.message-body > .thinking-row {
+  margin-bottom: 6px;
+}
+
+.thinking-trigger {
+  justify-self: start;
+  font-weight: 500;
+}
+
+.thinking-detail {
+  display: grid;
+  gap: 4px;
+  border-left: 2px solid var(--line);
+  padding-left: 8px;
+}
+
+.thinking-detail[hidden] {
+  display: none;
+}
+
+.thinking-text {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.thinking-cut {
+  color: var(--muted);
+  font-size: 12px;
+  font-style: italic;
+}
+
 /* A command step inside an Activity (spec 68 §5.2): one row — `$ command`,
    exit mark, reason — that is the trigger for its own collapsed output. The
    command truncates so the row stays one line; the full text is its title. */

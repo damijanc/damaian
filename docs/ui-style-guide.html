@@ -1317,6 +1317,67 @@ test result: ok. 42 passed; 0 failed; 0 ignored
         </p>
       </div>
       <div class="sg-card">
+        <div class="message activity">
+          <div class="visually-hidden">Activity</div>
+          <div class="activity-body">
+            <button type="button" class="disclosure" aria-expanded="true">
+              <span class="disclosure-caret" aria-hidden="true"></span> Activity (2 steps)
+            </button>
+            <div class="activity-detail">
+              <div class="thinking-row">
+                <button type="button" class="disclosure thinking-trigger" aria-expanded="false">
+                  <span class="disclosure-caret" aria-hidden="true"></span> Thinking (412 chars)
+                </button>
+                <div class="thinking-detail" hidden>
+                  <div class="thinking-text">The user wants retry on upload. Read upload.rs first.</div>
+                </div>
+              </div>
+              <section class="activity-step">
+                <div class="activity-step-title">Read <code>upload.rs</code></div>
+                <pre class="activity-step-result">fn upload() {
+    todo!()
+}</pre>
+              </section>
+              <div class="thinking-row">
+                <button type="button" class="disclosure thinking-trigger" aria-expanded="true">
+                  <span class="disclosure-caret" aria-hidden="true"></span> Thinking (2.1k chars)
+                </button>
+                <div class="thinking-detail">
+                  <div class="thinking-text">upload() is a stub, so there is nothing to wrap yet.
+Before adding a helper, check whether the crate already has one: search for "retry".
+If it does, reuse it; otherwise add with_retry in retry.rs.</div>
+                </div>
+              </div>
+              <section class="activity-step">
+                <div class="activity-step-title">Searched for <code>retry</code></div>
+                <pre class="activity-step-result">0 matches across 1 file</pre>
+              </section>
+            </div>
+          </div>
+        </div>
+        <div class="message assistant">
+          <div class="visually-hidden">Assistant</div>
+          <div class="message-body">
+            <div class="thinking-row">
+              <button type="button" class="disclosure thinking-trigger" aria-expanded="true">
+                <span class="disclosure-caret" aria-hidden="true"></span> Thinking (40.0k chars)
+              </button>
+              <div class="thinking-detail">
+                <div class="thinking-text">Nothing to reuse. Add with_retry and wire it into upload…</div>
+                <div class="thinking-cut">Cut at 32,000 of 40,000 characters.</div>
+              </div>
+            </div>
+            <p>Added a retry helper and wired it into <code>upload</code>.</p>
+          </div>
+        </div>
+        <p class="sg-note">
+          Thinking: a round's stored reasoning, redacted, as a collapsed row before the step it led
+          to, and at the top of the answer. It is not an Activity step, so the count stays 2. The
+          text is plain, never Markdown; a record over 32,000 characters ends with where it was cut.
+          Collapsed (the first row) and expanded. Spec 116.
+        </p>
+      </div>
+      <div class="sg-card">
         <div class="plan-panel">
           <div class="plan-panel-header">
             <strong>Plan</strong>

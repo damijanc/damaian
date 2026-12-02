@@ -5154,6 +5154,7 @@ fn serves_the_ui_for_manual_inspection() {
     let activity_session = activity_and_plan_session(&engine, &repository_id);
     let command_activity_session = command_activity_session(&engine, &repository_id, &repo_arg);
     let question_session = pending_question_session(&engine, &repository_id);
+    let thinking_session = thinking_session(&engine, &repository_id);
 
     // 4899 unless overridden, so two checkouts can be inspected at once
     // without stopping each other's server.
@@ -5186,8 +5187,113 @@ fn serves_the_ui_for_manual_inspection() {
     println!(
         "  pending question session (spec 107: the card last, the composer disabled) = {question_session}"
     );
+    println!(
+        "  thinking session (spec 116: Thinking rows before two steps, one cut, and on the answer) = {thinking_session}"
+    );
     println!("  data_dir = {}", data_dir.display());
     run_server(options).expect("serve the UI");
+}
+
+/// A finished turn whose model returned reasoning (spec 116): thinking on
+/// the first and second actions and on the answer, the second cut at the
+/// engine's cap, and one action with none. Returns the session id.
+fn thinking_session(engine: &WorkspaceEngine, repository_id: &str) -> String {
+    let store = &engine.session_store;
+    let session = store
+        .create_session(repository_id, "Thinking rows")
+        .unwrap();
+    let task = store
+        .create_task(
+            &session.id,
+            "add retry to the upload client",
+            "mock",
+            "mock",
+        )
+        .unwrap();
+    let think = |message_id: &str, round: u32, text: String, chars: usize| {
+        let truncated = chars > text.chars().count();
+        store
+            .append_model_thinking(
+                &session.id,
+                Some(&task.id),
+                message_id,
+                round,
+                &workspace_engine::MessageThinking {
+                    text,
+                    chars,
+                    truncated,
+                },
+            )
+            .unwrap();
+    };
+    store
+        .append_message(
+            &session.id,
+            Some(&task.id),
+            "user",
+            "Add retry to the upload client.",
+        )
+        .unwrap();
+    let read = store
+        .append_message(&session.id, Some(&task.id), "assistant", "Read `upload.rs`")
+        .unwrap();
+    let first = "The user wants retry on upload. Read upload.rs first to see what it does now.\n\
+                 Do not guess at its shape: **this is not Markdown**, and <b>neither is this</b>."
+        .to_string();
+    let first_chars = first.chars().count();
+    think(&read.id, 1, first, first_chars);
+    store
+        .append_message(
+            &session.id,
+            Some(&task.id),
+            "tool",
+            "fn upload() {\n    todo!()\n}\n",
+        )
+        .unwrap();
+    let search = store
+        .append_message(
+            &session.id,
+            Some(&task.id),
+            "assistant",
+            "Searched for `retry`",
+        )
+        .unwrap();
+    let long = "upload() is a stub, so check whether the crate already has a helper. "
+        .repeat(500)
+        .chars()
+        .take(workspace_engine::MAX_STORED_THINKING_CHARS)
+        .collect::<String>();
+    think(&search.id, 2, long, 40_000);
+    store
+        .append_message(
+            &session.id,
+            Some(&task.id),
+            "tool",
+            "0 matches across 1 file\n",
+        )
+        .unwrap();
+    // A round whose provider returned no reasoning keeps no row.
+    store
+        .append_message(&session.id, Some(&task.id), "assistant", "Read `retry.rs`")
+        .unwrap();
+    store
+        .append_message(&session.id, Some(&task.id), "tool", "// no retry yet\n")
+        .unwrap();
+    let answer = store
+        .append_message(
+            &session.id,
+            Some(&task.id),
+            "assistant",
+            "Added a retry helper and wired it into `upload`.",
+        )
+        .unwrap();
+    let last = "Nothing to reuse. Add with_retry in retry.rs and wire it into upload.".to_string();
+    let last_chars = last.chars().count();
+    think(&answer.id, 4, last, last_chars);
+    store
+        .update_task_status(&task, workspace_engine::TaskStatus::Complete, None)
+        .unwrap();
+    session.id
 }
 
 /// A finished turn made of command steps in every stored shape spec 68
