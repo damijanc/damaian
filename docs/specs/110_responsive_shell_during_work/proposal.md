@@ -1,8 +1,8 @@
 # Feature Spec: A Responsive Shell While Damaian Works
 
-Status: In progress (specified 2026-11-11; started 2026-11-12; all tasks —
-1, 1b, 1c, 2, 3 and 4 — done in [tasks.md](tasks.md); awaiting only CI's
-confirmation of the integrated state before Done)
+Status: Done 2026-12-02 (specified 2026-11-11; started 2026-11-12; all tasks —
+1, 1b, 1c, 2, 3 and 4 — done in [tasks.md](tasks.md); the full seven-check
+gate passed in CI on 2026-12-02, Quality run 46878606461)
 Order: 110 of 110
 Plan: none. Written from the owner's spec 33 Task 1 run on 2026-11-11; the
 code survey and decisions are in [context.md](context.md).
