@@ -733,6 +733,10 @@ pub(super) struct TurnProposals {
     /// Whether the work a plan review defers changes code rather than only
     /// documentation (spec 107 D3): decides the one worker suggestion.
     pub(super) plan_changes_code: bool,
+    /// The [`crate::session::message_kind`] of the engine line that pauses
+    /// the turn for these proposals (spec 116 requirement 12), written with
+    /// the turn's last message. `None` for a pause whose line is untagged.
+    pub(super) response_kind: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

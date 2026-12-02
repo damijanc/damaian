@@ -2813,6 +2813,126 @@ fn chat_thinking_records_do_not_change_the_next_request() {
     fs::remove_dir_all(repo).unwrap();
 }
 
+/// Spec 116 requirement 15: the status-line kinds are presentation only. A
+/// later turn's request is byte-identical whether the engine's lines carry
+/// their kinds or not.
+#[test]
+fn status_line_kinds_do_not_change_the_next_request() {
+    let repo = temp_dir("chat-status-kinds-request");
+    write_fixture(&repo, "README.md", "# Status kinds request\n");
+    let engine = WorkspaceEngine::new(test_config(&repo));
+    let repository_id = engine
+        .indexer
+        .repository_id_for_path(&repo)
+        .expect("repository id");
+    let lines = [
+        ("user", "Add retry handling", None),
+        (
+            "assistant",
+            "Before going further, here is the plan:\n1. Add a backoff\n",
+            Some("plan_proposal"),
+        ),
+        (
+            "user",
+            "The user reviewed the plan and approved it. Continue with the current step.",
+            Some("plan_decision"),
+        ),
+        (
+            "assistant",
+            "Asks first: Damaian does not know what `frob` does\n`frob`",
+            Some("approval_request"),
+        ),
+        (
+            "assistant",
+            "I've prepared a patch (`patch_1`) for 1 file. Review the diff and apply or reject it when ready.",
+            Some("patch_prepared"),
+        ),
+        (
+            "assistant",
+            "These checks need your approval before verification can continue.",
+            Some("checks_need_approval"),
+        ),
+        (
+            "assistant",
+            "A check failed. Run it on the files as they were before this task's changes to tell whether the failure is new?",
+            Some("baseline_offer"),
+        ),
+        (
+            "assistant",
+            "Verification failed.\n\n## Checks\n- cargo test: failed",
+            Some("verification_report"),
+        ),
+        (
+            "assistant",
+            "I need an answer from you before continuing.",
+            Some("question_paused"),
+        ),
+    ];
+
+    let mut requests = Vec::new();
+    for tagged in [false, true] {
+        let session = engine
+            .session_store
+            .create_session(&repository_id, "Status kinds")
+            .unwrap();
+        for (role, content, kind) in lines {
+            engine
+                .session_store
+                .append_message_with_kind(&session.id, None, role, content, kind.filter(|_| tagged))
+                .unwrap();
+        }
+        if tagged {
+            let stored = engine.session_store.read_messages(&session.id).unwrap();
+            assert_eq!(
+                stored
+                    .iter()
+                    .filter(|message| message.kind.is_some())
+                    .count(),
+                8,
+                "every kind is stored"
+            );
+        }
+
+        let mut adapter = MockModelAdapter::new("second answer");
+        let cancel = CancelToken::new();
+        let mut on_token = |_token: &str| {};
+        let mut on_progress = |_event: TurnProgress| {};
+        let mut sink = TurnSink {
+            on_token: &mut on_token,
+            on_progress: &mut on_progress,
+            cancel: &cancel,
+            steering: None,
+        };
+        engine
+            .chat_orchestrator
+            .ask_with_session_with_options(
+                &repo,
+                "second question",
+                &[],
+                Some(&session.id),
+                &mut adapter,
+                &mut sink,
+                ChatTurnOptions::interactive(),
+            )
+            .unwrap();
+        requests.push(model_request_json(&adapter.requests[0]));
+    }
+
+    assert_eq!(
+        requests[0], requests[1],
+        "a status-line kind must not change the model's view"
+    );
+    for (_, content, _) in lines {
+        let first_line = content.lines().next().unwrap();
+        assert!(
+            requests[1].contains(first_line),
+            "the tagged line still reaches the model: {first_line}"
+        );
+    }
+
+    fs::remove_dir_all(repo).unwrap();
+}
+
 /// The same DeepSeek rule, on the path that actually broke a session: the model
 /// asked for the command through the `DAMAIAN_COMMAND_V1` text envelope rather
 /// than a native tool call, so the assistant turn is replayed as plain text.
@@ -4211,6 +4331,19 @@ fn chat_dispatches_propose_patch_tool_call_and_returns_reviewable_patch() {
     assert_eq!(proposal.files[0].path, "src/greeting.rs");
     assert_eq!(result.task.status.as_str(), "waiting_for_approval");
     assert!(result.command_proposal.is_none());
+    // Spec 116 requirement 12: the engine's patch line is tagged where it is
+    // written, with its words unchanged.
+    let messages = engine
+        .session_store
+        .read_messages(&result.session.id)
+        .unwrap();
+    let last = messages.last().expect("the patch line is stored");
+    assert!(
+        last.content.starts_with("I've prepared a patch"),
+        "{}",
+        last.content
+    );
+    assert_eq!(last.kind.as_deref(), Some("patch_prepared"));
 
     // The tool-call path must produce a patch that applies exactly like one
     // from the text-envelope `propose_edit` flow.
@@ -5002,6 +5135,11 @@ fn chat_resumes_after_command_approval_and_answers_using_the_result() {
         "{}",
         messages[1].content
     );
+    // Spec 116 requirement 12: the request is tagged; the model's own summary
+    // and answer are not.
+    assert_eq!(messages[1].kind.as_deref(), Some("approval_request"));
+    assert_eq!(messages[2].kind, None);
+    assert_eq!(messages[4].kind, None);
     assert_eq!(messages[3].role, "tool");
     assert!(messages[3].content.contains("hello-from-sandbox"));
     assert_eq!(messages[4].content, resumed.response);

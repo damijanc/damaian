@@ -942,6 +942,15 @@ fn paused_on_question(
         paused.question_proposal.is_some(),
         "the turn should have paused on the question"
     );
+    // Spec 116 requirement 12: the engine's pause line is tagged where it is
+    // written.
+    let messages = engine
+        .session_store
+        .read_messages(&paused.session.id)
+        .unwrap();
+    let last = messages.last().expect("the pause line is stored");
+    assert_eq!(last.content, "I need an answer from you before continuing.");
+    assert_eq!(last.kind.as_deref(), Some("question_paused"));
     paused
 }
 

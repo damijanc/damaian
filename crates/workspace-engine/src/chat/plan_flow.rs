@@ -552,11 +552,15 @@ impl ChatOrchestrator {
         let turn_notes = TurnNotesState::from_pending(&pending);
         let repository_root = PathBuf::from(&pending.repository_root);
         let mut messages = pending.messages;
-        self.session_store.append_message(
+        // The engine wrote this decision, not the user: tagged so it is drawn
+        // as a status row rather than as the user's words (spec 116
+        // requirement 12). The model still gets it as the same user message.
+        self.session_store.append_message_with_kind(
             &pending.session.id,
             Some(&pending.task.id),
             "user",
             &note,
+            Some(message_kind::PLAN_DECISION),
         )?;
         messages.push(
             ModelMessage::assistant(pending.last_content.clone())

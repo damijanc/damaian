@@ -87,6 +87,7 @@ impl ChatOrchestrator {
             session,
             task,
             response,
+            message_kind::VERIFICATION_REPORT,
             None,
             Some(report.clone()),
             changed,
@@ -630,7 +631,15 @@ impl ChatOrchestrator {
             .completion_gate(repository_root)
             .settle(&task, CompletionSettlement::VerificationFailed)?
             .task;
-        self.verification_turn_result(session, task, response, None, Some(report), changed)
+        self.verification_turn_result(
+            session,
+            task,
+            response,
+            message_kind::VERIFICATION_REPORT,
+            None,
+            Some(report),
+            changed,
+        )
     }
 }
 

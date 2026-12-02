@@ -978,6 +978,26 @@ fn approving_the_plan_lets_the_patch_through() {
         "an approved plan should not be asked about again"
     );
     assert!(result.plan_proposal.is_none());
+    // Spec 116 requirement 12: the approval note is tagged as a decision, and
+    // the patch line that ends the resumed turn as a prepared patch.
+    let messages = engine
+        .session_store
+        .read_messages(&result.session.id)
+        .unwrap();
+    let approval = messages
+        .iter()
+        .find(|message| {
+            message
+                .content
+                .starts_with("The user reviewed the plan and approved it.")
+        })
+        .expect("the approval is stored");
+    assert_eq!(approval.role, "user");
+    assert_eq!(approval.kind.as_deref(), Some("plan_decision"));
+    assert_eq!(
+        messages.last().unwrap().kind.as_deref(),
+        Some("patch_prepared")
+    );
 }
 
 /// An `edit_file` call replacing `fn main() {}` in the fixture's `src/a.rs`.
@@ -1073,6 +1093,46 @@ fn a_declined_plan_stops_the_work_it_was_holding_back() {
     let result = decide(&engine, &proposal.id, false, None, &mut after);
 
     assert!(result.patch_proposal.is_none());
+    // Spec 116 requirement 12: the plan line and the decline the engine wrote
+    // as a user message are tagged; the user's prompt and the model's answer
+    // are not, and every role is unchanged.
+    let messages = engine
+        .session_store
+        .read_messages(&result.session.id)
+        .unwrap();
+    let tagged = |kind: &str| {
+        messages
+            .iter()
+            .filter(|message| message.kind.as_deref() == Some(kind))
+            .collect::<Vec<_>>()
+    };
+    let plans = tagged("plan_proposal");
+    assert_eq!(plans.len(), 1);
+    assert_eq!(plans[0].role, "assistant");
+    assert!(
+        plans[0]
+            .content
+            .starts_with("Before going further, here is the plan:")
+    );
+    let decisions = tagged("plan_decision");
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].role, "user");
+    assert!(
+        decisions[0]
+            .content
+            .starts_with("The user reviewed this plan and declined it."),
+        "{}",
+        decisions[0].content
+    );
+    assert_eq!(
+        messages[0].kind, None,
+        "the user's own prompt stays untagged"
+    );
+    assert_eq!(
+        messages.last().unwrap().content,
+        "I won't make that change."
+    );
+    assert_eq!(messages.last().unwrap().kind, None);
     assert!(
         !engine
             .session_store

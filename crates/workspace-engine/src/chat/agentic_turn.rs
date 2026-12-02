@@ -1333,6 +1333,7 @@ impl ChatOrchestrator {
                             }),
                             plan_changes_code: action_changes_code(&tool_action)
                                 || current.steps.iter().any(|step| step.check.is_some()),
+                            response_kind: Some(message_kind::PLAN_PROPOSAL),
                             ..Default::default()
                         },
                         StopReason::Answered,
@@ -2610,6 +2611,7 @@ impl ChatOrchestrator {
         sink: &mut TurnSink<'_>,
     ) -> Result<ChatTurnResult> {
         let (mut final_run, mut response, proposals, stop_reason) = outcome;
+        let mut response_kind = proposals.response_kind;
 
         // A turn that ends awaiting a decision records *which* proposal, so a
         // restart reattaches it instead of rebuilding a card from partial data
@@ -2675,6 +2677,7 @@ impl ChatOrchestrator {
                     &settlement.task,
                 )?;
                 response = stall_response;
+                response_kind = Some(message_kind::VERIFICATION_REPORT);
                 final_run.content = response.clone();
                 terminal_verification_report = Some(report);
                 st.task = self
@@ -2723,11 +2726,14 @@ impl ChatOrchestrator {
                 st.pre_reminder_thinking.take()
             }
             _ => {
-                let message = self.session_store.append_message(
+                // A pause's engine line carries its kind (spec 116
+                // requirement 12); a model answer carries none.
+                let message = self.session_store.append_message_with_kind(
                     &st.session.id,
                     Some(&st.task.id),
                     "assistant",
                     &response,
+                    response_kind,
                 )?;
                 self.record_message_thinking(
                     &st.session.id,

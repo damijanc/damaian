@@ -230,6 +230,10 @@ impl ChatOrchestrator {
                     response,
                     proposals: TurnProposals {
                         command: Some(agent_command_proposal(&self.config, &proposal)),
+                        // A blocked command is a refusal, not a request: it
+                        // asks nothing, so it keeps its untagged line.
+                        response_kind: (!proposal.blocked)
+                            .then_some(message_kind::APPROVAL_REQUEST),
                         ..Default::default()
                     },
                 }));
@@ -431,6 +435,7 @@ impl ChatOrchestrator {
             response,
             proposals: TurnProposals {
                 patch: Some(proposal),
+                response_kind: Some(message_kind::PATCH_PREPARED),
                 ..Default::default()
             },
         }))
@@ -1326,6 +1331,7 @@ impl ChatOrchestrator {
                                 options: redacted_input.options,
                                 allow_free_text: redacted_input.allow_free_text,
                             }),
+                            response_kind: Some(message_kind::QUESTION_PAUSED),
                             ..Default::default()
                         },
                     }));

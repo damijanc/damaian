@@ -1248,6 +1248,87 @@ fn a_compaction_failure_is_audited_where_it_happens() {
     );
 }
 
+/// Spec 116 requirement 15: the status-line kinds are presentation only. A
+/// compaction of a conversation whose engine lines carry their kinds sends the
+/// same request as one whose lines carry none.
+#[test]
+fn a_compaction_request_is_byte_identical_with_and_without_status_kinds() {
+    let repo = temp_repo("status-kinds-request");
+    let engine = engine(&repo, false);
+    let objective = "Keep the 2021 edition and do not touch the public API.";
+    let lines = [
+        (
+            "assistant",
+            "Before going further, here is the plan:\n1. Parse",
+            "plan_proposal",
+        ),
+        (
+            "user",
+            "The user reviewed the plan and approved it.",
+            "plan_decision",
+        ),
+        (
+            "assistant",
+            "Asks first: may use the network (`curl`)\n`curl x`",
+            "approval_request",
+        ),
+        (
+            "assistant",
+            "I've prepared a patch (`patch_1`) for 1 file.",
+            "patch_prepared",
+        ),
+        (
+            "assistant",
+            "These checks need your approval before verification can continue.",
+            "checks_need_approval",
+        ),
+        (
+            "assistant",
+            "A check failed. Run it on the files as they were before?",
+            "baseline_offer",
+        ),
+        (
+            "assistant",
+            "Verification failed.\n\n## Checks",
+            "verification_report",
+        ),
+        (
+            "assistant",
+            "I need an answer from you before continuing.",
+            "question_paused",
+        ),
+    ];
+
+    let mut requests = Vec::new();
+    for tagged in [false, true] {
+        let (session, task) = seed_session(&engine, &repo, "Compaction");
+        seed_long_conversation(&engine, &session, &task, objective);
+        for (role, content, kind) in lines {
+            engine
+                .session_store
+                .append_message_with_kind(
+                    &session.id,
+                    Some(&task.id),
+                    role,
+                    content,
+                    tagged.then_some(kind),
+                )
+                .unwrap();
+        }
+        let mut adapter = MockModelAdapter::new("The agent worked on the parser.");
+        engine
+            .chat_orchestrator
+            .compact_conversation(&repo, &session.id, &mut adapter, &cancel())
+            .unwrap();
+        requests.push(model_request_json(&adapter.requests[0]));
+    }
+
+    assert_eq!(
+        requests[0], requests[1],
+        "a status-line kind must not change a compaction's request"
+    );
+}
+
 /// Spec 116 requirement 3: a compaction never reads stored thinking. Two
 /// sessions with the same messages produce the same summarisation request
 /// whether or not one of them carries a thinking record.

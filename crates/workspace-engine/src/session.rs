@@ -683,6 +683,19 @@ pub struct Task {
     pub completed_at_ms: Option<u128>,
 }
 
+/// The engine's status-line kinds (spec 116 requirement 12): each is written
+/// at the one place the engine writes that line, never inferred from its text.
+pub mod message_kind {
+    pub const PATCH_PREPARED: &str = "patch_prepared";
+    pub const CHECKS_NEED_APPROVAL: &str = "checks_need_approval";
+    pub const BASELINE_OFFER: &str = "baseline_offer";
+    pub const QUESTION_PAUSED: &str = "question_paused";
+    pub const APPROVAL_REQUEST: &str = "approval_request";
+    pub const PLAN_PROPOSAL: &str = "plan_proposal";
+    pub const PLAN_DECISION: &str = "plan_decision";
+    pub const VERIFICATION_REPORT: &str = "verification_report";
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMessage {
     pub id: String,
@@ -696,8 +709,19 @@ pub struct ChatMessage {
     /// "remember that…" became no proposal, and `"protected_path_refusal"`
     /// (spec 98), the reason a prompt's protected-path wording was not
     /// recorded. These render as system lines and must not seed the next turn
-    /// as the user's or the assistant's words. `None` for every message a
-    /// person or the model wrote.
+    /// as the user's or the assistant's words.
+    ///
+    /// Spec 116 requirement 12 adds the engine's status lines, the
+    /// [`message_kind`] values: `"patch_prepared"`, `"checks_need_approval"`,
+    /// `"baseline_offer"`, `"question_paused"`, `"approval_request"`,
+    /// `"plan_proposal"`, `"plan_decision"` (a plan approval or decline,
+    /// written with role `user`) and `"verification_report"`. They are
+    /// presentation only: the client draws them as status rows, while
+    /// `is_engine_notice` leaves them out, so the model sees them exactly as
+    /// it did untagged. Their words and roles are unchanged.
+    ///
+    /// `None` for every message a person or the model wrote, and for every
+    /// message in a log written before its kind existed.
     pub kind: Option<String>,
     /// The model's thinking for the round that wrote this message, when the
     /// provider returned any and this was that round's first message

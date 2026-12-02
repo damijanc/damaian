@@ -246,6 +246,17 @@ fn decide(
     .expect("the decision resumes the verification")
 }
 
+/// The session's last message: its text and its `kind`.
+fn last_line(engine: &WorkspaceEngine, session_id: &str) -> (String, Option<String>) {
+    let message = engine
+        .session_store
+        .read_messages(session_id)
+        .unwrap()
+        .pop()
+        .expect("the session has a message");
+    (message.content, message.kind)
+}
+
 fn baselines(engine: &WorkspaceEngine, session_id: &str) -> Vec<(CheckId, CheckBaseline)> {
     engine
         .session_store
@@ -557,6 +568,14 @@ fn a_baseline_that_needs_approval_asks_once_with_why_and_then_classifies() {
     let first = verify(&engine, &root, &proposal.session.id);
     let card = first.check_batch.expect("the check needs approval");
     assert!(card.title.is_none(), "the ordinary check card");
+    // Spec 116 requirement 12: each engine line is tagged where it is written.
+    assert_eq!(
+        last_line(&engine, &proposal.session.id),
+        (
+            "These checks need your approval before verification can continue.".to_string(),
+            Some("checks_need_approval".to_string())
+        )
+    );
     let decisions = card
         .checks
         .iter()
@@ -579,6 +598,12 @@ fn a_baseline_that_needs_approval_asks_once_with_why_and_then_classifies() {
     );
     assert!(card.title.is_some());
     assert!(card.baseline);
+    let (text, kind) = last_line(&engine, &proposal.session.id);
+    assert!(
+        text.starts_with("A check failed. Run it on the files"),
+        "{text}"
+    );
+    assert_eq!(kind.as_deref(), Some("baseline_offer"));
     // Redrawn after a restart or a reload, the card keeps its heading and its
     // Baseline tag (it used to come back as an ordinary check card).
     assert_eq!(
@@ -593,7 +618,13 @@ fn a_baseline_that_needs_approval_asks_once_with_why_and_then_classifies() {
     assert_eq!(runs(&data_dir).len(), 1, "nothing ran before the answer");
 
     let decisions = vec![(card.checks[0].id.clone(), true)];
-    decide(&engine, &card.id, &decisions, &CancelToken::new());
+    let finished = decide(&engine, &card.id, &decisions, &CancelToken::new());
+    let (text, kind) = last_line(&engine, &proposal.session.id);
+    assert_eq!(
+        text, finished.response,
+        "the report is the verification's line"
+    );
+    assert_eq!(kind.as_deref(), Some("verification_report"));
     let recorded = baselines(&engine, &proposal.session.id);
     assert!(
         matches!(recorded.as_slice(), [(_, CheckBaseline::Passed)]),

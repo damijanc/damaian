@@ -643,6 +643,7 @@ impl ChatOrchestrator {
             session,
             task,
             FAILURE_BASELINE_PAUSED_RESPONSE.to_string(),
+            message_kind::BASELINE_OFFER,
             Some(card),
             None,
             changed,
@@ -1817,6 +1818,7 @@ impl ChatOrchestrator {
             } else {
                 CHECK_BATCH_PAUSED_RESPONSE.to_string()
             },
+            message_kind::CHECKS_NEED_APPROVAL,
             Some(batch),
             None,
             changed,
@@ -2173,7 +2175,15 @@ impl ChatOrchestrator {
             .completion_gate(repository_root)
             .settle(&task, settlement)?
             .task;
-        self.verification_turn_result(session, task, response, None, Some(report), changed)
+        self.verification_turn_result(
+            session,
+            task,
+            response,
+            message_kind::VERIFICATION_REPORT,
+            None,
+            Some(report),
+            changed,
+        )
     }
 
     /// The required check `step` declares, when nothing has answered it yet.
@@ -2621,21 +2631,28 @@ impl ChatOrchestrator {
         Ok(changed.into_iter().collect())
     }
 
+    /// `kind` is the [`message_kind`] of `response`: every verification turn
+    /// ends on an engine line, never on model text (spec 116 requirement 12).
+    // The response and its kind are one engine line; a struct for the pair
+    // would only rename the two arguments at every call.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn verification_turn_result(
         &self,
         session: Session,
         task: Task,
         response: String,
+        kind: &'static str,
         check_batch: Option<AgentCheckBatch>,
         report: Option<VerificationReport>,
         context_files: Vec<String>,
     ) -> Result<ChatTurnResult> {
         if !response.is_empty() {
-            self.session_store.append_message(
+            self.session_store.append_message_with_kind(
                 &session.id,
                 Some(&task.id),
                 "assistant",
                 &response,
+                Some(kind),
             )?;
         }
         let usage = self
