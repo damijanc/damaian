@@ -1,0 +1,173 @@
+# Spec 116 tasks
+
+**Started:** not yet (specified 2026-12-02)
+
+Implementation plan for [`proposal.md`](proposal.md). The evidence, the code
+survey and the decisions are in [`context.md`](context.md).
+
+## Global constraints
+
+- One task, one session (AGENTS.md).
+- **Security boundaries hold.** Stored reasoning is model output leaving the
+  model, so it goes through `SecretScanner` before it is written, and export
+  scans it again. Stored thinking is never read into any model request,
+  compaction, summary or memory.
+- **The model's view is unchanged.** `is_engine_notice` keeps its explicit
+  list, and new kinds never join it. Within-turn reasoning replay
+  (`round_reasoning`, spec 47 §7) is untouched. Tasks 1 and 2 each prove it
+  with a byte-identical request test.
+- **The engine owns its words.** No engine sentence is reworded, and
+  renderers never match engine text to decide a kind.
+- **Additive formats only.** The new event and the `kind` values are
+  optional. Old logs read as before, replay never invents them, and no log
+  is rewritten.
+- **Order:** Tasks 1 and 2 edit `chat/` modules, so they run in order and
+  never beside another spec's `chat.rs` / `chat/` task (the README's pairing
+  rule). Tasks 3–5 edit `app.js` and `style.css`, so they run in order and
+  never beside another spec's task in those files. Task 3 needs Task 1, and
+  Task 5 needs Task 2. Task 4 needs neither and may run before them.
+- **Checks:** scoped checks per task. The workspace gate stays with CI.
+- **UI changes** are checked in the running app with
+  `serves_the_ui_for_manual_inspection`, on its own port
+  (`DAMAIAN_UI_INSPECTION_PORT`, never 4765) and its own data directory, and
+  stopped by PID. A real session may be copied *from* the user's data
+  directory into the harness's throwaway one, as context §Evidence did.
+  Never write to the user's data directory.
+
+| Task | State | Durable result |
+|---|---|---|
+| 1 · Store thinking (req 1–3, 5–7, D6, D7) | Not started | |
+| 2 · Tag engine status lines (req 12, 14–16, D5) | Not started | |
+| 3 · Show thinking (req 4, 5, 7) | Not started | |
+| 4 · Tool result previews (req 8–11, D2, D8) | Not started | |
+| 5 · Status rows (req 13, 14, 16) | Not started | |
+| 6 · Documentation and close-out (req 17) | Not started | |
+
+## Task 1 · Store thinking (req 1–3, 5–7, D6, D7)
+
+- [ ] `model_thinking_recorded` session event: `taskId`, `messageId`,
+      `round`, `text`, `chars` (the original count), and `truncated`. Write it
+      right after the first message the round appends: the action summary,
+      the request, the undecodable-call summary or the answer. A round that
+      appends nothing records nothing.
+- [ ] The text is `scanner.redact(reasoning)`, then capped at 32,000
+      characters (an engine constant).
+- [ ] Session reads attach the record to its message as `thinking` (`text`,
+      `chars`, `truncated`), in `/api/session` JSON. The turn result and the
+      `done` payload carry the final answer's thinking.
+- [ ] `search_sessions` does not match it; add a test. Spec 53's export
+      includes it under its message, labelled "Thinking", through the
+      scanner.
+- [ ] Tests:
+      - a three-round turn with an answer (mock reasoning) records four
+        events on the right messages;
+      - a reasoning with a detectable secret is stored redacted;
+      - a 40,000-character reasoning is cut, with `truncated` and the
+        original count;
+      - the next turn's request and a compaction are byte-identical with and
+        without the records;
+      - a rewind before the message removes its thinking;
+      - an old log reads with no `thinking`.
+
+Files: `crates/workspace-engine/src/{session.rs,chat/agentic_turn.rs,chat/types.rs}`,
+`crates/desktop-shell/src/json.rs`, the export code from spec 53, and tests.
+Checks: `cargo clippy -p workspace-engine -p desktop-shell --all-targets --locked -- -D warnings`;
+`cargo nextest run -p workspace-engine --lib` plus the session and chat
+integration tests this touches; `cargo nextest run -p desktop-shell`.
+
+## Task 2 · Tag engine status lines (req 12, 14–16, D5)
+
+- [ ] Call `append_message_with_kind` at each site in context §Survey with
+      the kind requirement 12 names. Roles and text are unchanged. Find the
+      plan-decline text beside the two approval texts in `plan_flow.rs`, and
+      tag it `plan_decision` too.
+- [ ] Document the new values on `ChatMessage::kind`.
+- [ ] Leave `is_engine_notice` unchanged. A test asserts that a turn's next
+      request and its compaction are byte-identical with the tags and with
+      them stripped.
+- [ ] Update every test that pins one of these messages' `kind` as `None`.
+- [ ] The CLI prints the same text.
+
+Files: `crates/workspace-engine/src/{session.rs,chat/formatting.rs,chat/mod.rs,chat/plan_flow.rs,chat/verify.rs,baseline.rs}`
+and wherever the command approval pause appends its request. Tests.
+Checks: `cargo clippy -p workspace-engine -p desktop-shell -p damaian-cli --all-targets --locked -- -D warnings`;
+`cargo nextest run -p workspace-engine --lib` with the plan, verification and
+baseline integration tests; the deterministic eval tier.
+
+## Task 3 · Show thinking (req 4, 5, 7)
+
+- [ ] `renderActivityGroup`: a collapsed `Thinking (2.1k chars)` row
+      (`createDisclosure`, `formatCharCount`) before the step whose action
+      message carries `thinking`. The detail is `textContent` in a
+      pre-wrapped block. A cut text ends with a line saying it was cut at
+      32,000 of N characters. The step count is unchanged.
+- [ ] An ungrouped message with `thinking` (answer, request, status row) gets
+      the same row at the top of its body.
+- [ ] Draw the final answer's Thinking row from the `done` payload, without a
+      reload.
+- [ ] Style-guide specimen: Thinking, collapsed and expanded.
+- [ ] Live check on the harness: seed a turn with thinking on two actions and
+      the answer.
+
+Files: `crates/desktop-shell/static/{app.js,style.css}`, `docs/ui-style-guide.html`,
+and the harness seed in `crates/desktop-shell/src/tests.rs`.
+Checks: `scripts/quality-gate.sh node lint`; `cargo nextest run -p desktop-shell`.
+
+## Task 4 · Tool result previews (req 8–11, D2, D8)
+
+- [ ] One helper builds a result block: lines over 13 become the first 10, a
+      `… N more lines …` marker, and **Show all N lines** (a button). A
+      command stream also keeps its last 3 lines. Text goes in through
+      `textContent`.
+- [ ] Use it for #67's generic `<pre>` and for each of spec 68's stdout and
+      stderr streams.
+- [ ] Expanded results show every stored line. Drop
+      `.activity-step-result`'s `max-height`, so the Activity detail is the
+      only scroll.
+- [ ] A stored stream ending in `\n[truncated]` expands to say: "Output was
+      cut before the model saw it; the rest was not kept."
+- [ ] Style-guide specimen: a long command result, previewed and expanded.
+- [ ] Live check on a copied real session with long results.
+
+Files: `crates/desktop-shell/static/{app.js,style.css}`, `docs/ui-style-guide.html`.
+Checks: `scripts/quality-gate.sh node lint`.
+
+## Task 5 · Status rows (req 13, 14, 16)
+
+- [ ] `renderMessages`: a message whose `kind` is one of requirement 12's
+      eight renders through one `renderStatusRow` (`.message.status`):
+      - text of at most 3 lines and 300 characters is shown whole, through
+        the client Markdown renderer, as assistant text is today;
+      - longer text shows its first line as a `createDisclosure` trigger,
+        with the whole text as the detail.
+- [ ] A `plan_decision` row has no **You** label and is not a rewind anchor
+      (as `plan_reminder` is not, spec 66 D10).
+- [ ] When the row is its turn's last assistant message, usage, the plan
+      panel, the stop row and Continue task attach to it as they do to an
+      answer.
+- [ ] Spec 68's `approvalRequestFor` absorption still folds an approved
+      request into its step.
+- [ ] Style-guide specimen: the short and long rows.
+- [ ] Live check in a new session that produces each kind: the eight rows,
+      and an old copied session unchanged.
+
+Files: `crates/desktop-shell/static/{app.js,style.css}`, `docs/ui-style-guide.html`,
+and the harness seed.
+Checks: `scripts/quality-gate.sh node lint`; `cargo nextest run -p desktop-shell`.
+
+## Task 6 · Documentation and close-out (req 17)
+
+- [ ] `docs/USER_GUIDE.md`: Thinking rows (what they are, that they are
+      redacted and never sent back, not searched, exported); result previews
+      and what "cut before the model saw it" means; status rows.
+- [ ] `docs/TROUBLESHOOTING.md`: where thinking lives in the session log
+      (`model_thinking_recorded`); why old sessions show no thinking and keep
+      their bubbles.
+- [ ] `SECURITY.md`: stored reasoning crosses the secret scanner and never
+      returns to a model.
+- [ ] Spec 81 §3: point its reasoning-text non-goal at this spec.
+- [ ] Close out: this spec's Status, its README row, **What to build
+      next**, the CHANGELOG `Unreleased` line, `npm run specs:check -- --strict`,
+      and OBSERVATIONS 53's disposition.
+
+Checks: `scripts/quality-gate.sh fmt node lint typos deny`.
