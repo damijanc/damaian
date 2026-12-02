@@ -119,6 +119,12 @@ provenance, scope and stagnation checks increase the damage window.
 - Making every test hermetic or deciding whether a flaky test is logically
   related to a patch. An unstable fingerprint is reported as unknown unless a
   later specification adds repeat-based flake classification.
+  *Note 2026-12-02:* [spec 114](114_verification_verdict_first/proposal.md)
+  (D3) covers one case of this for narrowed Rust test baselines: failing
+  tests that pass alone both on the task-start files and on the current files
+  are classified `passes_alone`, not repaired and accepted by the completion
+  gate. It does not run a check repeatedly; repeat-based flake detection, and
+  flakes in any other check, remain out of scope.
 - Running a whole quality gate before every patch. Per-change baseline
   selection stays as it was; only the plan's required checks and the completion
   floor for the roots the first patch touches run at task start. The command

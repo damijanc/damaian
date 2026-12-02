@@ -1231,6 +1231,28 @@ every failure names a test, the baseline reruns just those tests by name
 start). A compile error, a doctest or any other failure reruns the whole check,
 as does every other kind of check.
 
+**Tests that pass when run alone.** A narrowed baseline runs the failing tests
+on their own, so a test that fails only when the whole suite runs (because it
+depends on the order tests run in, or on state another test leaves behind)
+passes there. That alone would make it look as if the task broke it. So when a
+narrowed baseline passes, Damaian runs the same narrowed command once more, on
+the current files in your checkout. A test that passes there too did not fail
+because of this task: it is taken out of what the task introduced and never
+handed to repair. When every failing test of a check passes alone, the check is
+reported as **Passes when run alone**, no repair starts, and the task can still
+complete, with the check named as an accepted failure ("its failing tests `a`,
+`b` pass when run alone, before and after this task's changes"). The report
+suggests reviewing those order-dependent tests separately. If only some pass
+alone, repair receives only the rest.
+
+This extra run never adds a card. It runs only when the narrowed command would
+run without asking; otherwise it is skipped and the failure is classified as
+before. With *Ask before test, build and lint commands* on, approving `cargo
+test` on its card (or **For this session**) does not cover the narrowed command,
+which is a different command, so the extra run is skipped and an
+order-dependent failure can still read as caused by the task. **Stop** while it
+runs records it as cancelled, with the same result.
+
 A baseline that needs approval pauses on a card titled "A check failed: is the
 failure new?", showing the exact command it would run — the narrowed one for a
 Rust test failure. Skipping it writes nothing and leaves the failure's cause
@@ -1239,20 +1261,29 @@ would need a card but the whole check would not (because you allowed `cargo
 test` exactly, say), the whole check runs instead, so narrowing never adds a
 card.
 
-**What a failure is attributed to.** The report keeps six outcomes apart rather
-than calling everything failed:
+**A baseline is marked as one.** While a baseline runs, its row in the
+conversation carries a small **Baseline** tag and reads "Checking whether
+`cargo test` failed before this task's changes", then "Before this task's
+changes: `cargo test` passed" (or failed, could not run, was cancelled, was
+skipped). The card that asks to run one and the report's **Baselines** rows
+carry the same tag, so a baseline never reads as a second run of your check.
 
-- **Introduced regression** — the check passed when the task started and fails
-  now.
+**What a failure is attributed to.** The report keeps its failures apart rather
+than calling everything failed, and each group says whose failure it is:
+
+- **Caused by this task** — the check passed before this task's changes and
+  fails now.
   Only this, or the new part of a worsened result, starts a repair.
-- **Worsened** — the check already failed, and the patch added findings to it.
-  Only the new findings go to repair.
-- **Pre-existing** — the check fails the same way it did when the task started
-  (or fails only in tests that already failed then). No
+- **Made worse by this task** — the check already failed, and the patch added
+  findings to it. Only the new findings go to repair.
+- **Failed before this task too** — the check fails the same way it did before
+  this task's changes (or fails only in tests that already failed then). No
   repair turn starts, and the report says to fix it separately if you want it
   addressed.
-- **Unchanged failure** — an earlier attempt already saw this same failure. No
-  further automatic repair.
+- **Failing as before this task** — an earlier attempt already saw this same
+  failure. No further automatic repair.
+- **Passes when run alone** — every failing test passes on its own, before and
+  after this task's changes (above). No repair.
 - **Environment failure** — the command could not start, its executable is
   missing, policy refused it, or the test infrastructure is unavailable. The
   report offers an action to fix the environment and never sends this to code
@@ -1287,7 +1318,33 @@ limit again offers the action again. Worker sessions offer the same action, and
 it runs in the worker's own process. A stalled repair is not a limit stop and
 does not offer this action.
 
-**The report** lists:
+**The verdict comes first.** The report card opens with one line saying what
+the verification found, coloured by how serious it is, and one sentence saying
+what happens next or what you can do:
+
+| Verdict | What it means |
+|---|---|
+| "The change does not build" (red) | the build check failed; no other check ran, and the errors go back to the model |
+| "This task's changes break N checks" (red) | at least one check fails because of this task; repair receives only those failures, or, at the limit, the card offers **Continue repair** |
+| "Checks fail; Damaian could not tell whether this task caused it" (amber) | a check could not run, or no usable baseline exists; no repair starts |
+| "Checks fail, but not because of this task's changes" (amber) | every failure was there before this task's changes, or passes when run alone; no repair starts, and the task can still complete |
+| "Not verified: N checks did not run or finish" (amber) | nothing failed, but a check was skipped, went stale or did not finish; also "no checks were available" and "only documentation changed" |
+| "Checks passed" (green) | every selected check ran and passed |
+
+"Not caused by this task" is a finding, not a guess: Damaian ran the same check
+on the files as they were before the task (the baseline) and it failed the same
+way, or the failing tests pass when run alone. When there is no baseline to
+compare with, the verdict says Damaian could not tell instead.
+
+Everything else is behind **Details · N checks · M files** at the bottom of the
+card, collapsed, so the card stays short and the answer above it (and any
+question it asks) stays in view. **Continue repair**, when offered, sits beside
+it. In the details, each failed check has one line saying what its baseline
+found, for example "Before this task's changes: failed the same way", and a
+**Baselines** row lists the baselines the report compared against. A report
+reloaded from history is plain text that starts with the same verdict.
+
+**The report's details** list:
 
 - **Files changed** — the paths this task applied.
 - **Build** — the build check: builds, or does not build with its error count.
@@ -1303,8 +1360,11 @@ does not offer this action.
   instead of a new run.
 - **Checks deferred** — checks this verification did not run on purpose: left
   to the plan step that runs them, or left to task completion.
-- **Failure provenance** — introduced, worsened, pre-existing, unchanged,
-  environment and unknown failures, each in its own group with its own action.
+- **Failure provenance** — caused by this task, made worse, failed before too,
+  failing as before, passes when run alone, environment and unknown failures,
+  each in its own group with its own action and baseline line.
+- **Baselines** — each baseline the report compared against, with the
+  **Baseline** tag.
 - **Repair stalled** — when automatic repair stopped for no progress, with the
   typed reason and no automatic retry.
 - **Behaviour verified** — browser checks that ran and recorded no error.
@@ -1587,6 +1647,31 @@ completion reasons, without typing "continue". You can add a note, which is
 appended as your message. Continuing is not an approval: every patch, command,
 check, question and provider fallback still asks for its own decision. When the
 remaining steps and checks are closed, the next run settles **complete** instead.
+
+**A failed task explains itself too.** When a task's verification fails, the
+task ends **failed** and shows the same kind of card. Its headline names the
+cause: "Task failed: a check fails" when a check ran and failed, or "Task not
+verified: a check did not finish" when the only problem is a check that never
+finished. The reasons on this card, and on the incomplete card, are grouped:
+
+- **Fails** — a required check ran and failed.
+- **Did not run or finish** — a check is missing, stale, skipped by policy, or
+  could not run (a missing tool, say). Running it again may be all it needs.
+- **Work still open** — plan steps still open or blocked, or a decision still
+  waiting.
+- **Not caused by this task** — failures the completion gate accepted because
+  they were there before this task's changes or pass when run alone. They do
+  not block the task and are listed so you know they exist.
+
+Checks you declined are listed separately, above the groups. **Continue task**
+on a failed card works as it does for an incomplete one: it carries the same
+plan and these reasons into a new run, and grants nothing. It is refused if the
+task is no longer the newest one or its report has changed since the card was
+drawn. **At the repair limit** the card has no button: the verification report
+already offers **Continue repair**, which tries one more repair, and the card's
+detail points to it. A failure with no completion report (a provider error, for
+example) still reads "Task failed" with no card. A worker's failed task offers
+**Send message** rather than Continue task.
 
 A plan you declined at the review gate is different: its steps are shown as
 **skipped**, because your decision settled them. Damaian will not ask the model

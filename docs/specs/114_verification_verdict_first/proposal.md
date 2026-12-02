@@ -1,6 +1,9 @@
 # Feature Spec: A Verification Verdict You Can Read
 
-Status: In progress (specified 2026-11-25; started 2026-11-25; Tasks 1–4 of five done, see [tasks.md](tasks.md))
+Status: Done 2026-12-02 (specified and started 2026-11-25; Tasks 1–5 in
+[tasks.md](tasks.md); in the running app, Continue task on the failed card was
+clicked and its request captured, and the continuation itself is covered by a
+desktop-shell route test, see the Task 4 and Task 5 rows)
 Order: 114 of 114
 Plan: none. Written from OBSERVATIONS 105: the owner's run of 2026-11-16, in
 which a finished task's verification read as broken three times in one

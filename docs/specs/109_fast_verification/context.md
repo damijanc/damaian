@@ -194,6 +194,17 @@ partly fixed by spec 107 D3), 86 (main-checkout test-process overhead) and 89
     and the completion gate treats them alike (`completion.rs`); the other
     three fixture classes (new regression, pre-existing, worsened with only
     the new test introduced) are unchanged.
+  - *Note 2026-12-02 ([spec 114](../114_verification_verdict_first/proposal.md)
+    D3).* Narrowing had a side effect this decision did not foresee: an
+    order-dependent test fails in the whole run and passes in the narrowed
+    baseline, so it read as a new regression and started a repair (the
+    owner's run of 2026-11-16). Spec 114 now reruns the same narrowed command
+    once on the current files when the narrowed baseline passed and the policy
+    would run it without a card (`verification_isolated_rerun`). Tests that
+    pass there too leave the introduced set; a check with none left is
+    `passes_alone`, not repaired and accepted by the completion gate. When the
+    narrowed command would need a card, the rerun is skipped and the
+    classification is as described above.
 - **D4 — per-change check choice (recommended).** If the plan has a required
   check whose working directory is the patch's owning root (or an enclosing
   root), run that per change instead of the detected `cargo test` for that root.

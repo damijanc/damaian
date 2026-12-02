@@ -1396,7 +1396,8 @@ session events:
 | `verification_deferred` | a check this run left to its open plan step, with the step |
 | `verification_deferred_to_completion` | a detected or plan check this run left to task completion |
 | `verification_baseline` | one check's failure-time baseline on the task-start files: `passed`, `failed` with a redacted fingerprint, `declined`, or `unavailable` with the reason; `tests` names the tests a narrowed rerun covered (absent: the whole check) |
-| `verification_provenance` | one post-patch classification (`new_regression`, `pre_existing`, `worsened`, `unchanged_failure`, `environment_failure`, `unknown_provenance`) with the redacted evidence and introduced delta |
+| `verification_isolated_rerun` | after a narrowed baseline passed, the same failing tests rerun alone on the current files (spec 114): `tests`, `passedAlone` (absent when none) and `outcome` `ran`, `skipped` (it would have needed approval), `cancelled` or `unavailable` |
+| `verification_provenance` | one post-patch classification (`new_regression`, `pre_existing`, `worsened`, `unchanged_failure`, `passes_alone`, `environment_failure`, `uncertain`, `unknown_provenance`) with the redacted evidence and introduced delta |
 | `verification_repair_state` | one repair attempt's comparable state: failure fingerprint, proposed-patch digest and task-diff digest, all hashes or digests rather than content |
 | `verification_repair_stalled` | the terminal no-progress stop, with the same state and the typed reason (`identical_state`, `repeated_failure`, `equivalent_patch`, `unchanged_task_diff`, `oscillation`); the state folds this to the `repair_stalled` outcome |
 | `verification_finished` | the attempt's outcome (`passed`, `nothing_verified` when every check was skipped (spec 78) or deferred, `build_failed` when the build check failed and nothing else ran, `failed`, `repair_limit_exhausted`, `no_repair_applied`, `no_checks_available`, `only_documentation_changed`) |
@@ -1418,6 +1419,83 @@ owning root only) and the task continues after it; the full completion set,
 including the repository root, runs once when the assistant answers. A patch
 from the one-shot patch flow writes no such event and still runs the full set
 each time.
+
+**Reading the verdict.** Every report since spec 114 starts with an engine
+verdict (`verdict.kind`, `headline`, `detail` in the report JSON; the first
+line of a reloaded report's text after the one-line summary). It is computed
+once, from the report's own provenance groups, in this order — the first that
+applies wins:
+
+| `kind` | Applies when |
+|---|---|
+| `build_failed` | the outcome is `build_failed` |
+| `caused_by_task` | any check is `new_regression` or `worsened`; N counts those checks |
+| `cause_unknown` | otherwise, any check is `environment_failure`, `uncertain` or `unknown_provenance` |
+| `not_caused_by_task` | otherwise, every failure is `pre_existing`, `unchanged_failure` or `passes_alone` |
+| `not_verified` | nothing failed with a classification, but a check was skipped, stale or failed with no provenance entry (it did not finish), verification is still due, or there were no checks / only documentation changed |
+| `passed` | none of the above |
+
+So one `pre_existing` and one `new_regression` check give `caused_by_task`: a
+verdict never hides a failure the task caused behind one it did not. The
+verdict changes no status: whether the task is `complete`, `incomplete` or
+`failed` is still the completion gate's decision. A report written before spec
+114 has no verdict, and replay does not invent one; the card then reads
+"Verification report". The model-facing summary line (the first line of the
+stored text) is unchanged from before spec 114.
+
+**A failure reads "not caused by this task".** That is `not_caused_by_task`,
+and it rests on a baseline: the same check, run on the task-start files,
+failed the same way (`pre_existing`, `unchanged_failure`), or the failing
+tests passed alone both then and now (`passes_alone`). Each failed check's
+details line says which ("Before this task's changes: failed the same way",
+"…the 3 failing tests passed when run alone, and on the current files too").
+Where the baseline is missing, declined or could not run, the verdict is
+`cause_unknown` instead, never `not_caused_by_task`. If you believe the task
+did cause it, check the baseline it compared against:
+
+```bash
+jq -c 'select(.eventType=="verification_baseline")
+       | {check: .payload.check, baseline: .payload.baseline,
+          tests: .payload.tests}' "$SESSION_FILE"
+```
+
+One known way to get a wrong `not_caused_by_task`: a file the task never
+changed is copied into the baseline tree as it is now, so an edit you made
+yourself mid-task counts as task-start state (below).
+
+**A check is `passes_alone`.** The failing tests of a `cargo test` / `cargo
+nextest run` check failed in the whole run, a narrowed baseline passed them,
+and rerunning the same narrowed command on the current files passed them too.
+They fail only together with other tests (order-dependent tests, shared state),
+so the task did not cause it: no repair, action
+`review_order_dependent_tests`, and the completion gate accepts the check into
+`acceptedFailures` naming the tests. A check where only some tests passed alone
+stays `new_regression`, and repair receives only the others. To see what the
+rerun did:
+
+```bash
+# Which tests were rerun alone, which passed, and whether it ran at all.
+jq -c 'select(.eventType=="verification_isolated_rerun")
+       | {task: .payload.taskId, check: .payload.check,
+          tests: .payload.tests, passedAlone: .payload.passedAlone,
+          outcome: .payload.outcome}' "$SESSION_FILE"
+
+# The audit log has the same run, with counts only.
+jq -c 'select(.eventType=="verification_isolated_rerun")' \
+  "$DATA_DIR/audit/events.jsonl"
+```
+
+**An order-dependent failure still reads as caused by the task.** Look for the
+rerun's `outcome`. `skipped` means the narrowed command would have needed an
+approval card, and the rerun never adds one. With *Ask before test, build and
+lint commands* on, approving `cargo test` (even **for this session**, which is
+exact) does not cover `cargo test -- --exact tests::a`, so the rerun is skipped
+and the failure stays `new_regression`, as it was before spec 114. A command
+rule that lets the narrowed command run, or turning that setting off, lets it
+run. `cancelled` means you pressed **Stop** while it ran; `unavailable` means
+it could not run. No event at all means no rerun applied: the baseline was not
+narrowed (a compile error, a doctest, a failure without a test name, a
+non-Rust check) or did not pass every failing test.
 
 **A check failed before the task too.** The report calls it `pre_existing` and
 starts no repair. The baseline ran the same check on the task-start files and
@@ -1995,7 +2073,58 @@ Continuing grants no patch, command, check, question or fallback approval.
 
 A successful verification appends `Finished` and then settles through the same
 gate. A failed verification remains `failed` and still carries an ineligible
-report, so "failed" and "incomplete" stay distinct. Declining a required check
+report, so "failed" and "incomplete" stay distinct.
+
+**A failed task's card (spec 114).** A `failed` task with a completion report
+shows a Task outcome card too (`taskControl.outcomeCard: true`). Its headline
+is "Task failed: a check fails", or "Task not verified: a check did not finish"
+when nothing is under **Fails** and something is under **Did not run or
+finish**. The card's reasons come from `taskControl.reasonGroups`, grouped by
+reason code: `required_check_failed` → **Fails**; `required_check_missing`,
+`required_check_could_not_run`, `required_check_stale`,
+`required_check_skipped`, `verification_due`, `verification_unfinished` →
+**Did not run or finish**; open or blocked plan steps and a pending decision →
+**Work still open**; `acceptedFailures` (pre-existing and passes-alone failures
+the gate accepted) → **Not caused by this task**. A failure with no completion
+report (a provider error, a usage limit) has no card and keeps "Task failed".
+
+**`required_check_could_not_run`** is a required check whose run was an
+environment failure: its executable is missing, it could not start, policy
+refused it, or the test infrastructure was unavailable. It is "did not run",
+not "fails": fix what stopped it and run it again. A deferred check that was
+killed still reads `required_check_failed`. Reports written before spec 114
+keep `required_check_failed` for both; nothing rewrites them.
+
+**Continue task was refused on a failed task.** `Continue task` accepts an
+`incomplete` or a `failed` task, with the same exact-report check, and the
+refusal reads "The task is no longer the newest incomplete task or failed task
+…". Three things cause it:
+
+- **The report is stale.** The task was re-settled, a newer task exists, or the
+  card was drawn from an older report than the one stored. Reload the session
+  and use the card it draws now.
+- **A second click.** The first click already created the next task.
+- **The repair limit.** A task whose verification ended
+  `repair_limit_exhausted` is refused ("…or its verification ended at the
+  repair limit"), and its card shows no button. Use **Continue repair** on the
+  verification report (`damaian continue-repair` from the CLI), which tries one
+  more repair; it writes `verification_repair_continued`.
+
+```bash
+# The failed task's status, reason codes and accepted failures.
+jq -c 'select(.eventType=="task_status_updated" and .payload.task.status=="failed")
+       | {task: .payload.task.id,
+          reasons: [.payload.completionReport.reasons[]?.code],
+          accepted: [.payload.completionReport.acceptedFailures[]?.check]}
+      ' "$SESSION_FILE"
+
+# Whether that task's verification ended at the repair limit.
+jq -c 'select(.eventType=="verification_finished")
+       | {task: .payload.taskId, outcome: .payload.outcome}' "$SESSION_FILE"
+```
+
+A worker's failed task still offers **Send message**, not Continue task
+(specs 57 and 99 own worker cards). Declining a required check
 can close a task, but only as a named waiver; it never turns the check into
 evidence that passed.
 
