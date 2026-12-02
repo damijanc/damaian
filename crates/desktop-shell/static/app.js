@@ -7732,6 +7732,64 @@ function parseCommandResult(text) {
   return { command, workingDirectory, exit, stdout, stderr, hookNote };
 }
 
+// Spec 116 req. 8–11: a stored result is previewed, then expanded in place to
+// every line the model saw. A command stream also keeps its last lines, where
+// the failure usually is. Previews are presentation only and are rebuilt on
+// every draw, so one is never remembered.
+const RESULT_PREVIEW_LINES = 10;
+const RESULT_PREVIEW_TAIL_LINES = 3;
+const RESULT_PREVIEW_MAX = RESULT_PREVIEW_LINES + RESULT_PREVIEW_TAIL_LINES;
+
+function resultTextLines(text) {
+  const lines = text.split("\n");
+  // A final newline ends the last line; it does not start an empty one, and
+  // the line count has to match what the reader counts.
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
+function renderResultBlock(text, { tailLines = 0 } = {}) {
+  const block = document.createElement("div");
+  block.className = "activity-result";
+  const output = document.createElement("pre");
+  output.className = "activity-step-result";
+  block.append(output);
+
+  const lines = resultTextLines(text);
+  const note = text.endsWith("\n[truncated]") ? document.createElement("div") : null;
+  if (note) {
+    note.className = "activity-result-note";
+    note.textContent = "Output was cut before the model saw it; the rest was not kept.";
+  }
+
+  if (lines.length <= RESULT_PREVIEW_MAX) {
+    output.textContent = text;
+    if (note) block.append(note);
+    return block;
+  }
+
+  const head = lines.slice(0, RESULT_PREVIEW_LINES);
+  const tail = tailLines > 0 ? lines.slice(-tailLines) : [];
+  const hidden = lines.length - head.length - tail.length;
+  output.textContent = [...head, `… ${hidden} more lines …`, ...tail].join("\n");
+
+  const expand = document.createElement("button");
+  expand.type = "button";
+  expand.className = "btn-sm btn-quiet activity-result-expand";
+  expand.textContent = `Show all ${lines.length} lines`;
+  expand.addEventListener("click", () => {
+    output.textContent = text;
+    expand.remove();
+    if (note) note.hidden = false;
+  });
+  block.append(expand);
+  if (note) {
+    note.hidden = true;
+    block.append(note);
+  }
+  return block;
+}
+
 // The model's reason from `Ran \`<command>\` — <reason>`. The prefix is built
 // from the known command rather than split on the first "` — ", because a
 // command may itself contain one.
@@ -7822,11 +7880,7 @@ function renderCommandStep(step, action, parsed, request) {
     const label = document.createElement("div");
     label.className = "activity-stream-label";
     label.textContent = name;
-    const output = document.createElement("pre");
-    output.className = "activity-step-result";
-    output.dataset.stream = name;
-    output.textContent = text;
-    panel.append(label, output);
+    panel.append(label, renderResultBlock(text, { tailLines: RESULT_PREVIEW_TAIL_LINES }));
   });
   if (!streams.length) {
     const empty = document.createElement("div");
@@ -7897,10 +7951,7 @@ function renderActivityGroup(pairs) {
     title.className = "activity-step-title";
     title.innerHTML = renderMarkdown(action.content);
     wireFileReferences(title, repo());
-    const output = document.createElement("pre");
-    output.className = "activity-step-result";
-    output.textContent = result.content;
-    step.append(title, output);
+    step.append(title, renderResultBlock(result.content));
     detail.append(step);
   });
   const count = pairs.length;

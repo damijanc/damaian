@@ -1,6 +1,6 @@
 # Spec 116 tasks
 
-**Started:** not yet (specified 2026-12-02)
+**Started:** 2026-12-02
 
 Implementation plan for [`proposal.md`](proposal.md). The evidence, the code
 survey and the decisions are in [`context.md`](context.md).
@@ -39,7 +39,7 @@ survey and the decisions are in [`context.md`](context.md).
 | 1 · Store thinking (req 1–3, 5–7, D6, D7) | Not started | |
 | 2 · Tag engine status lines (req 12, 14–16, D5) | Not started | |
 | 3 · Show thinking (req 4, 5, 7) | Not started | |
-| 4 · Tool result previews (req 8–11, D2, D8) | Not started | |
+| 4 · Tool result previews (req 8–11, D2, D8) | Done 2026-12-02 | `app.js` `renderResultBlock(text, { tailLines })` builds one `.activity-result` block: a `<pre class="activity-step-result">` with `textContent`, and for stored text over 13 lines (a single trailing newline is not counted as a line) the first 10 lines, a `… N more lines …` marker, and the last 3 lines when `tailLines` is 3, plus a `btn-sm btn-quiet activity-result-expand` **Show all N lines**. The trigger replaces the preview with the whole stored text and removes itself; every stored byte, including the final newline, is shown. A stream ending in `\n[truncated]` gets `.activity-result-note` "Output was cut before the model saw it; the rest was not kept.": hidden behind a preview until expansion, shown at once when the stored text already fits (no button). Used for #67's generic `<pre>` (`renderActivityGroup`) and for each spec 68 stdout/stderr stream (`renderCommandStep`, `tailLines: RESULT_PREVIEW_TAIL_LINES`); `data-stream` was unused and is gone. `style.css`: `.activity-step-result` lost `max-height: 240px` and `overflow: auto`, so the Activity detail's 420 px cap is the only scroll; new `.activity-result` (grid), `.activity-result-expand`, `.activity-result-note` (warn). `docs/ui-style-guide.html`: the Activity note no longer says results scroll at 240 px, and two new specimens show a 20-line truncated command stream previewed and expanded. No Rust files changed. **Tests:** `cargo nextest run -p desktop-shell --locked` 398 passed, 28 skipped (including `static_assets_use_one_button_scale_and_drawn_icons`); `cargo clippy -p desktop-shell --all-targets --locked -- -D warnings`; `scripts/quality-gate.sh fmt node lint typos deny`; `npm run specs:check`. **Live check:** `serves_the_ui_for_manual_inspection` on port 4921 with its own data dir, two real sessions from the owner's data directory copied read-only into the harness data dir with only `repositoryId` rewritten. Session A: 54 result blocks, long generic reads previewed (e.g. 230 lines → 10 + `… 220 more lines …`, **Show all 230 lines**); after expansion 230 lines, no marker/button, computed `max-height: none`, `overflow: visible`. Session B: four command previews (e.g. 37 lines → 10 + `… 24 more lines …` + 3, **Show all 37 lines**), expanded in place. Neither real session had a `[truncated]` stream, so that branch and the short truncated case were driven by calling `renderResultBlock` in the page: preview note hidden, expanded note shown, stored `[truncated]` line kept. Style-guide specimens rendered in the browser. No deviations from the task. **For Task 5:** `.activity-result`/`.activity-result-expand`/`.activity-result-note` are reusable by any result surface; the helper is top-level and takes only text, so status rows can call it if a result ever appears there. **For Task 3:** Thinking rows are separate and not affected; result blocks are always drawn inside the Activity step that owns them. |
 | 5 · Status rows (req 13, 14, 16) | Not started | |
 | 6 · Documentation and close-out (req 17) | Not started | |
 
@@ -115,19 +115,19 @@ Checks: `scripts/quality-gate.sh node lint`; `cargo nextest run -p desktop-shell
 
 ## Task 4 · Tool result previews (req 8–11, D2, D8)
 
-- [ ] One helper builds a result block: lines over 13 become the first 10, a
+- [x] One helper builds a result block: lines over 13 become the first 10, a
       `… N more lines …` marker, and **Show all N lines** (a button). A
       command stream also keeps its last 3 lines. Text goes in through
       `textContent`.
-- [ ] Use it for #67's generic `<pre>` and for each of spec 68's stdout and
+- [x] Use it for #67's generic `<pre>` and for each of spec 68's stdout and
       stderr streams.
-- [ ] Expanded results show every stored line. Drop
+- [x] Expanded results show every stored line. Drop
       `.activity-step-result`'s `max-height`, so the Activity detail is the
       only scroll.
-- [ ] A stored stream ending in `\n[truncated]` expands to say: "Output was
+- [x] A stored stream ending in `\n[truncated]` expands to say: "Output was
       cut before the model saw it; the rest was not kept."
-- [ ] Style-guide specimen: a long command result, previewed and expanded.
-- [ ] Live check on a copied real session with long results.
+- [x] Style-guide specimen: a long command result, previewed and expanded.
+- [x] Live check on a copied real session with long results.
 
 Files: `crates/desktop-shell/static/{app.js,style.css}`, `docs/ui-style-guide.html`.
 Checks: `scripts/quality-gate.sh node lint`.

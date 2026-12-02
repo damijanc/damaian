@@ -5644,9 +5644,9 @@ body.worker-view #chat-model-menu {
   padding: 0 4px;
 }
 
+/* Spec 116 req. 8–11: the result has no scroll box of its own. The preview
+   bounds it, and `.activity-detail`'s 420px cap (spec 67) is the only scroll. */
 .activity-step-result {
-  max-height: 240px;
-  overflow: auto;
   margin: 0;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -5655,6 +5655,22 @@ body.worker-view #chat-model-menu {
   font-size: 11px;
   padding: 8px 10px;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.activity-result {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.activity-result-expand {
+  justify-self: start;
+}
+
+.activity-result-note {
+  color: var(--warn);
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 

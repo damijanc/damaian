@@ -1,6 +1,6 @@
 # Feature Spec: A Quiet Conversation — Thinking, Bounded Results and Status Rows
 
-Status: Not started (specified 2026-12-02; 6 tasks in [tasks.md](tasks.md))
+Status: In progress (specified 2026-12-02; started 2026-12-02; 6 tasks in [tasks.md](tasks.md))
 Order: 116 of 116
 Plan: none. Written from OBSERVATIONS 53 (2026-10-26, "the conversation is a
 flat stream of full-size bubbles"), whose last note says spec 67 built the

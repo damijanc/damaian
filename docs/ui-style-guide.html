@@ -1160,7 +1160,7 @@ The cause enum is fed by the classifier in validation.rs.</pre>
             </div>
           </div>
         </div>
-        <p class="sg-note">Expanded; the detail scrolls at 420px and each result at 240px.</p>
+        <p class="sg-note">Expanded; the detail scrolls at 420px, results have no inner scroll.</p>
       </div>
       <div class="sg-card">
         <div class="message activity">
@@ -1216,6 +1216,104 @@ The cause enum is fed by the classifier in validation.rs.</pre>
           <span class="exit-mark" data-state="cancelled">cancelled</span>. The working directory
           shows only when it is not the repository; an empty stream is omitted. The hook note sits
           under the output, never in stderr. Spec 68.
+        </p>
+      </div>
+      <div class="sg-card">
+        <div class="message activity">
+          <div class="visually-hidden">Activity</div>
+          <div class="activity-body">
+            <button type="button" class="disclosure" aria-expanded="true">
+              <span class="disclosure-caret" aria-hidden="true"></span> Activity (1 step)
+            </button>
+            <div class="activity-detail">
+              <section class="activity-step">
+                <button type="button" class="disclosure activity-command" aria-expanded="true">
+                  <span class="disclosure-caret" aria-hidden="true"></span>
+                  <span class="activity-command-text" title="cargo test">$ cargo test</span>
+                  <span class="exit-mark" data-state="ok">✓ 0</span>
+                  <span class="activity-command-reason">Run the crate's tests.</span>
+                </button>
+                <div class="activity-command-panel">
+                  <div class="activity-stream-label">stdout</div>
+                  <div class="activity-result">
+                    <pre class="activity-step-result">Compiling damaian-core v0.1.0 (/Users/me/project/crates/workspace-engine)
+warning: unused import: `std::fs`
+  --&gt; crates/workspace-engine/src/session.rs:4:21
+   |
+ 4 | use std::fs;
+   |     ^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` on by default
+warning: `damaian-core` (lib) generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 12.34s
+… 7 more lines …
+test session::tests::resume ... ok
+test result: ok. 42 passed; 0 failed; 0 ignored
+[truncated]</pre>
+                    <button type="button" class="btn-sm btn-quiet activity-result-expand">
+                      Show all 20 lines
+                    </button>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+        </div>
+        <p class="sg-note">
+          Previewed: the first 10 lines and a command stream's last 3, the hidden count, and
+          <strong>Show all 20 lines</strong>. Spec 116.
+        </p>
+      </div>
+      <div class="sg-card">
+        <div class="message activity">
+          <div class="visually-hidden">Activity</div>
+          <div class="activity-body">
+            <button type="button" class="disclosure" aria-expanded="true">
+              <span class="disclosure-caret" aria-hidden="true"></span> Activity (1 step)
+            </button>
+            <div class="activity-detail">
+              <section class="activity-step">
+                <button type="button" class="disclosure activity-command" aria-expanded="true">
+                  <span class="disclosure-caret" aria-hidden="true"></span>
+                  <span class="activity-command-text" title="cargo test">$ cargo test</span>
+                  <span class="exit-mark" data-state="ok">✓ 0</span>
+                  <span class="activity-command-reason">Run the crate's tests.</span>
+                </button>
+                <div class="activity-command-panel">
+                  <div class="activity-stream-label">stdout</div>
+                  <div class="activity-result">
+                    <pre class="activity-step-result">Compiling damaian-core v0.1.0 (/Users/me/project/crates/workspace-engine)
+warning: unused import: `std::fs`
+  --&gt; crates/workspace-engine/src/session.rs:4:21
+   |
+ 4 | use std::fs;
+   |     ^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` on by default
+warning: `damaian-core` (lib) generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 12.34s
+     Running unittests src/lib.rs (target/debug/deps/damaian_core-9ab)
+running 42 tests
+test session::tests::appends ... ok
+test session::tests::rewind ... ok
+test session::tests::search ... ok
+test session::tests::export ... ok
+test session::tests::compaction ... ok
+test session::tests::resume ... ok
+test result: ok. 42 passed; 0 failed; 0 ignored
+[truncated]</pre>
+                    <div class="activity-result-note">
+                      Output was cut before the model saw it; the rest was not kept.
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+        </div>
+        <p class="sg-note">
+          Expanded: every stored line, with no inner scroll box. When the engine cut the copy the
+          model saw, the result says so plainly. Spec 116.
         </p>
       </div>
       <div class="sg-card">
