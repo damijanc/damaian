@@ -116,7 +116,7 @@ this section is the history.
 
 ## 4. Non-goals
 
-- Pushing, or anything remote — [spec 37](../37_pull_request_creation.md).
+- Pushing, or anything remote — [spec 37](../37_pull_request_creation/proposal.md).
 - Branch creation, merge, or rebase — [spec 36](../36_branch_and_worktree_delivery/proposal.md).
 - Amend, reset, rebase, cherry-pick, or any history rewrite. Requirement 5
   forbids doing them without dedicated approval; this spec does not implement
@@ -263,7 +263,7 @@ This is not hypothetical: a repository with a real `.env`-style value in a
 tracked file, or a developer's local token pasted into a config file, produces
 exactly this situation. The commit is also the step after which the damage
 becomes hard to undo — a secret in Git history survives a later deletion, and
-[spec 37](../37_pull_request_creation.md) may push it.
+[spec 37](../37_pull_request_creation/proposal.md) may push it.
 
 ### 5.5 Hooks: detect, describe, run, never bypass
 

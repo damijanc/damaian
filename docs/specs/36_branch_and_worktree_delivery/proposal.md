@@ -26,7 +26,7 @@ implementation specs:
 [`34_repository_config_trust_boundary.md`](../34_repository_config_trust_boundary.md)
 (Git mutation is a capability repository config cannot grant),
 [`35_commit_preparation/proposal.md`](../35_commit_preparation/proposal.md) (produces the commits this
-delivers), [`37_pull_request_creation.md`](../37_pull_request_creation.md).
+delivers), [`37_pull_request_creation/proposal.md`](../37_pull_request_creation/proposal.md).
 
 **Dependency correction.** The roadmap makes this work package depend on Phase 2
 WP4 (Worktree Isolation), which is **Should-tier and outside Phase 2's minimum
@@ -99,7 +99,7 @@ safe, and the two must not be reachable by the same code path.
 
 ## 4. Non-goals
 
-- Pushing or any remote write — [spec 37](../37_pull_request_creation.md).
+- Pushing or any remote write — [spec 37](../37_pull_request_creation/proposal.md).
 - Committing — [spec 35](../35_commit_preparation/proposal.md).
 - **Performing** merge, rebase, or cherry-pick. §5.5 is explicit: this work
   package implements *preparation and reporting* for those operations and does
@@ -112,7 +112,7 @@ safe, and the two must not be reachable by the same code path.
 - Submodules. A repository with submodules is handled to the extent Git's own
   commands handle it, and no submodule-specific behaviour is added.
 - Branch protection enforcement. Where a remote exposes protection information
-  [spec 37](../37_pull_request_creation.md) uses it; locally there is nothing to
+  [spec 37](../37_pull_request_creation/proposal.md) uses it; locally there is nothing to
   enforce.
 - Stash management.
 

@@ -32,7 +32,7 @@ search and export controls it moves), built.
 Everything else named below is a cross-reference, not a prerequisite.
 Related implementation specs:
 [`../35_commit_preparation/proposal.md`](../35_commit_preparation/proposal.md) and
-[`../37_pull_request_creation.md`](../37_pull_request_creation.md) (they fill
+[`../37_pull_request_creation/proposal.md`](../37_pull_request_creation/proposal.md) (they fill
 the contextual-action slot this spec creates; not built here),
 [`../36_branch_and_worktree_delivery/proposal.md`](../36_branch_and_worktree_delivery/proposal.md)
 (owns the branch menu; not built here).

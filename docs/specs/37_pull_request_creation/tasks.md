@@ -1,0 +1,286 @@
+# Spec 37 tasks
+
+**Started:** not yet (planned 2026-12-02)
+
+Implementation plan for [`proposal.md`](proposal.md). The code survey, the
+owner's decisions (D1–D4) and the design decisions (D5–D16) are in
+[`context.md`](context.md).
+
+## Global constraints
+
+- One task, one session (AGENTS.md).
+- **Security boundaries hold.** Push and PR creation are side effects that
+  each need their own explicit, one-shot approval of the exact prepared
+  record; neither gets *Allow always* or a session approval. Force push cannot
+  be expressed. No token is read, stored, logged or audited: MCP tokens stay a
+  Keychain reference or environment-variable name resolved by the existing
+  `McpTokenResolver`, `gh` keeps its own sign-in, and Git uses the user's
+  credential helper. Every displayed transport response and every audited
+  field goes through `SecretScanner`.
+- **Repository config only tightens.** `allow_remote_writes` is restrict-only
+  from repository and profile scope; `pull_request_mcp_server` is user scope
+  only. Each new key gets an explicit overlay classification; no wildcard.
+- **The command policy is not widened.** The only command-policy change is
+  Task 1's tightening of `gh`. The engine's own `git push` and `gh` commands
+  run only from an approved record and never through command rules.
+- **No real remote in tests.** Pushes go to a local bare repository, MCP to a
+  mock server script, `gh` to a fake executable on `PATH`. Anything that
+  touches github.com is `#[ignore]` with a doc comment saying how to run it.
+  Agents never push the Damaian repository and never create a real PR; the
+  Task 8 rehearsal is the owner's.
+- **Order (file overlap).** Tasks run in number order. Tasks 1–5 edit no
+  `chat/` module and neither `app.js` nor `style.css`, so they may run while
+  spec 116 is in flight. Task 6 edits `app.js` and `style.css`: it waits until
+  spec 116 Tasks 3 and 5 are done (or no other spec's task holds those files).
+  Task 7 edits `chat/` and `app.js`: it waits for Task 6 and for spec 116
+  Task 2, and never runs beside another spec's `chat/` task (the README's
+  pairing rule).
+- **Checks:** scoped checks per task, listed in each task. The workspace
+  clippy and test suite stay with CI (AGENTS.md).
+- **UI changes** are checked in the running app with
+  `serves_the_ui_for_manual_inspection` on its own port
+  (`DAMAIAN_UI_INSPECTION_PORT`, never 4765) and its own data directory,
+  stopped by PID. Never write to the user's data directory.
+
+| Task | State | Durable result |
+|---|---|---|
+| 1 · Capability, transport config and the `gh` tightening (req 15, 16; D7–D9) | Not started | |
+| 2 · Push: prepare, apply, recover (req 1, 5–7, 11, 17; D5, D6, D10, D11) | Not started | |
+| 3 · PR transports: MCP and `gh` (req 9, 10; D1, D8, D12, D14) | Not started | |
+| 4 · PR draft, creation and recovery (req 1–3, 11–14, 17; D4, D11, D13) | Not started | |
+| 5 · Shell routes and recovery inspection (req 1–3, 11) | Not started | |
+| 6 · *Create PR* in the desktop app (req 2–4, 12) | Not started | |
+| 7 · The model's `propose_pull_request` tool (req 4; D3, D15) | Not started | |
+| 8 · Documentation, rehearsal and close-out (req 18) | Not started | |
+
+## Task 1 · Capability, transport config and the `gh` tightening (req 15, 16; D7–D9)
+
+- [ ] `allow_remote_writes: bool` in config, `ConfigOverlay` and
+      `ProfileCapabilities`; default `true`. Restrict-only from repository
+      and profile scope, classified explicitly like `allow_git_branches`.
+- [ ] Built-in profiles: `Some(false)` in ReadOnly, SafeLocal and
+      OfflinePrivate, each with a comment citing this spec.
+- [ ] `pull_request_mcp_server: Option<String>` in user config; classified
+      Forbidden from repository config and refused from profiles, beside the
+      other MCP server fields. Unknown server ids are reported, not ignored.
+- [ ] `gh` in `network_keyword` and `may_use_network` (`command_policy.rs`),
+      so a model-typed `gh …` is `ApprovalCause::Network`. Match the program
+      name, not a substring (`ghost` is not `gh`).
+- [ ] Tests: the profile values; a repository overlay cannot turn
+      `allow_remote_writes` on or set `pull_request_mcp_server`; `gh pr
+      create`, `gh api …` and `gh pr list` classify as `Network`, are
+      excluded under `CommandAccess::Local` and refuse a session approval;
+      `ghost` and `light` are unaffected.
+
+Files: `crates/workspace-engine/src/{config.rs,profile.rs,command_policy.rs}`
+and their tests; the CLI's config printing if it lists capabilities.
+Checks: `cargo clippy -p workspace-engine -p damaian-cli --all-targets --locked -- -D warnings`;
+`cargo nextest run -p workspace-engine --lib` plus the profile and
+command-policy integration tests.
+
+## Task 2 · Push: prepare, apply, recover (req 1, 5–7, 11, 17; D5, D6, D10, D11)
+
+- [ ] New `delivery` module with `ExternalWrite` (proposal §5.1) and a
+      `DeliveryEngine` holding the audit log, scanner, session store and
+      command runner.
+- [ ] `prepare_push(root, session)`: refuses outside Code mode, with
+      `allow_remote_writes` off, on a detached `HEAD`, during a merge or
+      rebase (spec 36's `in_progress_operation`), when the remote is not a
+      github.com remote, when the head equals the base candidate or
+      `origin/HEAD`'s branch, and when `git ls-remote` shows remote commits
+      the local branch lacks (diverged, with what to do). Reports
+      `already_pushed` when the remote already has the local OID. Otherwise
+      saves a `PushBranch` record with the commits ahead of the base.
+- [ ] Base resolution (D6) as its own function returning `Resolved { base,
+      evidence }` or `Ask { candidates }`: newest spec 36 `BranchRecord` that
+      created this branch (new lookup by name in `branch.rs`), then
+      `git symbolic-ref refs/remotes/origin/HEAD`. Never
+      `default_branch_rev`.
+- [ ] `push(record, approval)`: re-checks the preparation's preconditions,
+      brackets `git -C <root> push --porcelain <remote>
+      refs/heads/<b>:refs/heads/<b>` (`--set-upstream` when none) with
+      `start_action(task, "git_push", id, true)` / `finish_action`, through
+      `CommandRunner` with a timeout and `GIT_TERMINAL_PROMPT=0`. A rejected
+      non-fast-forward reports the diverged explanation.
+- [ ] `inspect_push(id)`: `git ls-remote` vs the recorded OID →
+      `landed` / `not_landed` / `other_ref_state`. `action_subject` arm for
+      `git_push`.
+- [ ] Audit `git_push_prepared`, `git_push_refused`, `git_pushed`,
+      `git_push_failed`, with remote, refs and OIDs.
+- [ ] A shared test helper for a temporary repository with a local bare
+      `origin` (with and without `origin/HEAD`), reused by Tasks 4 and 5.
+- [ ] Tests: each refusal; base `Ask` with `origin/HEAD` unset and no record,
+      and when record and `origin/HEAD` disagree; a push lands and sets
+      upstream; a remote that moved between prepare and apply is reported as
+      diverged; no built argv contains `--force`, `--force-with-lease`, `-f`
+      or a `+` refspec; a dangling `git_push` marker becomes
+      `unknown_external_outcome` and inspection reports `landed` /
+      `not_landed` without pushing; an applied record cannot be applied
+      twice; the record type has no force field (compile-level by
+      construction, asserted by a doc comment test or a `match`).
+
+Files: `crates/workspace-engine/src/{delivery.rs or delivery/,branch.rs,recovery.rs,lib.rs}`,
+`crates/workspace-engine/tests/pull_request_delivery.rs` (new).
+Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`;
+`cargo nextest run -p workspace-engine --test pull_request_delivery --test branch_delivery --test crash_recovery`.
+
+## Task 3 · PR transports: MCP and `gh` (req 9, 10; D1, D8, D12, D14)
+
+- [ ] `PullRequestTransport` with `find(repo, head, base)`,
+      `create(repo, payload)` and `head_protected(repo, branch) ->
+      Option<bool>`, and a selector implementing D8 (MCP when
+      `pull_request_mcp_server` is set and both tools are enabled; else `gh`
+      when found on the shell path and `gh auth status` succeeds; else
+      `NoTransport` with guidance).
+- [ ] MCP: connect with `McpClient` and the existing token resolver; call
+      `create_pull_request` (`owner`, `repo`, `title`, `body`, `head`, `base`,
+      `draft`) and `list_pull_requests` (`state: all`, `head: owner:branch`,
+      `base`). Read GitHub's MCP server's published tool schemas and record in
+      proposal §7 whether the search filters are enough (context Q2) and
+      whether any tool reports protection.
+- [ ] `gh`: argv only, through `CommandRunner`, `GH_PROMPT_DISABLED=1`, body
+      on stdin (`--body-file -`); `gh pr list … --json
+      number,url,state,isDraft`; protection from `gh api
+      repos/<o>/<r>/branches/<b>` (`protected`; 404 means a new branch).
+- [ ] The result type records `reported_by` (transport), number, URL, state
+      and draft flag; text is redacted; the URL is a link only when it matches
+      `https://github.com/<owner>/<repo>/pull/<n>` for the recorded repo.
+- [ ] Tests (mock MCP script and a fake `gh` on `PATH`): selection order;
+      payloads as sent; a response with instruction-shaped text and a foreign
+      URL is redacted and not linked; a signed-out `gh` selects nothing; a
+      transport error surfaces without a retry. No token in any audit field.
+
+Files: `crates/workspace-engine/src/delivery/` (transport), `mcp.rs` only if a
+connect helper is needed, and tests.
+Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`;
+`cargo nextest run -p workspace-engine --test pull_request_delivery`.
+
+## Task 4 · PR draft, creation and recovery (req 1–3, 11–14, 17; D4, D11, D13)
+
+- [ ] `prepare_pull_request(root, session, push_id, inputs)`: needs the push
+      record finished `pushed` or `already_pushed` with the remote head at
+      `head_oid`; searches for an existing PR first and returns it instead of
+      a preparation; resolves the base (Task 2) or returns the question.
+- [ ] Draft composition (proposal §5.6): summary from one model call over
+      commit messages and a redacted diff stat (mockable with
+      `DAMAIAN_MOCK_MODEL_RESPONSE`; engine fallback when no model, flagged),
+      or the caller's title and summary; changes by area; validation from the
+      session's `VerificationReport` (reuse `CommitEngine::verification`'s
+      reduction); unverified plan steps; typed issues.
+- [ ] Secret scan of the composed body; a finding sets
+      `pull_request_secrets_require_override`; an override is audited.
+- [ ] `create_pull_request(record, edited_body, approval)`: binds the
+      approved body's SHA-256, brackets the transport call with
+      `start_action(task, "pull_request_create", id, true)`, records the
+      reported identity.
+- [ ] `inspect_pull_request(id)`: duplicate search through the recorded
+      transport → `adopted` (one), `none_found` (retry needs a new
+      preparation and approval), `several` (listed, stop), `search_failed`
+      (stays unknown, with manual-check guidance). `action_subject` arm.
+- [ ] Audit `pull_request_prepared`, `pull_request_refused`,
+      `pull_request_secret_override`, `pull_request_created`,
+      `pull_request_create_failed`, `pull_request_search` — sizes and
+      identities, never the body.
+- [ ] Tests: a push approval cannot apply a PR record and vice versa; PR
+      refused before its push; an existing open PR is returned; the
+      validation section for passed / failed / skipped with reason / stale /
+      no report matches the recorded results exactly; unverified steps under
+      known limitations; the edited body is what the transport receives; a
+      seeded fake secret blocks until override; a dangling marker becomes
+      `unknown_external_outcome` and inspection adopts one, offers a fresh
+      approval for none, stops for several, and stays unknown when the
+      search fails; Ask/Plan/Review modes and `allow_remote_writes = false`
+      refuse.
+
+Files: `crates/workspace-engine/src/{delivery/,recovery.rs,commit.rs (shared reduction only)}`,
+`crates/workspace-engine/tests/pull_request_delivery.rs`.
+Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`;
+`cargo nextest run -p workspace-engine --test pull_request_delivery --test commit_preparation --test crash_recovery`.
+
+## Task 5 · Shell routes and recovery inspection (req 1–3, 11)
+
+- [ ] Routes beside spec 35/36's: `GET /api/delivery-status` (branch ahead of
+      base, existing PR, transport and why), `POST /api/push-preparation`,
+      `POST /api/push` (`approval: "push"`, the record sent back),
+      `POST /api/pull-request-preparation`, `POST /api/pull-request`
+      (`approval: "pull_request"`, the edited body, the override flag).
+      Refusals are 409 with the preparation attached, as spec 36 does.
+- [ ] `recovery.rs` `describe` blocks for `git_push` and
+      `pull_request_create`, and `/api/recovery-decision` actions for their
+      inspections.
+- [ ] Route tests: each route's approval value is required and not
+      interchangeable; refusals carry their reason; recovery describes both
+      actions; no token in any response.
+
+Files: `crates/desktop-shell/src/{git_api.rs or delivery_api.rs,routes.rs,lib.rs,recovery.rs,json.rs}`,
+route tests.
+Checks: `cargo clippy -p desktop-shell --all-targets --locked -- -D warnings`;
+`cargo nextest run -p desktop-shell`.
+
+## Task 6 · *Create PR* in the desktop app (req 2–4, 12)
+
+- [ ] `repoActionProviders`: replace the `#37` placeholder with *Create PR*,
+      shown when the branch is ahead of its base and no open PR exists; an
+      existing PR shows *Open PR #N* instead.
+- [ ] One dialog with visible steps: target (base picker when asked, with
+      the evidence for a pre-selected base), commits and diff stat, the push
+      card (remote, refs, commits; **Push** only), then the payload editor
+      (title, body, issues, draft) with the redaction and secret-override
+      notes, the publication card (**Create pull request** only), and the
+      result (number, link when allowed, "reported by MCP / gh"). No *Allow
+      always* or session option on either card.
+- [ ] *No transport* state: the push still works; the dialog says how to set
+      up the MCP server or sign in to `gh`.
+- [ ] Recovery card branches for both actions (`createRecoveryCard`).
+- [ ] The settings or profile view shows `allow_remote_writes` where the
+      other capabilities are shown, and the transport in use.
+- [ ] Style-guide specimens: the push card, the publication card, the
+      recovery card for an unknown PR creation.
+- [ ] Live check on the harness with a local bare remote and a fake `gh`:
+      ask-for-base, push, edit body, create, existing-PR state, and an
+      interrupted creation recovered by adoption.
+
+Files: `crates/desktop-shell/static/{app.js,style.css,index.html}`,
+`docs/ui-style-guide.html`, the harness seed in `crates/desktop-shell/src/tests.rs`.
+Checks: `scripts/quality-gate.sh node lint`; `cargo nextest run -p desktop-shell`.
+
+## Task 7 · The model's `propose_pull_request` tool (req 4; D3, D15)
+
+- [ ] Tool definition (`title`, `summary`, optional `base`, `issues`,
+      `draft`), listed only in Code mode with `allow_remote_writes` on.
+- [ ] Dispatch prepares the push (and, when the remote already has the
+      commit, the PR) through `DeliveryEngine`, records a
+      `PendingDecisionKind::PullRequest`, and ends the turn; the tool result
+      tells the model the user reviews push and publication. A refusal is
+      returned to the model as a tool error with its reason.
+- [ ] The card for a pending `PullRequest` decision opens Task 6's dialog at
+      the push step; settling it follows spec 113.
+- [ ] Tests: the tool is absent in Ask/Plan/Review and with the capability
+      off; a call prepares but never pushes or publishes; a refusal reaches
+      the model as a tool error; a deterministic eval scenario ends on the
+      card with no push.
+
+Files: `crates/workspace-engine/src/chat/{tools.rs,dispatch.rs,…}`,
+`task_control.rs`, `pending_decisions.rs`, `crates/desktop-shell/static/app.js`,
+`crates/eval-harness/scenarios/` (one scenario).
+Checks: `cargo clippy -p workspace-engine -p desktop-shell -p eval-harness --all-targets --locked -- -D warnings`;
+`cargo nextest run -p workspace-engine --lib` plus the chat integration tests
+this touches; `cargo nextest run -p desktop-shell`;
+`cargo run -p eval-harness -- run --tier deterministic`.
+
+## Task 8 · Documentation, rehearsal and close-out (req 18)
+
+- [ ] `docs/USER_GUIDE.md`, `docs/TROUBLESHOOTING.md`, `SECURITY.md` per
+      proposal §5.8.
+- [ ] Proposal §7 implementation notes: the MCP server and its search (Q2),
+      `gh` discovery, how often the base question fired.
+- [ ] Rehearsal (owner): one PR on a throwaway GitHub repository through each
+      transport, including one interrupted creation resolved by the duplicate
+      search. Record the outcome.
+- [ ] Record context Q1 (model-typed force push) in OBSERVATIONS if it is
+      still open.
+- [ ] Close out: Status, the README row, **What to build next**, the
+      CHANGELOG `Unreleased` line, every `Depends on:` naming this spec,
+      `npm run specs:check -- --strict`.
+
+Checks: `scripts/quality-gate.sh fmt node lint typos deny`.
