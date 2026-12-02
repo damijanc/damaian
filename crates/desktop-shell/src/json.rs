@@ -246,7 +246,7 @@ pub(crate) fn chat_result_json(result: &ChatTurnResult) -> String {
         None => "null".to_string(),
     };
     format!(
-        "{{\"response\":\"{}\",\"contextFiles\":[{}],\"sessionId\":\"{}\",\"taskId\":\"{}\",\"taskStatus\":\"{}\",\"taskControl\":{},\"turnPresentation\":{},\"modelRunId\":\"{}\",\"incomplete\":{},\"cancelled\":{},\"commandProposal\":{},\"patchProposal\":{},\"planProposal\":{},\"fallbackProposal\":{},\"roundBudgetProposal\":{},\"questionProposal\":{},\"fetchProposal\":{},\"checkBatch\":{},\"verificationReport\":{},\"turnNotes\":{},\"usage\":{},\"contextReview\":{}}}",
+        "{{\"response\":\"{}\",\"contextFiles\":[{}],\"sessionId\":\"{}\",\"taskId\":\"{}\",\"taskStatus\":\"{}\",\"taskControl\":{},\"turnPresentation\":{},\"modelRunId\":\"{}\",\"incomplete\":{},\"cancelled\":{},\"commandProposal\":{},\"patchProposal\":{},\"planProposal\":{},\"fallbackProposal\":{},\"roundBudgetProposal\":{},\"questionProposal\":{},\"fetchProposal\":{},\"checkBatch\":{},\"verificationReport\":{},\"turnNotes\":{},\"thinking\":{},\"usage\":{},\"contextReview\":{}}}",
         escape_json(&result.response),
         json_string_array(&result.context_files),
         escape_json(&result.session.id),
@@ -267,8 +267,23 @@ pub(crate) fn chat_result_json(result: &ChatTurnResult) -> String {
         check_batch_json(result.check_batch.as_ref()),
         verification_report_json(result.verification_report.as_ref()),
         turn_notes,
+        thinking_json(result.thinking.as_ref()),
         task_usage_json(result.usage.as_ref(), result.estimated_cost),
         context_review_json(result.context_review.as_ref())
+    )
+}
+
+/// The thinking attached to a message or a finished turn (spec 116), or `null`.
+/// `chars` is the pre-cap length, so a cut text can state what it was cut from.
+pub(crate) fn thinking_json(thinking: Option<&MessageThinking>) -> String {
+    let Some(thinking) = thinking else {
+        return "null".to_string();
+    };
+    format!(
+        "{{\"text\":\"{}\",\"chars\":{},\"truncated\":{}}}",
+        escape_json(&thinking.text),
+        thinking.chars,
+        thinking.truncated
     )
 }
 
@@ -939,8 +954,15 @@ pub(crate) fn message_json(
         .as_ref()
         .map(|kind| format!(",\"kind\":\"{}\"", escape_json(kind)))
         .unwrap_or_default();
+    // Absent for a message with no stored thinking, so a log written before
+    // spec 116 produces the same payload it always did.
+    let thinking_field = message
+        .thinking
+        .as_ref()
+        .map(|thinking| format!(",\"thinking\":{}", thinking_json(Some(thinking))))
+        .unwrap_or_default();
     format!(
-        "{{\"id\":\"{}\",\"sessionId\":\"{}\",\"taskId\":{},\"role\":\"{}\",\"content\":\"{}\",\"createdAtMs\":{},\"seq\":{}{}{}}}",
+        "{{\"id\":\"{}\",\"sessionId\":\"{}\",\"taskId\":{},\"role\":\"{}\",\"content\":\"{}\",\"createdAtMs\":{},\"seq\":{}{}{}{}}}",
         escape_json(&message.id),
         escape_json(&message.session_id),
         message
@@ -953,6 +975,7 @@ pub(crate) fn message_json(
         message.created_at_ms,
         seq,
         kind_field,
+        thinking_field,
         question_fields
     )
 }

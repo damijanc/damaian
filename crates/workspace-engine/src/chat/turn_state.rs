@@ -56,6 +56,9 @@ pub(super) struct TurnState<'a> {
     /// The answer that triggered the one plan reminder, if one was sent
     /// (spec 66 `context.md` D4).
     pub(super) pre_reminder_answer: Option<String>,
+    /// The stored thinking of [`Self::pre_reminder_answer`], so the turn result
+    /// carries the answer it actually shows (spec 116).
+    pub(super) pre_reminder_thinking: Option<MessageThinking>,
     /// Automatic worker segments (spec 103 Task 5).
     pub(super) segment_tracker: Option<SegmentRunState>,
     /// Spec 107 D3 (A): an ordinary Code-mode turn crossing its checkpoint.

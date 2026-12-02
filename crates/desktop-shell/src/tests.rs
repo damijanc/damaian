@@ -1,7 +1,7 @@
 use super::{
     Request, ShellOptions, TurnEvent, allowed_cors_origin, api_request_requires_token,
-    browser_report_from_tool_result, cached_model_api_key, chat_engine, checkpoint_list_json,
-    checkpoint_restore_json, config_and_report_for_repo, default_engine,
+    browser_report_from_tool_result, cached_model_api_key, chat_engine, chat_result_json,
+    checkpoint_list_json, checkpoint_restore_json, config_and_report_for_repo, default_engine,
     desktop_settings_config_path, effective_policy_for_repo, engine_for_repo,
     fetch_decision_error_code, fetch_decision_error_json, fetch_proposal_json,
     forget_model_api_key, generated_secret_warnings_json, handle_connection, index_html,
@@ -32,11 +32,12 @@ use workspace_engine::{
     CheckTermination, CompletionGateReport, CompletionReason, CompletionReasonCode, Config,
     Evidence, FailureFingerprint, FailureProvenance, FetchComponentFlag, FindingEvidence,
     GeneratedSecretWarning, LanguageServerHub, LanguageServerLaunch, LanguageServerState,
-    LanguageServerStatus, MockModelAdapter, PLANNED_CHECK_VERSION, PendingQuestionRef, PhaseKind,
-    PlanRevisionCheck, PlanStep, PlannedCheck, RepairScopeReview, SecretScanner, SessionMode,
-    StepStatus, TaskBudgetReview, TaskPlan, TaskStatus, TaskUsage, ToolCall, TurnNotes, TurnPhase,
-    TurnProgress, TurnSink, UsageSource, VerificationEvent, VerificationOutcome,
-    VerificationReport, WebDiagnosticRecord, WebDiagnosticReport, WorkspaceEngine,
+    LanguageServerStatus, MessageThinking, MockModelAdapter, PLANNED_CHECK_VERSION,
+    PendingQuestionRef, PhaseKind, PlanRevisionCheck, PlanStep, PlannedCheck, RepairScopeReview,
+    SecretScanner, SessionMode, StepStatus, TaskBudgetReview, TaskPlan, TaskStatus, TaskUsage,
+    ToolCall, TurnNotes, TurnPhase, TurnProgress, TurnSink, UsageSource, VerificationEvent,
+    VerificationOutcome, VerificationReport, WebDiagnosticRecord, WebDiagnosticReport,
+    WorkspaceEngine,
     finding::{Finding, FindingDraft, FindingSource, Severity, SourceRange},
     fold_verification,
 };
@@ -467,6 +468,7 @@ fn the_reminder_is_a_tagged_system_line_in_a_reloaded_session() {
         role: "user".to_string(),
         content: "Your plan still has open steps.".to_string(),
         kind: Some("plan_reminder".to_string()),
+        thinking: None,
         created_at_ms: 5,
     };
     let json = message_json(1, &tagged, None);
@@ -479,10 +481,44 @@ fn the_reminder_is_a_tagged_system_line_in_a_reloaded_session() {
         role: "user".to_string(),
         content: "hello".to_string(),
         kind: None,
+        thinking: None,
         created_at_ms: 6,
     };
     let json = message_json(2, &ordinary, None);
     assert!(!json.contains("\"kind\""), "{json}");
+}
+
+/// Spec 116: `/api/session` attaches a round's stored thinking to its message;
+/// a message without a record produces the same payload as before.
+#[test]
+fn a_reloaded_message_carries_its_thinking() {
+    let message = ChatMessage {
+        id: "msg_3".to_string(),
+        session_id: "session_1".to_string(),
+        task_id: Some("task_1".to_string()),
+        role: "assistant".to_string(),
+        content: "The answer.".to_string(),
+        kind: None,
+        thinking: Some(MessageThinking {
+            text: "I checked the parser first.".to_string(),
+            chars: 27,
+            truncated: false,
+        }),
+        created_at_ms: 7,
+    };
+
+    let json: serde_json::Value =
+        serde_json::from_str(&message_json(3, &message, None)).expect("message JSON");
+
+    assert_eq!(json["thinking"]["text"], "I checked the parser first.");
+    assert_eq!(json["thinking"]["chars"], 27);
+    assert_eq!(json["thinking"]["truncated"], false);
+
+    let mut plain = message.clone();
+    plain.thinking = None;
+    let plain: serde_json::Value =
+        serde_json::from_str(&message_json(3, &plain, None)).expect("message JSON");
+    assert!(plain.get("thinking").is_none(), "{plain}");
 }
 
 #[test]
@@ -8163,6 +8199,47 @@ fn a_thinking_phase_carries_the_reasoning_count_and_no_text() {
     assert!(json.contains("\"reasoningChars\":1234"), "{json}");
     assert!(json.contains("\"label\":\"\""), "{json}");
     assert!(!json.contains("\"baseline\""), "{json}");
+}
+
+/// Spec 116 requirement 5: the final answer's thinking is in the turn result
+/// and the `done` payload, so the answer can draw its Thinking row live.
+#[test]
+fn the_done_payload_carries_the_final_answers_thinking() {
+    isolated_data_dir();
+    let repo = question_repo("done-thinking");
+    let engine = engine_for_question_test(&repo);
+    let mut adapter = MockModelAdapter::new("The answer.")
+        .with_reasoning_content(vec![Some("I checked the parser first.".to_string())]);
+    let cancel = CancelToken::new();
+    let mut on_token = |_token: &str| {};
+    let mut on_progress = |_event: TurnProgress| {};
+    let mut sink = turn_sink(&cancel, &mut on_token, &mut on_progress);
+
+    let result = engine
+        .chat_orchestrator
+        .ask_with_session_with_options(
+            &repo,
+            "What did you find?",
+            &[],
+            None,
+            &mut adapter,
+            &mut sink,
+            ChatTurnOptions::interactive(),
+        )
+        .expect("the turn answers");
+
+    assert_eq!(
+        result
+            .thinking
+            .as_ref()
+            .map(|thinking| thinking.text.as_str()),
+        Some("I checked the parser first.")
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&chat_result_json(&result)).expect("done payload");
+    assert_eq!(json["thinking"]["text"], "I checked the parser first.");
+    assert_eq!(json["thinking"]["chars"], 27);
+    assert_eq!(json["thinking"]["truncated"], false);
 }
 
 /// Spec 114 D5: a baseline run's phase carries a typed marker, so the UI never

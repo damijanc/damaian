@@ -653,6 +653,11 @@ pub struct ChatTurnResult {
     /// The user stopped this turn. Distinct from a failure: `response` holds
     /// whatever had been generated, and it is persisted.
     pub cancelled: bool,
+    /// The thinking stored against the message this turn ended on (spec 116).
+    /// `None` when the provider returned no reasoning, when the turn was
+    /// stopped, or when the turn wrote no final message. It rides in the `done`
+    /// payload so the answer shows its Thinking row without a reload.
+    pub thinking: Option<crate::session::MessageThinking>,
     /// What this task has spent, summed over every model call it made — not
     /// just [`Self::model_run`], which is only the last one.
     ///

@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use workspace_engine::{SessionStore, TaskStatus};
+use workspace_engine::{MessageThinking, SessionStore, TaskStatus};
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -869,6 +869,52 @@ fn a_v4_patch_round_trips_its_repair_scope() {
             .expect("the review is stored")
             .expansion_paths,
         vec!["src/new.rs".to_string()]
+    );
+}
+
+#[test]
+fn a_rewind_before_a_message_removes_its_thinking() {
+    // Spec 116 D6: the record is a later event, so the same rewind that removes
+    // the message takes its thinking with it. The log still keeps both bytes.
+    let data_dir = temp_data_dir("thinking");
+    let store = SessionStore::new(&data_dir);
+    let session = store.create_session("repo_1", "Thinking").unwrap();
+    store
+        .append_message(&session.id, None, "user", "keep me")
+        .unwrap();
+    let rewind_to = store.latest_event_seq(&session.id).unwrap();
+    let answer = store
+        .append_message(&session.id, None, "assistant", "wrong direction")
+        .unwrap();
+    store
+        .append_model_thinking(
+            &session.id,
+            None,
+            &answer.id,
+            1,
+            &MessageThinking {
+                text: "A thought that leaves with the answer.".to_string(),
+                chars: 38,
+                truncated: false,
+            },
+        )
+        .unwrap();
+    assert!(
+        store.read_messages(&session.id).unwrap()[1]
+            .thinking
+            .is_some()
+    );
+
+    store.rewind_conversation(&session.id, rewind_to).unwrap();
+
+    let messages = store.read_messages(&session.id).unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].content, "keep me");
+    assert!(messages[0].thinking.is_none());
+    let log = session_log(&data_dir, &session.id);
+    assert!(
+        log.contains("model_thinking_recorded"),
+        "the rewound record stays on disk as audit history"
     );
 }
 

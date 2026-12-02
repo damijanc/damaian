@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use workspace_engine::{
-    Evidence, ExportFormat, PlanStep, SearchOptions, SecretScanner, SessionStore, StepStatus,
-    TaskPlan, TokenUsage, UsageSource,
+    Evidence, ExportFormat, MessageThinking, PlanStep, SearchOptions, SecretScanner, SessionStore,
+    StepStatus, TaskPlan, TokenUsage, UsageSource,
 };
 
 fn scratch(name: &str) -> PathBuf {
@@ -288,5 +288,95 @@ fn export_json_preserves_seq_and_redacts() {
             .as_str()
             .unwrap()
             .contains("[REDACTED_")
+    );
+}
+
+/// Spec 116 requirement 6: thinking is conversation display data, not search
+/// material. A word that appears only in reasoning finds nothing.
+#[test]
+fn search_does_not_match_stored_thinking() {
+    let data_dir = scratch("thinking-search");
+    let store = SessionStore::new(&data_dir);
+    let session = store.create_session("repo_1", "Thinking").unwrap();
+    let answer = store
+        .append_message(&session.id, None, "assistant", "the ordinary answer")
+        .unwrap();
+    store
+        .append_model_thinking(
+            &session.id,
+            None,
+            &answer.id,
+            1,
+            &MessageThinking {
+                text: "a private word: zebracorn".to_string(),
+                chars: 25,
+                truncated: false,
+            },
+        )
+        .unwrap();
+
+    let result = store
+        .search_sessions(Some("repo_1"), "zebracorn", default_options(10), &scanner())
+        .unwrap();
+    assert!(result.hits.is_empty(), "thinking is not searched");
+
+    let result = store
+        .search_sessions(Some("repo_1"), "ordinary", default_options(10), &scanner())
+        .unwrap();
+    assert_eq!(result.hits.len(), 1, "the message itself is still found");
+}
+
+/// Spec 116 requirement 6: export includes thinking under its message,
+/// labelled, and runs it through the scanner again.
+#[test]
+fn export_includes_thinking_labelled_and_redacted_again() {
+    let data_dir = scratch("thinking-export");
+    let store = SessionStore::new(&data_dir);
+    let session = store.create_session("repo_1", "Thinking export").unwrap();
+    let answer = store
+        .append_message(&session.id, None, "assistant", "rotated the key")
+        .unwrap();
+    // Written already redacted by the engine in production; the export must
+    // still not trust that.
+    store
+        .append_model_thinking(
+            &session.id,
+            None,
+            &answer.id,
+            1,
+            &MessageThinking {
+                text: "I used sk_test_12345678901234567890 to check.".to_string(),
+                chars: 45,
+                truncated: false,
+            },
+        )
+        .unwrap();
+
+    let markdown = store
+        .export_session(&session.id, ExportFormat::Markdown, &scanner())
+        .unwrap();
+    assert!(markdown.contains("#### Thinking"), "{markdown}");
+    assert!(
+        !markdown.contains("sk_test_12345678901234567890"),
+        "the export scans thinking again"
+    );
+    assert!(markdown.contains("[REDACTED_"), "{markdown}");
+
+    let json = store
+        .export_session(&session.id, ExportFormat::Json, &scanner())
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let thinking = &value["messages"][0]["thinking"];
+    assert_eq!(thinking["chars"], 45, "{thinking}");
+    assert_eq!(thinking["truncated"], false);
+    assert!(
+        thinking["text"].as_str().unwrap().contains("[REDACTED_"),
+        "{thinking}"
+    );
+    assert!(
+        !thinking["text"]
+            .as_str()
+            .unwrap()
+            .contains("sk_test_12345678901234567890")
     );
 }

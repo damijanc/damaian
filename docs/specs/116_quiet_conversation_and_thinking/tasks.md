@@ -36,7 +36,7 @@ survey and the decisions are in [`context.md`](context.md).
 
 | Task | State | Durable result |
 |---|---|---|
-| 1 · Store thinking (req 1–3, 5–7, D6, D7) | Not started | |
+| 1 · Store thinking (req 1–3, 5–7, D6, D7) | Done 2026-12-02 | `model_thinking_recorded` (`taskId`, `messageId`, `round`, `text`, `chars`, `truncated`) is appended after the round's first message (action summary, request, undecodable summary, answer), redacted then capped at `MAX_STORED_THINKING_CHARS` = 32,000. `chars` is the post-redaction length before the cap, so a cut row can state what it was cut from. `ChatMessage.thinking` is attached on read; `/api/session` and the `done` payload carry it; `ChatTurnResult.thinking` carries the final answer's (or pause request's) record for Task 3. Search excludes it; export shows it as "#### Thinking" and scans it again. Tests: four records on a three-round+answer turn, redaction, 40k cap, byte-identical next request and compaction with/without records, rewind removes it, old log reads `None`, export/search. Local checks: `scripts/quality-gate.sh fmt node lint typos deny`, scoped clippy for both crates, and `npm run specs:check` passed; the workspace gate is left to CI. `workspace-engine` 2,904/2,906 in one full run, with two unrelated timing flakes (`shell_path` timeout, `symbol_index` LSP timeout) that passed individually; `desktop-shell` 400/400. |
 | 2 · Tag engine status lines (req 12, 14–16, D5) | Not started | |
 | 3 · Show thinking (req 4, 5, 7) | Not started | |
 | 4 · Tool result previews (req 8–11, D2, D8) | Done 2026-12-02 | `app.js` `renderResultBlock(text, { tailLines })` builds one `.activity-result` block: a `<pre class="activity-step-result">` with `textContent`, and for stored text over 13 lines (a single trailing newline is not counted as a line) the first 10 lines, a `… N more lines …` marker, and the last 3 lines when `tailLines` is 3, plus a `btn-sm btn-quiet activity-result-expand` **Show all N lines**. The trigger replaces the preview with the whole stored text and removes itself; every stored byte, including the final newline, is shown. A stream ending in `\n[truncated]` gets `.activity-result-note` "Output was cut before the model saw it; the rest was not kept.": hidden behind a preview until expansion, shown at once when the stored text already fits (no button). Used for #67's generic `<pre>` (`renderActivityGroup`) and for each spec 68 stdout/stderr stream (`renderCommandStep`, `tailLines: RESULT_PREVIEW_TAIL_LINES`); `data-stream` was unused and is gone. `style.css`: `.activity-step-result` lost `max-height: 240px` and `overflow: auto`, so the Activity detail's 420 px cap is the only scroll; new `.activity-result` (grid), `.activity-result-expand`, `.activity-result-note` (warn). `docs/ui-style-guide.html`: the Activity note no longer says results scroll at 240 px, and two new specimens show a 20-line truncated command stream previewed and expanded. No Rust files changed. **Tests:** `cargo nextest run -p desktop-shell --locked` 398 passed, 28 skipped (including `static_assets_use_one_button_scale_and_drawn_icons`); `cargo clippy -p desktop-shell --all-targets --locked -- -D warnings`; `scripts/quality-gate.sh fmt node lint typos deny`; `npm run specs:check`. **Live check:** `serves_the_ui_for_manual_inspection` on port 4921 with its own data dir, two real sessions from the owner's data directory copied read-only into the harness data dir with only `repositoryId` rewritten. Session A: 54 result blocks, long generic reads previewed (e.g. 230 lines → 10 + `… 220 more lines …`, **Show all 230 lines**); after expansion 230 lines, no marker/button, computed `max-height: none`, `overflow: visible`. Session B: four command previews (e.g. 37 lines → 10 + `… 24 more lines …` + 3, **Show all 37 lines**), expanded in place. Neither real session had a `[truncated]` stream, so that branch and the short truncated case were driven by calling `renderResultBlock` in the page: preview note hidden, expanded note shown, stored `[truncated]` line kept. Style-guide specimens rendered in the browser. No deviations from the task. **For Task 5:** `.activity-result`/`.activity-result-expand`/`.activity-result-note` are reusable by any result surface; the helper is top-level and takes only text, so status rows can call it if a result ever appears there. **For Task 3:** Thinking rows are separate and not affected; result blocks are always drawn inside the Activity step that owns them. |
@@ -45,20 +45,20 @@ survey and the decisions are in [`context.md`](context.md).
 
 ## Task 1 · Store thinking (req 1–3, 5–7, D6, D7)
 
-- [ ] `model_thinking_recorded` session event: `taskId`, `messageId`,
+- [x] `model_thinking_recorded` session event: `taskId`, `messageId`,
       `round`, `text`, `chars` (the original count), and `truncated`. Write it
       right after the first message the round appends: the action summary,
       the request, the undecodable-call summary or the answer. A round that
       appends nothing records nothing.
-- [ ] The text is `scanner.redact(reasoning)`, then capped at 32,000
+- [x] The text is `scanner.redact(reasoning)`, then capped at 32,000
       characters (an engine constant).
-- [ ] Session reads attach the record to its message as `thinking` (`text`,
+- [x] Session reads attach the record to its message as `thinking` (`text`,
       `chars`, `truncated`), in `/api/session` JSON. The turn result and the
       `done` payload carry the final answer's thinking.
-- [ ] `search_sessions` does not match it; add a test. Spec 53's export
+- [x] `search_sessions` does not match it; add a test. Spec 53's export
       includes it under its message, labelled "Thinking", through the
       scanner.
-- [ ] Tests:
+- [x] Tests:
       - a three-round turn with an answer (mock reasoning) records four
         events on the right messages;
       - a reasoning with a detectable secret is stored redacted;

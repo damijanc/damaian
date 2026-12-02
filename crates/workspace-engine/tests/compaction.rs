@@ -296,8 +296,9 @@ fn a_command_decision_is_recorded_in_the_session_log() {
 use workspace_engine::plan::{PlanStep, StepStatus, TaskPlan};
 use workspace_engine::verification::{CheckId, CheckOutcome, VerificationEvent};
 use workspace_engine::{
-    CancelToken, ChatTurnResult, ClientError, Config, MockModelAdapter, ModelAdapter, ModelRequest,
-    ModelRun, PatchFileDecision, Session, Task, TurnProgress, TurnSink, WorkspaceEngine,
+    CancelToken, ChatTurnResult, ClientError, Config, MessageThinking, MockModelAdapter,
+    ModelAdapter, ModelRequest, ModelRun, PatchFileDecision, Session, Task, TurnProgress, TurnSink,
+    WorkspaceEngine, model_request_json,
 };
 
 fn temp_repo(name: &str) -> PathBuf {
@@ -1244,5 +1245,59 @@ fn a_compaction_failure_is_audited_where_it_happens() {
     assert!(
         audit.contains("conversation_compaction_failed"),
         "a failed compaction is audited: {audit}"
+    );
+}
+
+/// Spec 116 requirement 3: a compaction never reads stored thinking. Two
+/// sessions with the same messages produce the same summarisation request
+/// whether or not one of them carries a thinking record.
+#[test]
+fn a_compaction_request_is_byte_identical_with_and_without_thinking() {
+    let repo = temp_repo("thinking-request");
+    let engine = engine(&repo, false);
+    let objective = "Keep the 2021 edition and do not touch the public API.";
+
+    let (thinking_session, thinking_task) = seed_session(&engine, &repo, "Compaction");
+    seed_long_conversation(&engine, &thinking_session, &thinking_task, objective);
+    let answer = engine
+        .session_store
+        .read_messages(&thinking_session.id)
+        .unwrap()
+        .into_iter()
+        .find(|message| message.role == "assistant")
+        .expect("the seeded conversation has an assistant message");
+    engine
+        .session_store
+        .append_model_thinking(
+            &thinking_session.id,
+            Some(&thinking_task.id),
+            &answer.id,
+            1,
+            &MessageThinking {
+                text: "a compaction must never read this".to_string(),
+                chars: 33,
+                truncated: false,
+            },
+        )
+        .unwrap();
+
+    let (plain_session, plain_task) = seed_session(&engine, &repo, "Compaction");
+    seed_long_conversation(&engine, &plain_session, &plain_task, objective);
+
+    let mut with = MockModelAdapter::new("The agent worked on the parser.");
+    engine
+        .chat_orchestrator
+        .compact_conversation(&repo, &thinking_session.id, &mut with, &cancel())
+        .unwrap();
+    let mut without = MockModelAdapter::new("The agent worked on the parser.");
+    engine
+        .chat_orchestrator
+        .compact_conversation(&repo, &plain_session.id, &mut without, &cancel())
+        .unwrap();
+
+    assert_eq!(
+        model_request_json(&with.requests[0]),
+        model_request_json(&without.requests[0]),
+        "a thinking record must not change a compaction's request"
     );
 }

@@ -832,13 +832,26 @@ impl ChatOrchestrator {
         model_run: &ModelRun,
         reminder: &str,
         open_steps: usize,
+        round: u32,
         messages: &mut Vec<ModelMessage>,
         pre_reminder_answer: &mut Option<String>,
+        pre_reminder_thinking: &mut Option<MessageThinking>,
     ) -> Result<()> {
         if !answer.trim().is_empty() {
-            self.session_store
-                .append_message(&session.id, Some(&task.id), "assistant", answer)?;
+            let message = self.session_store.append_message(
+                &session.id,
+                Some(&task.id),
+                "assistant",
+                answer,
+            )?;
             *pre_reminder_answer = Some(answer.to_string());
+            *pre_reminder_thinking = self.record_message_thinking(
+                &session.id,
+                &task.id,
+                &message.id,
+                round,
+                model_run.reasoning_content.as_deref(),
+            )?;
         }
         messages.push(
             ModelMessage::assistant(answer.to_string())

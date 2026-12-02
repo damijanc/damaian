@@ -977,6 +977,7 @@ mod tests {
             role: "user".to_string(),
             content: "Keep it.".to_string(),
             kind: None,
+            thinking: None,
             created_at_ms: 1,
         };
         let approvals = (0..MAX_APPROVAL_ITEMS + 5)
@@ -1025,6 +1026,7 @@ mod tests {
                     role: "user".to_string(),
                     content: "Do not touch the public API.".to_string(),
                     kind: None,
+                    thinking: None,
                     created_at_ms: 1,
                 },
             ),
@@ -1037,6 +1039,7 @@ mod tests {
                     role: "assistant".to_string(),
                     content: "Working on it.".to_string(),
                     kind: None,
+                    thinking: None,
                     created_at_ms: 2,
                 },
             ),
@@ -1049,6 +1052,7 @@ mod tests {
                     role: "user".to_string(),
                     content: "A later request that is still in the window.".to_string(),
                     kind: None,
+                    thinking: None,
                     created_at_ms: 3,
                 },
             ),

@@ -1,6 +1,46 @@
 use super::*;
 
 impl ChatOrchestrator {
+    /// Stores one round's thinking against `message_id` (spec 116 D6, D7).
+    ///
+    /// The scanner runs on the whole reasoning before the cap, so the cap can
+    /// never leave half a secret unredacted. `chars` is the redacted length
+    /// before the cap. Returns the stored record so the final answer's thinking
+    /// can ride in the turn result and its `done` payload.
+    pub(super) fn record_message_thinking(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        message_id: &str,
+        round: u32,
+        reasoning: Option<&str>,
+    ) -> Result<Option<MessageThinking>> {
+        let Some(reasoning) = reasoning.filter(|text| !text.is_empty()) else {
+            return Ok(None);
+        };
+        let redacted = self.scanner.redact(reasoning).text;
+        let chars = redacted.chars().count();
+        let truncated = chars > MAX_STORED_THINKING_CHARS;
+        let text = if truncated {
+            redacted.chars().take(MAX_STORED_THINKING_CHARS).collect()
+        } else {
+            redacted
+        };
+        let thinking = MessageThinking {
+            text,
+            chars,
+            truncated,
+        };
+        self.session_store.append_model_thinking(
+            session_id,
+            Some(task_id),
+            message_id,
+            round,
+            &thinking,
+        )?;
+        Ok(Some(thinking))
+    }
+
     /// Everything a turn decides once, before its first round: the
     /// protected-path reminder, the tool offer, the plan and its approval,
     /// the pre-plan and segment budgets, and the seen-call set a resumed
@@ -167,6 +207,7 @@ impl ChatOrchestrator {
         // answer follows it as a second message (spec 66 `context.md` D4). A
         // pause or budget stop after the reminder keeps its own response.
         let pre_reminder_answer: Option<String> = None;
+        let pre_reminder_thinking: Option<MessageThinking> = None;
         // Automatic worker segments (spec 103 Task 5). `None` for every inline
         // task, every worker without an approved budget and every historical
         // pending turn, which keeps the explicit round-budget path exactly.
@@ -256,6 +297,7 @@ impl ChatOrchestrator {
             max_exploration_rounds,
             seen_read_calls,
             pre_reminder_answer,
+            pre_reminder_thinking,
             segment_tracker,
             ordinary_continuation,
             boundary_request,
@@ -874,8 +916,10 @@ impl ChatOrchestrator {
                         &model_run,
                         &reminder,
                         open_steps,
+                        st.action_rounds + st.exploration_rounds + 1,
                         &mut st.messages,
                         &mut st.pre_reminder_answer,
+                        &mut st.pre_reminder_thinking,
                     )?;
                     st.plan_reminder_sent = true;
                     st.action_rounds += 1;
@@ -888,6 +932,11 @@ impl ChatOrchestrator {
                     StopReason::Answered,
                 );
             }
+
+            // Whether this round's thinking has been stored. It attaches to the
+            // round's first session message only, so a round with several calls
+            // records it once (spec 116 requirement 1).
+            let mut round_thinking_recorded = false;
 
             let (mut calls_this_round, undecodable_calls) =
                 decodable_tool_actions(&model_run.tool_calls, model_run.truncated);
@@ -984,8 +1033,10 @@ impl ChatOrchestrator {
                             &model_run,
                             &reminder,
                             open_steps,
+                            st.action_rounds + st.exploration_rounds + 1,
                             &mut st.messages,
                             &mut st.pre_reminder_answer,
+                            &mut st.pre_reminder_thinking,
                         )?;
                         st.plan_reminder_sent = true;
                         st.action_rounds += 1;
@@ -1002,11 +1053,18 @@ impl ChatOrchestrator {
                     "Attempted to call `{}`, but the request could not be decoded.",
                     undecodable.name
                 );
-                self.session_store.append_message(
+                let summary_message = self.session_store.append_message(
                     &st.session.id,
                     Some(&st.task.id),
                     "assistant",
                     &summary,
+                )?;
+                self.record_message_thinking(
+                    &st.session.id,
+                    &st.task.id,
+                    &summary_message.id,
+                    st.action_rounds + st.exploration_rounds + 1,
+                    model_run.reasoning_content.as_deref(),
                 )?;
                 self.session_store.append_message(
                     &st.session.id,
@@ -1303,12 +1361,22 @@ impl ChatOrchestrator {
                         tool_action_marker(&tool_action).0
                     );
                     let tool_result = hook_refusal(&before_tool);
-                    self.session_store.append_message(
+                    let summary_message = self.session_store.append_message(
                         &st.session.id,
                         Some(&st.task.id),
                         "assistant",
                         &summary,
                     )?;
+                    if !round_thinking_recorded {
+                        self.record_message_thinking(
+                            &st.session.id,
+                            &st.task.id,
+                            &summary_message.id,
+                            st.action_rounds + st.exploration_rounds + 1,
+                            round_reasoning.as_deref(),
+                        )?;
+                        round_thinking_recorded = true;
+                    }
                     self.session_store.append_message(
                         &st.session.id,
                         Some(&st.task.id),
@@ -1693,12 +1761,22 @@ impl ChatOrchestrator {
                 // Persist the tool call and its result so later turns in this
                 // session can still see it (previously this context was
                 // discarded once the turn finished).
-                self.session_store.append_message(
+                let summary_message = self.session_store.append_message(
                     &st.session.id,
                     Some(&st.task.id),
                     "assistant",
                     &assistant_summary,
                 )?;
+                if !round_thinking_recorded {
+                    self.record_message_thinking(
+                        &st.session.id,
+                        &st.task.id,
+                        &summary_message.id,
+                        round_number,
+                        round_reasoning.as_deref(),
+                    )?;
+                    round_thinking_recorded = true;
+                }
                 self.session_store.append_message(
                     &st.session.id,
                     Some(&st.task.id),
@@ -2624,27 +2702,42 @@ impl ChatOrchestrator {
         // The earlier answer is already in the transcript: `send_plan_reminder`
         // wrote it before the stop, so it is preserved without becoming the
         // turn's response.
-        match st.pre_reminder_answer.take() {
+        let answer_thinking: Option<MessageThinking> = match st.pre_reminder_answer.take() {
             Some(earlier) if truly_completed && matches!(stop_reason, StopReason::Answered) => {
                 if !response.trim().is_empty() {
-                    self.session_store.append_message(
+                    let message = self.session_store.append_message(
                         &st.session.id,
                         Some(&st.task.id),
                         "assistant",
                         &response,
                     )?;
+                    self.record_message_thinking(
+                        &st.session.id,
+                        &st.task.id,
+                        &message.id,
+                        st.action_rounds + st.exploration_rounds + 1,
+                        final_run.reasoning_content.as_deref(),
+                    )?;
                 }
                 response = earlier;
+                st.pre_reminder_thinking.take()
             }
             _ => {
-                self.session_store.append_message(
+                let message = self.session_store.append_message(
                     &st.session.id,
                     Some(&st.task.id),
                     "assistant",
                     &response,
                 )?;
+                self.record_message_thinking(
+                    &st.session.id,
+                    &st.task.id,
+                    &message.id,
+                    st.action_rounds + st.exploration_rounds + 1,
+                    final_run.reasoning_content.as_deref(),
+                )?
             }
-        }
+        };
 
         if truly_completed {
             // Attaching the buffer is the true end's job; a pause carried it
@@ -2907,6 +3000,7 @@ impl ChatOrchestrator {
             verification_report: terminal_verification_report,
             turn_notes: st.turn_notes.view(),
             cancelled: false,
+            thinking: answer_thinking,
             usage,
             estimated_cost,
             task_control,
@@ -3023,6 +3117,7 @@ impl ChatOrchestrator {
             verification_report: None,
             turn_notes: turn_notes.view(),
             cancelled: true,
+            thinking: None,
             usage,
             estimated_cost,
             task_control,

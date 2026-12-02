@@ -70,8 +70,9 @@ use crate::request_preparation::{
 };
 use crate::secret_scanner::SecretScanner;
 use crate::session::{
-    CallModel, ChatMessage, HandedPlan, PendingApprovalRef, Session, SessionStore, Task,
-    TaskStatus, TaskUsage, continuable_status, validate_plan_approval,
+    CallModel, ChatMessage, HandedPlan, MAX_STORED_THINKING_CHARS, MessageThinking,
+    PendingApprovalRef, Session, SessionStore, Task, TaskStatus, TaskUsage, continuable_status,
+    validate_plan_approval,
 };
 use crate::stagnation::{RepairStall, detect_repair_stall, repair_state_entry};
 use crate::steering::TurnSteering;

@@ -234,6 +234,7 @@ fn a_plan_reminder_does_not_seed_the_next_turn() {
         role: "user".to_string(),
         content: "Your plan still has open steps.".to_string(),
         kind: Some("plan_reminder".to_string()),
+        thinking: None,
         created_at_ms: 1,
     };
     let ordinary = ChatMessage {
@@ -243,6 +244,7 @@ fn a_plan_reminder_does_not_seed_the_next_turn() {
         role: "user".to_string(),
         content: "the user's own words".to_string(),
         kind: None,
+        thinking: None,
         created_at_ms: 2,
     };
 
@@ -341,6 +343,7 @@ fn conversation_message(role: &str, content: &str) -> ChatMessage {
         role: role.to_string(),
         content: content.to_string(),
         kind: None,
+        thinking: None,
         created_at_ms: 0,
     }
 }

@@ -699,8 +699,33 @@ pub struct ChatMessage {
     /// as the user's or the assistant's words. `None` for every message a
     /// person or the model wrote.
     pub kind: Option<String>,
+    /// The model's thinking for the round that wrote this message, when the
+    /// provider returned any and this was that round's first message
+    /// (spec 116). Attached by [`SessionStore::read_messages`] from a later
+    /// `model_thinking_recorded` event, never part of the message itself, so a
+    /// log written before thinking existed reads unchanged.
+    pub thinking: Option<MessageThinking>,
     pub created_at_ms: u128,
 }
+
+/// A round's stored reasoning (spec 116 D6, D7).
+///
+/// `text` has crossed the secret scanner and is capped at
+/// [`MAX_STORED_THINKING_CHARS`]; `chars` is its length before the cap, and
+/// `truncated` says whether the cap cut it. It is display data only: no model
+/// request, compaction, summary or memory reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageThinking {
+    pub text: String,
+    pub chars: usize,
+    pub truncated: bool,
+}
+
+/// The most reasoning text stored for one model round (spec 116 D7). A
+/// constant rather than a configuration key: it bounds a long turn's log
+/// growth, and there is no setting that keeps more.
+pub const MAX_STORED_THINKING_CHARS: usize = 32_000;
 
 /// One match from [`SessionStore::search_sessions`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1312,10 +1337,44 @@ impl SessionStore {
             role: role.to_string(),
             content: content.to_string(),
             kind: kind.map(|value| value.to_string()),
+            thinking: None,
             created_at_ms: now_millis(),
         };
         self.append_session_event(session_id, "message_appended", &message_json(&message))?;
         Ok(message)
+    }
+
+    /// Records one round's thinking against the message that round wrote first
+    /// (spec 116 D6).
+    ///
+    /// Its own event rather than a message: a message would break spec 67's
+    /// action-summary/result pairing and `endsTheTurn`, and would feed history
+    /// replay and search. It follows the message in the log, so a rewind to
+    /// before that message drops it with it. `text` is already redacted and
+    /// capped by the caller; `chars` is the pre-cap length.
+    pub fn append_model_thinking(
+        &self,
+        session_id: &str,
+        task_id: Option<&str>,
+        message_id: &str,
+        round: u32,
+        thinking: &MessageThinking,
+    ) -> Result<()> {
+        let payload = serde_json::json!({
+            "taskId": task_id,
+            "messageId": message_id,
+            "round": round,
+            "text": &thinking.text,
+            "chars": thinking.chars,
+            "truncated": thinking.truncated,
+        });
+        self.append_session_event(
+            session_id,
+            "model_thinking_recorded",
+            &serde_json::to_string(&payload).map_err(|error| {
+                ClientError::Io(format!("thinking record serialization: {error}"))
+            })?,
+        )
     }
 
     /// Every session, archived or not; see [`Self::list_sessions_filtered`].
@@ -1448,10 +1507,12 @@ impl SessionStore {
             return Ok(Vec::new());
         };
         // Rewound events stay in the log but leave the conversation, so a
-        // reloaded session shows the position the user rewound to.
-        Ok(active_events(&content)
-            .iter()
-            .filter_map(parse_transcript_event)
+        // reloaded session shows the position the user rewound to. A thinking
+        // event follows its message in the log, so it leaves the conversation
+        // with a rewind that removes that message.
+        Ok(messages_with_seq(&content)
+            .into_iter()
+            .map(|(_, message)| message)
             .collect())
     }
 
@@ -5390,6 +5451,16 @@ impl SessionStore {
                         message.role,
                         redact(&message.content)
                     ));
+                    if let Some(thinking) = &message.thinking {
+                        out.push_str("#### Thinking\n\n");
+                        if thinking.truncated {
+                            out.push_str(&format!(
+                                "(cut at {} of {} characters)\n\n",
+                                MAX_STORED_THINKING_CHARS, thinking.chars
+                            ));
+                        }
+                        out.push_str(&format!("{}\n\n", redact(&thinking.text)));
+                    }
                 }
                 out.push_str("## Tasks\n\n");
                 for task in &tasks {
@@ -5449,6 +5520,11 @@ impl SessionStore {
                             "content": redact(&message.content),
                             "taskId": message.task_id,
                             "createdAtMs": message.created_at_ms,
+                            "thinking": message.thinking.as_ref().map(|thinking| serde_json::json!({
+                                "text": redact(&thinking.text),
+                                "chars": thinking.chars,
+                                "truncated": thinking.truncated,
+                            })),
                         })
                     })
                     .collect();
@@ -6158,6 +6234,7 @@ fn parse_message_event(event: &SessionEvent) -> Option<ChatMessage> {
         role: event.text("role")?,
         content: event.text("content")?,
         kind: event.text("kind"),
+        thinking: None,
         created_at_ms: event.number("createdAtMs")?,
     })
 }
@@ -6165,11 +6242,58 @@ fn parse_message_event(event: &SessionEvent) -> Option<ChatMessage> {
 /// The active conversation's messages with their event `seq`, for export's JSON
 /// and for a search hit's anchor. Mirrors [`SessionStore::read_messages`] but
 /// keeps the `seq` that method drops.
+///
+/// A round's `model_thinking_recorded` event is attached to its message here
+/// (spec 116 D6). It is keyed by `messageId`, so a missing or malformed record
+/// simply leaves the message without thinking — an old log and a provider that
+/// returns no reasoning read exactly as before.
 fn messages_with_seq(content: &str) -> Vec<(u64, ChatMessage)> {
-    active_events(content)
+    let events = active_events(content);
+    let thinking = thinking_by_message(&events);
+    events
         .iter()
-        .filter_map(|event| parse_transcript_event(event).map(|message| (event.seq, message)))
+        .filter_map(|event| {
+            parse_transcript_event(event).map(|mut message| {
+                message.thinking = thinking.get(&message.id).cloned();
+                (event.seq, message)
+            })
+        })
         .collect()
+}
+
+fn thinking_by_message(events: &[SessionEvent]) -> HashMap<String, MessageThinking> {
+    let mut thinking = HashMap::new();
+    for event in events {
+        if event.event_type != "model_thinking_recorded" {
+            continue;
+        }
+        let Some(message_id) = event.text("messageId") else {
+            continue;
+        };
+        let Some(text) = event.text("text") else {
+            continue;
+        };
+        let Some(chars) = event
+            .number("chars")
+            .and_then(|value| usize::try_from(value).ok())
+        else {
+            continue;
+        };
+        let truncated = event
+            .payload
+            .get("truncated")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        thinking.insert(
+            message_id,
+            MessageThinking {
+                text,
+                chars,
+                truncated,
+            },
+        );
+    }
+    thinking
 }
 
 /// An event that belongs in the transcript, as a message. Besides ordinary
@@ -6186,6 +6310,7 @@ fn parse_transcript_event(event: &SessionEvent) -> Option<ChatMessage> {
             role: "question".to_string(),
             content: event.text("question")?,
             kind: None,
+            thinking: None,
             created_at_ms: event.number("createdAtMs")?,
         }),
         "question_answered" => Some(ChatMessage {
@@ -6195,6 +6320,7 @@ fn parse_transcript_event(event: &SessionEvent) -> Option<ChatMessage> {
             role: "answer".to_string(),
             content: event.text("answer")?,
             kind: None,
+            thinking: None,
             created_at_ms: event.number("createdAtMs")?,
         }),
         _ => None,
@@ -6456,6 +6582,50 @@ mod tests {
             .find(|message| message.id == "msg_old")
             .expect("the old line parses");
         assert_eq!(old.kind, None);
+        assert_eq!(
+            old.thinking, None,
+            "an old line carries no thinking and never invents it"
+        );
+    }
+
+    /// Spec 116 D6: thinking is its own event, attached to its message by id on
+    /// read, and absent for every message that has no record.
+    #[test]
+    fn a_thinking_record_attaches_to_its_message() {
+        let store = SessionStore::new(temp_data_dir("thinking"));
+        let session = store.create_session("repo_1", "Thinking").unwrap();
+        let answer = store
+            .append_message(&session.id, None, "assistant", "The answer.")
+            .unwrap();
+        store
+            .append_model_thinking(
+                &session.id,
+                None,
+                &answer.id,
+                3,
+                &MessageThinking {
+                    text: "I checked the parser first.".to_string(),
+                    chars: 27,
+                    truncated: false,
+                },
+            )
+            .unwrap();
+
+        let messages = store.read_messages(&session.id).unwrap();
+        let thinking = messages[0]
+            .thinking
+            .as_ref()
+            .expect("the answer carries its round's thinking");
+        assert_eq!(thinking.text, "I checked the parser first.");
+        assert_eq!(thinking.chars, 27);
+        assert!(!thinking.truncated);
+
+        // The log names the round and the message, so a reader can check the
+        // attachment rather than trusting the order of events.
+        let log = fs::read_to_string(store.session_log_path(&session.id)).unwrap();
+        assert!(log.contains("\"eventType\":\"model_thinking_recorded\""));
+        assert!(log.contains(&format!("\"messageId\":\"{}\"", answer.id)));
+        assert!(log.contains("\"round\":3"));
     }
 
     /// Mode is a capability the user configured, not conversation content:

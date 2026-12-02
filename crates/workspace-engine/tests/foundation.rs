@@ -5,11 +5,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use workspace_engine::{
-    ApprovalCause, AuditLog, CancelToken, ChatTurnResult, ClientError, CommandPolicy, CommandRisk,
-    Config, ConfigOverlay, ConfigScope, DEFAULT_CONTEXT_TOKEN_BUDGET, IndexCache, McpClient,
-    McpServerConfig, McpTransport, MockModelAdapter, MockModelTransport, ModelAdapter,
-    ModelMessage, ModelProviderConfig, ModelRequest, ModelTransport, OpenAICompatibleAdapter,
-    PatchEngine, PatchStore, PathPolicy, PhaseKind, ProjectIndexer, ProposedChange, Result,
+    ApprovalCause, AuditLog, CancelToken, ChatTurnOptions, ChatTurnResult, ClientError,
+    CommandPolicy, CommandRisk, Config, ConfigOverlay, ConfigScope, DEFAULT_CONTEXT_TOKEN_BUDGET,
+    IndexCache, MAX_STORED_THINKING_CHARS, McpClient, McpServerConfig, McpTransport,
+    MessageThinking, MockModelAdapter, MockModelTransport, ModelAdapter, ModelMessage,
+    ModelProviderConfig, ModelRequest, ModelTransport, OpenAICompatibleAdapter, PatchEngine,
+    PatchStore, PathPolicy, PhaseKind, ProjectIndexer, ProposedChange, Result,
     ResumeDecisionOptions, SecretScanner, SessionStore, TaskStatus, TokenUsage, ToolCall,
     TurnProgress, TurnSink, UsageSource, WebDiagnosticCall, WebDiagnosticReport,
     WebDiagnosticsRunner, WebDiagnosticsRunnerHandle, WorkspaceEngine, builtin_token_defaults,
@@ -2566,6 +2567,247 @@ fn chat_replays_reasoning_content_on_native_tool_call_rounds() {
         echoed.reasoning_content.as_deref(),
         Some("I should check git status before scaffolding."),
         "reasoning_content must be replayed on the tool-call turn"
+    );
+
+    fs::remove_dir_all(repo).unwrap();
+}
+
+/// Spec 116 requirement 1: a DeepSeek turn with three tool rounds and an
+/// answer stores four thinking records, each on the first message its round
+/// wrote, and the answer's record rides out in the turn result.
+#[test]
+fn chat_stores_thinking_on_each_rounds_first_message() {
+    let repo = temp_dir("chat-thinking-rounds");
+    write_fixture(&repo, "README.md", "# Thinking rounds\n");
+    let mut config = test_config(&repo);
+    config.model_providers.push(native_tool_provider());
+    let engine = WorkspaceEngine::new(config);
+    let status_call = || ToolCall {
+        id: "call_status".to_string(),
+        name: "read_git_status".to_string(),
+        arguments_json: "{}".to_string(),
+    };
+    let mut adapter = MockModelAdapter::new_sequence_with_tool_calls(
+        vec![
+            "Checking once.".to_string(),
+            "Checking twice.".to_string(),
+            "Checking three times.".to_string(),
+            "The working tree is clean.".to_string(),
+        ],
+        vec![
+            vec![status_call()],
+            vec![status_call()],
+            vec![status_call()],
+            Vec::new(),
+        ],
+    )
+    .with_reasoning_content(vec![
+        Some("First round reasoning.".to_string()),
+        Some("Second round reasoning.".to_string()),
+        Some("Third round reasoning.".to_string()),
+        Some("Answer reasoning.".to_string()),
+    ]);
+    let mut on_token = |_token: &str| {};
+
+    let result = engine
+        .chat_orchestrator
+        .ask(
+            &repo,
+            "Check the working tree.",
+            &[],
+            &mut adapter,
+            &mut on_token,
+        )
+        .unwrap();
+
+    let messages = engine
+        .session_store
+        .read_messages(&result.session.id)
+        .unwrap();
+    let thinkers: Vec<&workspace_engine::ChatMessage> = messages
+        .iter()
+        .filter(|message| message.thinking.is_some())
+        .collect();
+    assert_eq!(thinkers.len(), 4, "one record per model round");
+    assert!(thinkers.iter().all(|message| message.role == "assistant"));
+    let texts: Vec<&str> = thinkers
+        .iter()
+        .map(|message| message.thinking.as_ref().unwrap().text.as_str())
+        .collect();
+    assert_eq!(
+        texts,
+        vec![
+            "First round reasoning.",
+            "Second round reasoning.",
+            "Third round reasoning.",
+            "Answer reasoning.",
+        ]
+    );
+    let answer = messages.last().expect("the answer");
+    assert_eq!(answer.content, "The working tree is clean.");
+    assert_eq!(
+        result
+            .thinking
+            .as_ref()
+            .map(|thinking| thinking.text.as_str()),
+        Some("Answer reasoning."),
+        "the turn result carries the final answer's thinking"
+    );
+
+    let log = fs::read_to_string(
+        repo.join(".damaian")
+            .join("sessions")
+            .join(format!("{}.jsonl", result.session.id)),
+    )
+    .unwrap();
+    assert_eq!(
+        log.matches("model_thinking_recorded").count(),
+        4,
+        "four events, not one per call or per turn"
+    );
+
+    fs::remove_dir_all(repo).unwrap();
+}
+
+/// Spec 116 requirement 2 and D7: the scanner runs before the cap, so the
+/// stored text is redacted, and a long reasoning is cut with the original count.
+#[test]
+fn chat_stores_thinking_redacted_and_capped() {
+    let repo = temp_dir("chat-thinking-redaction");
+    write_fixture(&repo, "README.md", "# Thinking redaction\n");
+    let engine = WorkspaceEngine::new(test_config(&repo));
+    let secret = "the live key is sk_test_12345678901234567890 and it must not persist".to_string();
+    let long = "x".repeat(MAX_STORED_THINKING_CHARS + 8_000);
+    let mut adapter = MockModelAdapter::new_sequence(vec![
+        "Done with the redacted round.".to_string(),
+        "Done with the long round.".to_string(),
+    ])
+    .with_reasoning_content(vec![Some(secret), Some(long)]);
+    let mut on_token = |_token: &str| {};
+
+    let first = engine
+        .chat_orchestrator
+        .ask(&repo, "Check the key.", &[], &mut adapter, &mut on_token)
+        .unwrap();
+    let second = engine
+        .chat_orchestrator
+        .ask(&repo, "Keep thinking.", &[], &mut adapter, &mut on_token)
+        .unwrap();
+
+    let first_messages = engine
+        .session_store
+        .read_messages(&first.session.id)
+        .unwrap();
+    let stored = first_messages
+        .last()
+        .and_then(|message| message.thinking.as_ref())
+        .expect("the answer's thinking");
+    assert!(
+        stored.text.contains("[REDACTED_"),
+        "the secret was redacted before storage: {stored:?}"
+    );
+    assert!(!stored.text.contains("sk_test_12345678901234567890"));
+    let log = fs::read_to_string(
+        repo.join(".damaian")
+            .join("sessions")
+            .join(format!("{}.jsonl", first.session.id)),
+    )
+    .unwrap();
+    assert!(
+        !log.contains("sk_test_12345678901234567890"),
+        "the raw log never holds the secret"
+    );
+
+    let second_messages = engine
+        .session_store
+        .read_messages(&second.session.id)
+        .unwrap();
+    let capped = second_messages
+        .last()
+        .and_then(|message| message.thinking.as_ref())
+        .expect("the answer's thinking");
+    assert!(capped.truncated, "the cap cut it");
+    assert_eq!(capped.chars, MAX_STORED_THINKING_CHARS + 8_000);
+    assert_eq!(
+        capped.text.chars().count(),
+        MAX_STORED_THINKING_CHARS,
+        "the stored text is exactly the cap"
+    );
+
+    fs::remove_dir_all(repo).unwrap();
+}
+
+/// Spec 116 requirement 3: stored thinking is display data. A later turn's
+/// request is byte-identical whether or not the log carries a record.
+#[test]
+fn chat_thinking_records_do_not_change_the_next_request() {
+    let repo = temp_dir("chat-thinking-request");
+    write_fixture(&repo, "README.md", "# Thinking request\n");
+    let engine = WorkspaceEngine::new(test_config(&repo));
+    let repository_id = engine
+        .indexer
+        .repository_id_for_path(&repo)
+        .expect("repository id");
+
+    let mut requests = Vec::new();
+    for with_thinking in [false, true] {
+        let session = engine
+            .session_store
+            .create_session(&repository_id, "Thinking request")
+            .unwrap();
+        engine
+            .session_store
+            .append_message(&session.id, None, "user", "first question")
+            .unwrap();
+        let answer = engine
+            .session_store
+            .append_message(&session.id, None, "assistant", "first answer")
+            .unwrap();
+        if with_thinking {
+            engine
+                .session_store
+                .append_model_thinking(
+                    &session.id,
+                    None,
+                    &answer.id,
+                    1,
+                    &MessageThinking {
+                        text: "a thought the next request must not read".to_string(),
+                        chars: 39,
+                        truncated: false,
+                    },
+                )
+                .unwrap();
+        }
+
+        let mut adapter = MockModelAdapter::new("second answer");
+        let cancel = CancelToken::new();
+        let mut on_token = |_token: &str| {};
+        let mut on_progress = |_event: TurnProgress| {};
+        let mut sink = TurnSink {
+            on_token: &mut on_token,
+            on_progress: &mut on_progress,
+            cancel: &cancel,
+            steering: None,
+        };
+        engine
+            .chat_orchestrator
+            .ask_with_session_with_options(
+                &repo,
+                "second question",
+                &[],
+                Some(&session.id),
+                &mut adapter,
+                &mut sink,
+                ChatTurnOptions::interactive(),
+            )
+            .unwrap();
+        requests.push(model_request_json(&adapter.requests[0]));
+    }
+
+    assert_eq!(
+        requests[0], requests[1],
+        "a thinking record must not change the model's view"
     );
 
     fs::remove_dir_all(repo).unwrap();

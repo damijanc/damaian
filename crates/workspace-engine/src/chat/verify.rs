@@ -2673,6 +2673,7 @@ impl ChatOrchestrator {
             verification_report: report,
             turn_notes: None,
             cancelled: false,
+            thinking: None,
             usage,
             estimated_cost,
             context_review: None,

@@ -130,6 +130,7 @@ impl ChatOrchestrator {
             verification_report: None,
             turn_notes: turn_notes.view(),
             cancelled: false,
+            thinking: None,
             usage,
             estimated_cost,
             context_review: Some(AgentContextReview {
@@ -232,6 +233,7 @@ impl ChatOrchestrator {
                 verification_report: None,
                 turn_notes: turn_notes.view(),
                 cancelled: true,
+                thinking: None,
                 usage,
                 estimated_cost,
                 context_review: None,
