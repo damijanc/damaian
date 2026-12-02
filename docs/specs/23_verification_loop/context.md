@@ -447,6 +447,14 @@ resume needs it. `ReattachedApproval` (`recovery.rs:266`) gains a
 `CheckBatch` variant, and `PausedTurns` (`chat.rs:5827`) gains an accessor for
 the batch's proposal ids, shaped like `round_budget_pause` (`chat.rs:5876`).
 That accessor is the only reason Task 7 might edit `chat.rs`.
+
+*Note 2026-12-02:* the reattached batch also carries the heading the live card
+had (`CheckBatchHeading`: `title`, `note`, `baseline`), read by
+`PausedTurns::check_batch_heading` from the pause's own markers (a build stage
+→ the build card's title and note; a `failure_baseline` → its batch's title,
+note and the Baseline tag). Nothing new is persisted. The shell writes it with
+the live card's `check_batch_card_json`, so a card redrawn after a restart or a
+reload (`/api/pending-card`) reads the same as it did live.
 `PendingApprovalRef.kind`'s doc list (`session.rs:245-246`) gains `"checks"`
 in the same change. A `verification_due` with no `verification_finished`,
 whose task is not running, is reported to the shell as verification to offer.

@@ -1736,12 +1736,13 @@ impl ChatOrchestrator {
             entries.push(agent_command_proposal(&self.config, &proposal));
         }
         let is_build = build_stage.is_some();
+        let heading = super::pending::build_check_card_heading(is_build);
         let batch = AgentCheckBatch {
             id: batch_id.clone(),
             checks: entries,
-            title: is_build.then(|| BUILD_CHECK_CARD_TITLE.to_string()),
-            note: is_build.then(|| BUILD_CHECK_CARD_NOTE.to_string()),
-            baseline: false,
+            title: heading.title,
+            note: heading.note,
+            baseline: heading.baseline,
         };
         self.pending_commands.save(&PendingChatTurn {
             proposal_id: batch_id.clone(),

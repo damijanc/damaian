@@ -7,11 +7,12 @@ use super::tests::{
     get_for_test, isolated_data_dir, percent_encode_for_test, post_fields_for_test, serve_for_test,
 };
 use super::*;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use workspace_engine::MockModelAdapter;
+use workspace_engine::{CancelToken, MockModelAdapter};
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -237,6 +238,81 @@ fn a_reloaded_session_carries_its_superseded_patches() {
         "{file}"
     );
     assert!(file["changedBy"]["kind"].is_string(), "{file}");
+    fs::remove_dir_all(&repo).ok();
+}
+
+/// Found closing out spec 115: a reloaded rework turn showed its whole request
+/// as the user's message, where the live turn showed Damaian's one-line notice
+/// (requirement 7). The notice sent with the turn is recorded beside its task
+/// and comes back with the session; the request is still the turn's user
+/// message, for the model's history and the audit.
+#[test]
+fn a_reloaded_rework_turn_carries_its_notice_and_keeps_its_request() {
+    let repo = temp_repo("notice");
+    fs::write(repo.join("main.js"), "run();\n").unwrap();
+    let repo_arg = repo.to_string_lossy().to_string();
+    let (session_id, patch_id) = propose(&repo, &[("main.js", "pause();\n")]);
+    fs::write(repo.join("main.js"), "walk();\n").unwrap();
+
+    let (port, token) = serve_for_test();
+    let (status, _) = apply(port, &token, &repo_arg, &patch_id);
+    assert_eq!(status, 409);
+    let (status, body) = rework(port, &token, &repo_arg, &patch_id);
+    assert_eq!(status, 200, "{body}");
+    let prompt = body["prompt"].as_str().unwrap().to_string();
+    let notice = body["notice"].as_str().unwrap().to_string();
+
+    let ask = |fields: &[(&str, &str)]| {
+        let form = fields
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect::<HashMap<_, _>>();
+        let (events, _discard) = std::sync::mpsc::channel();
+        run_chat_request_with(&form, &CancelToken::new(), &events, &mut |_| {
+            Ok(Box::new(MockModelAdapter::new("Reworked.")))
+        })
+        .expect("the turn runs")
+    };
+    let reworked = ask(&[
+        ("repo", &repo_arg),
+        ("session_id", &session_id),
+        ("prompt", &prompt),
+        ("notice", &notice),
+    ]);
+    // An ordinary turn records no notice.
+    let ordinary = ask(&[
+        ("repo", &repo_arg),
+        ("session_id", &session_id),
+        ("prompt", "And now?"),
+    ]);
+
+    let (status, body) = parse(&get_for_test(
+        port,
+        &token,
+        &format!(
+            "/api/session?repo={}&session_id={session_id}",
+            percent_encode_for_test(&repo_arg)
+        ),
+    ));
+    assert_eq!(status, 200, "{body}");
+    let notices = body["turnNotices"].as_array().expect("{body}");
+    assert_eq!(notices.len(), 1, "{body}");
+    assert_eq!(notices[0]["taskId"], reworked.task.id.as_str());
+    assert_eq!(notices[0]["notice"], notice.as_str());
+    let request = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["role"] == "user" && message["taskId"] == reworked.task.id.as_str())
+        .expect("the rework's request is still its user message");
+    assert_eq!(request["content"], prompt.as_str());
+    assert_eq!(reworked.task.user_prompt, prompt);
+    assert!(
+        notices
+            .iter()
+            .all(|entry| entry["taskId"] != ordinary.task.id.as_str()),
+        "{body}"
+    );
     fs::remove_dir_all(&repo).ok();
 }
 

@@ -68,6 +68,38 @@ impl ChatOrchestrator {
             explicit_paths,
             session_id,
             None,
+            None,
+            model_adapter,
+            sink,
+            options,
+        )
+    }
+
+    /// [`Self::ask_with_session_with_options`] for a turn Damaian starts
+    /// itself and shows as its own `notice` rather than as the user's request
+    /// (spec 115 requirement 7: a stale patch's rework). The prompt is the
+    /// turn's request as always; the notice is recorded beside it as a
+    /// [`crate::session::TurnNotice`] once the task exists, so a reloaded
+    /// conversation shows the same line the live one did.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ask_with_session_with_notice(
+        &self,
+        repository_root: impl AsRef<Path>,
+        prompt: &str,
+        explicit_paths: &[String],
+        session_id: Option<&str>,
+        notice: &str,
+        model_adapter: &mut dyn ModelAdapter,
+        sink: &mut TurnSink<'_>,
+        options: ChatTurnOptions,
+    ) -> Result<ChatTurnResult> {
+        self.ask_with_session_inner(
+            repository_root,
+            prompt,
+            explicit_paths,
+            session_id,
+            None,
+            Some(notice),
             model_adapter,
             sink,
             options,
@@ -99,6 +131,7 @@ impl ChatOrchestrator {
             explicit_paths,
             Some(&session_id),
             Some((task, position)),
+            None,
             model_adapter,
             sink,
             options,
@@ -113,6 +146,7 @@ impl ChatOrchestrator {
         explicit_paths: &[String],
         session_id: Option<&str>,
         existing_task: Option<(Task, u64)>,
+        notice: Option<&str>,
         model_adapter: &mut dyn ModelAdapter,
         sink: &mut TurnSink<'_>,
         options: ChatTurnOptions,
@@ -215,6 +249,17 @@ impl ChatOrchestrator {
                 (position, task)
             }
         };
+        // Right after the task, so a turn that fails or is stopped part-way
+        // still reloads with the line it was shown with live.
+        if let Some(notice) = notice.map(str::trim).filter(|notice| !notice.is_empty()) {
+            self.session_store.append_turn_notice(
+                &session.id,
+                &crate::session::TurnNotice {
+                    task_id: task.id.clone(),
+                    notice: self.scanner.redact(notice).text,
+                },
+            )?;
+        }
         // A worker's first task receives the parent task's spawn-time snapshot
         // before anything can reach the model. This is the cross-session
         // handoff edge; later continuations inherit through ordinary ancestry.

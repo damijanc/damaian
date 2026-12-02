@@ -7980,7 +7980,13 @@ function liveTurnDurationMs(payload, indicator) {
 // one on reload. Without it a truncated answer renders as a complete short one.
 // Returns each message with its bubble, in order, for entries placed between
 // them afterwards.
-function renderMessages(messages, tasks = [], compactions = [], conversation = null) {
+function renderMessages(
+  messages,
+  tasks = [],
+  compactions = [],
+  conversation = null,
+  turnNotices = [],
+) {
   $("chat-log").innerHTML = "";
   resetPendingDecision();
   // Spec 55 §5.9: the boundary marker says where the model's view begins. The
@@ -8017,6 +8023,11 @@ function renderMessages(messages, tasks = [], compactions = [], conversation = n
   const contextByTask = new Map(
     tasks.filter((task) => task.context).map((task) => [task.id, task.context]),
   );
+  // Spec 115 requirement 7: a turn Damaian started itself (a stale patch's
+  // rework) opens with its own line, as it did live, in place of its request.
+  // Only the turn's first user message is that request; the request itself
+  // stays in the log for the model and the audit.
+  const noticeByTask = new Map(turnNotices.map((entry) => [entry.taskId, entry.notice]));
   // Set before any message renders: each one runs the legacy thumbnail scan.
   sessionHasRecordedDiagnostics = diagnosticsByTask.size > 0;
   // Whatever a turn appends *after* its answer — a stop row, the plan panel —
@@ -8138,10 +8149,17 @@ function renderMessages(messages, tasks = [], compactions = [], conversation = n
         $("chat-log").append(article);
         return { message, bubble: { message: article, body: card } };
       }
-      const bubble = appendChatMessage(message.role, message.content);
+      const notice = message.role === "user" ? noticeByTask.get(message.taskId) : null;
+      if (notice) noticeByTask.delete(message.taskId);
+      const bubble = notice
+        ? appendChatMessage("assistant", notice)
+        : appendChatMessage(message.role, message.content);
+      if (notice) bubble.message.classList.add("notice");
       if (message.seq) bubble.message.dataset.seq = message.seq;
       if (message.taskId) bubble.message.dataset.taskId = message.taskId;
-      if (message.role === "user") {
+      // Damaian's line is not the user's message, so it is no rewind anchor,
+      // as the live notice is none.
+      if (message.role === "user" && !notice) {
         const checkpoint = sessionCheckpoints.find((entry) => entry.userMessageId === message.id);
         if (checkpoint) markMessageRewindable(bubble, checkpoint);
       }
@@ -8985,6 +9003,10 @@ function createReattachedApprovalCard(approval) {
       createCheckBatchCard(approval.payload, repo(), {
         reattached: true,
         onSubmitted: () => {
+          // Settled here rather than left to the resume stream: the card goes
+          // now, and a failure before that stream starts would otherwise keep
+          // the composer waiting on a card that is no longer drawn.
+          settlePendingDecision(wrapper);
           reattachedApprovals = reattachedApprovals.filter((entry) => entry !== approval);
           wrapper.remove();
         },
@@ -17059,6 +17081,11 @@ function createCommandApprovalPreview(
     // endpoints and its output lands in this card instead of in an answer
     // from a model that was never asked anything.
     if (detached) {
+      // Answered: the recovery card around this one no longer waits, so the
+      // composer is freed now, as `resumeDecision` frees it for a live card.
+      // This plain request never passes through that, and nothing reloads the
+      // session when the command ran on its own (observation 112).
+      settlePendingDecision(wrapper);
       // Spec 109 D7/D8 (observation 103): this plain request can run the
       // command for minutes, or — when its turn is still resumable — drive
       // the rest of that turn. It names the session so the shell gives it the
@@ -17372,6 +17399,7 @@ async function loadSession(sessionId) {
     payload.tasks || [],
     isWorker ? [] : payload.conversationView?.compactions || [],
     isWorker ? null : payload.conversationView?.conversation || null,
+    payload.turnNotices || [],
   );
   renderSpawnedWorkerEntries(rendered, currentSessionId);
   // Spec 115: a patch whose files changed after its preview, as the record
@@ -18753,6 +18781,9 @@ async function sendChatPrompt(options = {}) {
         prompt,
         session_id: currentSessionId,
         context_files: pinnedContextFiles.join("\n"),
+        // Recorded beside the turn's task, so a reload shows this line again
+        // rather than the request as the user's words.
+        ...(options.notice ? { notice: options.notice } : {}),
         ...chatModelFormFields(),
         ...(options.data || {}),
       },

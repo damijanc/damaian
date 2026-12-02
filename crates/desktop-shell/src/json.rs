@@ -387,6 +387,29 @@ pub(crate) fn check_batch_json(batch: Option<&AgentCheckBatch>) -> String {
     let Some(batch) = batch else {
         return "null".to_string();
     };
+    check_batch_card_json(
+        &batch.id,
+        &workspace_engine::CheckBatchHeading {
+            title: batch.title.clone(),
+            note: batch.note.clone(),
+            baseline: batch.baseline,
+        },
+        &batch
+            .checks
+            .iter()
+            .map(agent_command_json)
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// The check card's payload around its already-written checks. A card redrawn
+/// after a restart or a reload goes through here too, so it reads the same as
+/// it did live.
+pub(crate) fn check_batch_card_json(
+    proposal_id: &str,
+    heading: &workspace_engine::CheckBatchHeading,
+    checks: &[String],
+) -> String {
     // A failed check's baseline card (spec 109 D1) carries the engine's own
     // heading and explanation; `null` keeps the ordinary check card's wording.
     let optional = |text: Option<&String>| {
@@ -399,20 +422,15 @@ pub(crate) fn check_batch_json(batch: Option<&AgentCheckBatch>) -> String {
     // set, so the UI draws the Baseline tag from data rather than the title.
     format!(
         "{{\"proposalId\":\"{}\",\"title\":{},\"note\":{},{}\"checks\":[{}]}}",
-        escape_json(&batch.id),
-        optional(batch.title.as_ref()),
-        optional(batch.note.as_ref()),
-        if batch.baseline {
+        escape_json(proposal_id),
+        optional(heading.title.as_ref()),
+        optional(heading.note.as_ref()),
+        if heading.baseline {
             "\"baseline\":true,"
         } else {
             ""
         },
-        batch
-            .checks
-            .iter()
-            .map(agent_command_json)
-            .collect::<Vec<_>>()
-            .join(",")
+        checks.join(",")
     )
 }
 

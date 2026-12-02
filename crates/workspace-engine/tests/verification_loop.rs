@@ -16,17 +16,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::json;
 use workspace_engine::plan::StepStatus;
 use workspace_engine::{
-    CancelToken, ChatTurnResult, CheckBaseline, CheckId, CheckOutcome, CheckReuse, CommandPurpose,
-    CompletionReasonCode, Config, ContextDecision, Evidence, FailureProvenance, HookConfig,
-    HookEvent, HookMode, HookSource, MockModelAdapter, PLANNED_CHECK_VERSION, PausedTurns,
-    PlanReport, PlanStep, PlannedCheck, ReattachedApproval, RepairStallReason, RoundBudgetDecision,
-    Selection, SessionStore, SkipReason, TaskExecutionBudget, TaskPlan, TaskStatus, TurnProgress,
-    TurnSink, VerificationEvent, VerificationOutcome, VerificationReport, VerificationState,
-    WebDiagnosticCall, WebDiagnosticDetails, WebDiagnosticRecord, WebDiagnosticReport,
-    WebDiagnosticsRunner, WebDiagnosticsRunnerHandle, WorkerRecord, WorkspaceEngine,
-    detected_checks_of_roots, fold_verification, is_documentation, pending_verifications,
-    propose_checks, propose_scoped_checks, reattach_pending_approvals, scoped_selection,
-    select_roots,
+    CancelToken, ChatTurnResult, CheckBaseline, CheckBatchHeading, CheckId, CheckOutcome,
+    CheckReuse, CommandPurpose, CompletionReasonCode, Config, ContextDecision, Evidence,
+    FailureProvenance, HookConfig, HookEvent, HookMode, HookSource, MockModelAdapter,
+    PLANNED_CHECK_VERSION, PausedTurns, PlanReport, PlanStep, PlannedCheck, ReattachedApproval,
+    RepairStallReason, RoundBudgetDecision, Selection, SessionStore, SkipReason,
+    TaskExecutionBudget, TaskPlan, TaskStatus, TurnProgress, TurnSink, VerificationEvent,
+    VerificationOutcome, VerificationReport, VerificationState, WebDiagnosticCall,
+    WebDiagnosticDetails, WebDiagnosticRecord, WebDiagnosticReport, WebDiagnosticsRunner,
+    WebDiagnosticsRunnerHandle, WorkerRecord, WorkspaceEngine, detected_checks_of_roots,
+    fold_verification, is_documentation, pending_verifications, propose_checks,
+    propose_scoped_checks, reattach_pending_approvals, scoped_selection, select_roots,
 };
 
 fn check(directory: &str, command: &str) -> CheckId {
@@ -4918,13 +4918,16 @@ fn a_check_batch_is_reattached_and_resumes_after_a_reopen() {
             ReattachedApproval::CheckBatch {
                 proposal_id,
                 checks,
+                heading,
                 ..
-            } => Some((proposal_id, checks)),
+            } => Some((proposal_id, checks, heading)),
             _ => None,
         })
         .expect("the batch is reattached");
     assert_eq!(check_batch.0, &batch.id);
     assert_eq!(check_batch.1.len(), 2);
+    // An ordinary check card keeps the renderer's own wording.
+    assert_eq!(check_batch.2, &CheckBatchHeading::default());
 
     // A fresh orchestrator over the same data dir resumes it.
     let engine = verify_engine(&root, &data_dir, "/usr/bin/true", &[], &[]);
@@ -7195,6 +7198,16 @@ fn a_build_that_needs_approval_asks_first_and_the_verification_continues() {
         let paused = run_verification(&engine, &root, &session, &mut adapter);
         let card = paused.check_batch.as_ref().expect("a build card");
         assert_eq!(card.title.as_deref(), Some("Build check"));
+        // Redrawn after a restart or a reload, it reads as it did live.
+        assert_eq!(
+            PausedTurns::new(&data_dir).check_batch_heading(&card.id),
+            Some(CheckBatchHeading {
+                title: card.title.clone(),
+                note: card.note.clone(),
+                baseline: false,
+            })
+        );
+        assert!(card.note.is_some());
         assert_eq!(card.checks.len(), 1);
         assert_eq!(card.checks[0].command, "cargo check --tests");
         assert_eq!(

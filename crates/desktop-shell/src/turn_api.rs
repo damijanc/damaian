@@ -1381,9 +1381,26 @@ pub(crate) fn run_chat_request_with(
     // for a host synchronously. Every other driver sets neither or, for an
     // app-managed worker, only the question route (spec 104).
     let turn_options = ChatTurnOptions::interactive();
-    engine
-        .chat_orchestrator
-        .ask_with_session_with_options(
+    // Spec 115 requirement 7: a turn Damaian starts itself (a stale patch's
+    // rework) is shown as its `notice`, not as the request. The engine records
+    // it beside the task, so a reloaded conversation shows the same line; the
+    // request itself is stored and sent as always.
+    let notice = form
+        .get("notice")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty());
+    let result = match notice {
+        Some(notice) => engine.chat_orchestrator.ask_with_session_with_notice(
+            &repo,
+            &prompt,
+            &context_files,
+            session_id,
+            notice,
+            adapter.as_mut(),
+            &mut sink,
+            turn_options,
+        ),
+        None => engine.chat_orchestrator.ask_with_session_with_options(
             &repo,
             &prompt,
             &context_files,
@@ -1391,8 +1408,9 @@ pub(crate) fn run_chat_request_with(
             adapter.as_mut(),
             &mut sink,
             turn_options,
-        )
-        .map_err(|error| error.to_string())
+        ),
+    };
+    result.map_err(|error| error.to_string())
 }
 
 /// The engine a chat turn runs on. The shell's turns and a worker's both build

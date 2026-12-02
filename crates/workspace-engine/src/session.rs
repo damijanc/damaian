@@ -397,6 +397,19 @@ pub struct PatchSuperseded {
     pub files: Vec<crate::patch_engine::StaleFile>,
 }
 
+/// The line Damaian shows for a turn it started itself, in place of that
+/// turn's request (spec 115 requirement 7: a stale patch's rework).
+///
+/// Its own event, beside the turn's ordinary user message: the request stays
+/// in `task_created` and `message_appended` as it was, for the model's history
+/// and the audit, and only a reloaded conversation draws this line instead.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnNotice {
+    pub task_id: String,
+    pub notice: String,
+}
+
 /// The user's decision about one or more files of a patch.
 ///
 /// A session event rather than a field on the stored patch: neither the apply
@@ -4094,6 +4107,27 @@ impl SessionStore {
             .into_iter()
             .filter(|event| event.event_type == "patch_superseded")
             .filter_map(|event| serde_json::from_value::<PatchSuperseded>(event.payload).ok())
+            .collect())
+    }
+
+    /// Records the line a reloaded conversation shows for `task_id` instead of
+    /// its request (see [`TurnNotice`]).
+    pub fn append_turn_notice(&self, session_id: &str, notice: &TurnNotice) -> Result<()> {
+        let payload = serde_json::to_string(notice).map_err(|error| {
+            crate::error::ClientError::Io(format!("turn notice serialization: {error}"))
+        })?;
+        self.append_session_event(session_id, "turn_notice", &payload)
+    }
+
+    /// Every turn notice in the session, in log order.
+    pub fn read_turn_notices(&self, session_id: &str) -> Result<Vec<TurnNotice>> {
+        let Ok(content) = fs::read_to_string(self.session_log_path(session_id)) else {
+            return Ok(Vec::new());
+        };
+        Ok(active_events(&content)
+            .into_iter()
+            .filter(|event| event.event_type == "turn_notice")
+            .filter_map(|event| serde_json::from_value::<TurnNotice>(event.payload).ok())
             .collect())
     }
 

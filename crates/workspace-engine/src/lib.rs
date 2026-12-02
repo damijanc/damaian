@@ -95,10 +95,10 @@ pub use chat::{
     AgentCheckBatch, AgentCommandProposal, AgentContextReview, AgentFallbackProposal,
     AgentFetchProposal, AgentPatchProposal, AgentPlanProposal, AgentQuestionProposal,
     AgentRoundBudgetProposal, BUILD_CHECK_CARD_TITLE, ChatOrchestrator, ChatTurnOptions,
-    ChatTurnResult, ContextDecision, FetchComponentFlag, FetchDecision, McpTokenResolver,
-    MemoryDisplayEntry, PausedTurns, PendingFetchCall, PhaseKind, PlanRevisionCheck,
-    PlanRevisionStep, PlanWorkerPrompt, ResumeDecisionOptions, RoundBudgetDecision,
-    RoundBudgetPause, TurnPhase, TurnProgress, TurnSink,
+    ChatTurnResult, CheckBatchHeading, ContextDecision, FetchComponentFlag, FetchDecision,
+    McpTokenResolver, MemoryDisplayEntry, PausedTurns, PendingFetchCall, PhaseKind,
+    PlanRevisionCheck, PlanRevisionStep, PlanWorkerPrompt, ResumeDecisionOptions,
+    RoundBudgetDecision, RoundBudgetPause, TurnPhase, TurnProgress, TurnSink,
 };
 pub use checkpoint::{
     CheckpointConversation, CheckpointExclusion, CheckpointFile, CheckpointManifest,
@@ -298,8 +298,8 @@ pub use session::{
     CommandSessionApproval, ConsumedWorkerReturn, ContextPin, ContinuedTask, DanglingAction,
     ExportFormat, HandedPlan, PatchFileDecision, PatchSuperseded, PendingApprovalRef, PlanApproval,
     SearchOptions, Session, SessionSearchHit, SessionSearchResult, SessionStore, Task, TaskModel,
-    TaskStatus, TaskTerminalSettlement, TaskUsage, TurnNotes, WorkerRecord, WorkerReturn,
-    validate_plan_approval,
+    TaskStatus, TaskTerminalSettlement, TaskUsage, TurnNotes, TurnNotice, WorkerRecord,
+    WorkerReturn, validate_plan_approval,
 };
 pub use stagnation::{
     RepairStall, RepairStallReason, detect_repair_stall, proposed_patch_digest, repair_state_entry,

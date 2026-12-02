@@ -2912,6 +2912,84 @@ fn app_js_settles_a_reattached_patch_when_it_is_superseded_or_resolved() {
     );
 }
 
+/// Found closing out spec 115 (Task 4): every reattached card frees the
+/// composer once it is answered. The patch card settles itself (above); every
+/// kind that resumes its turn settles in `resumeDecision`; the command card's
+/// detached answer is a plain request that never passes through there and,
+/// when the command ran on its own, reloads nothing, so it settles itself. A
+/// reattached check card is removed on submit, so it settles before it goes.
+#[test]
+fn app_js_settles_every_reattached_card_when_it_is_answered() {
+    let resume = app_js_function("resumeDecision");
+    assert!(resume.contains("settlePendingDecision();"), "{resume}");
+    for stream in [
+        "streamResumeCommandRequest",
+        "streamResumeFetchRequest",
+        "streamResumePlanRequest",
+        "streamResumeAnswerRequest",
+        "streamResumeFallbackRequest",
+        "streamResumeRoundBudgetRequest",
+        "streamResumeContextRequest",
+        "streamResumeChecksRequest",
+    ] {
+        let body = app_js_function(stream);
+        assert!(
+            body.contains("resumeDecision("),
+            "{stream} must settle through resumeDecision: {body}"
+        );
+    }
+
+    let command = app_js_function("createCommandApprovalPreview");
+    let detached = &command[command.find("if (detached) {").expect("a detached branch")..];
+    let settle = detached
+        .find("settlePendingDecision(wrapper);")
+        .expect("the detached answer settles its card");
+    let request = detached
+        .find(r#""/api/run-command""#)
+        .expect("the detached answer posts the command");
+    assert!(settle < request, "settled when answered: {detached}");
+
+    let reattached = app_js_function("createReattachedApprovalCard");
+    let checks = &reattached[reattached
+        .find("createCheckBatchCard(approval.payload, repo(), {")
+        .expect("a reattached check batch is a check card")..];
+    let settle = checks
+        .find("settlePendingDecision(wrapper);")
+        .expect("the reattached check card settles");
+    let removed = checks.find("wrapper.remove();").expect("and is removed");
+    assert!(settle < removed, "settled before it goes: {checks}");
+}
+
+/// Found closing out spec 115 (Task 4): a reloaded rework turn showed its
+/// whole request as the user's message. The notice goes out with the turn,
+/// the shell records it beside the task, and a reload draws it as Damaian's
+/// line in place of that turn's first user message.
+#[test]
+fn app_js_reloads_a_rework_turn_with_its_notice() {
+    let send = app_js_function("sendChatPrompt");
+    assert!(
+        send.contains("...(options.notice ? { notice: options.notice } : {}),"),
+        "the notice is sent with the turn: {send}"
+    );
+    let load = app_js_function("loadSession");
+    assert!(load.contains("payload.turnNotices || [],"), "{load}");
+    let render = app_js_function("renderMessages");
+    assert!(
+        render.contains("turnNotices.map((entry) => [entry.taskId, entry.notice])"),
+        "{render}"
+    );
+    assert!(
+        render.contains(r#"message.role === "user" ? noticeByTask.get(message.taskId) : null"#)
+            && render.contains("noticeByTask.delete(message.taskId);"),
+        "only the turn's first user message is replaced: {render}"
+    );
+    assert!(
+        render.contains(r#"? appendChatMessage("assistant", notice)"#)
+            && render.contains(r#"bubble.message.classList.add("notice");"#),
+        "drawn as the live turn drew it: {render}"
+    );
+}
+
 /// Spec 115 requirement 6: a reloaded session draws a superseded patch from
 /// its `patch_superseded` event as a settled record with the stale notice,
 /// and never with Apply.

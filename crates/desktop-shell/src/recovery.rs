@@ -17,7 +17,9 @@ use workspace_engine::{
     resume_blocked_reason,
 };
 
-use crate::{escape_json, fetch_proposal_json, patch_payload_json, plan_json};
+use crate::{
+    check_batch_card_json, escape_json, fetch_proposal_json, patch_payload_json, plan_json,
+};
 
 /// What an interrupted commit can be inspected against: the expected old
 /// `HEAD`, the commit object that may have been created, and where `HEAD` is
@@ -876,22 +878,20 @@ fn describe_approval(
             task_id,
             proposal_id,
             checks,
+            heading,
         } => {
-            let checks_json = checks
+            let checks = checks
                 .iter()
                 .filter_map(|proposal_id| engine.command_store.load_proposal(proposal_id).ok())
                 .map(|proposal| command_proposal_json(engine, &proposal))
-                .collect::<Vec<_>>()
-                .join(",");
+                .collect::<Vec<_>>();
             Approval {
                 session_id: session_id.to_string(),
                 task_id,
                 kind: "checks",
-                payload: format!(
-                    "{{\"proposalId\":\"{}\",\"checks\":[{}]}}",
-                    escape_json(&proposal_id),
-                    checks_json
-                ),
+                // The live card's shape, heading included: a build or
+                // baseline card keeps its title, note and Baseline tag.
+                payload: check_batch_card_json(&proposal_id, &heading, &checks),
                 unavailable_reason: None,
             }
         }
@@ -2315,6 +2315,63 @@ mod tests {
             assert_eq!(card["payload"][id_field], proposal_id, "{kind}: {card}");
             assert!(card.to_string().contains(shown), "{kind}: {card}");
         }
+    }
+
+    /// Found closing out spec 114: a check card redrawn after a restart or a
+    /// reload came back as an ordinary "Checks need approval" card, without
+    /// the build card's or the baseline card's own heading and Baseline tag.
+    /// It now carries what the live card had, read from the pause's markers.
+    #[test]
+    fn a_redrawn_check_card_keeps_its_heading_and_baseline_tag() {
+        let (engine, dir) = engine("pending-card-check-heading");
+        let check = engine
+            .validation_orchestrator
+            .propose_command(&dir, "cargo test", "Desktop command proposal")
+            .unwrap();
+        let ordinary = format!(
+            r#"{{"proposal_id":"checks_o","check_batch":{{"checks":[{{"proposal_id":"{}"}}]}}}}"#,
+            check.id
+        );
+        let build = format!(
+            r#"{{"proposal_id":"checks_b","check_batch":{{"checks":[{{"proposal_id":"{}"}}],"builds":{{"done":[]}}}}}}"#,
+            check.id
+        );
+        let baseline = format!(
+            concat!(
+                r#"{{"proposal_id":"checks_f","check_batch":null,"failure_baseline":{{"batch":"#,
+                r#"{{"title":"Run the failing check before this task?","note":"Tells new from old.","#,
+                r#""checks":[{{"proposalId":"{}"}}]}}}}}}"#,
+            ),
+            check.id
+        );
+
+        let (session_id, task) = paused_on(&engine, &dir, "checks", "checks_o", Some(&ordinary));
+        let payload = pending_card(&engine, &session_id, &task.id)["card"]["payload"].clone();
+        assert!(payload["title"].is_null(), "{payload}");
+        assert!(payload["note"].is_null(), "{payload}");
+        assert!(payload.get("baseline").is_none(), "{payload}");
+
+        let (session_id, task) = paused_on(&engine, &dir, "checks", "checks_b", Some(&build));
+        let payload = pending_card(&engine, &session_id, &task.id)["card"]["payload"].clone();
+        assert_eq!(
+            payload["title"],
+            workspace_engine::BUILD_CHECK_CARD_TITLE,
+            "{payload}"
+        );
+        assert!(payload["note"].is_string(), "{payload}");
+        assert!(payload.get("baseline").is_none(), "{payload}");
+        assert!(payload.to_string().contains("cargo test"), "{payload}");
+
+        let (session_id, task) = paused_on(&engine, &dir, "checks", "checks_f", Some(&baseline));
+        let payload = pending_card(&engine, &session_id, &task.id)["card"]["payload"].clone();
+        assert_eq!(
+            payload["title"], "Run the failing check before this task?",
+            "{payload}"
+        );
+        assert_eq!(payload["note"], "Tells new from old.", "{payload}");
+        assert_eq!(payload["baseline"], true, "{payload}");
+        assert_eq!(payload["proposalId"], "checks_f", "{payload}");
+        assert!(payload.to_string().contains("cargo test"), "{payload}");
     }
 
     /// The plan review is the kind the owner met (2026-11-20): the card needs

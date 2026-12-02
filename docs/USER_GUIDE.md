@@ -1092,7 +1092,7 @@ When the rework cannot start, the notice says why and offers **Rework now**, whi
 - the rework turn failed or was stopped ("The rework did not finish.");
 - the patch belongs to another session than the one on screen ("Open this patch's session to rework it.").
 
-**Rework now** reads the files again, so a further change made since the first refusal is included. A patch left waiting across a restart works the same way: its card reads "Its files changed since it was made, so it no longer applies." After a reload, the session shows the superseded patch as a settled record, **Changed since — reworked**, with its notice and no Apply or Reject. The rework's turn then shows the request Damaian sent the model as a message of yours; only the live view shows Damaian's one-line notice in its place.
+**Rework now** reads the files again, so a further change made since the first refusal is included. A patch left waiting across a restart works the same way: its card reads "Its files changed since it was made, so it no longer applies." After a reload, the session shows the superseded patch as a settled record, **Changed since — reworked**, with its notice and no Apply or Reject. The rework's turn opens with Damaian's one-line notice, as it did live, not with the request Damaian sent the model.
 
 ### Protecting paths from a task's patches
 

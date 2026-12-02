@@ -18,9 +18,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use workspace_engine::pre_task_tree::temporary_trees;
 use workspace_engine::{
-    CancelToken, ChatTurnResult, CheckBaseline, CheckId, Config, EditProposalResult,
-    FailureProvenance, IsolatedRerunOutcome, MockModelAdapter, TurnProgress, TurnSink,
-    VerificationEvent, WorkspaceEngine,
+    CancelToken, ChatTurnResult, CheckBaseline, CheckBatchHeading, CheckId, Config,
+    EditProposalResult, FailureProvenance, IsolatedRerunOutcome, MockModelAdapter, PausedTurns,
+    TurnProgress, TurnSink, VerificationEvent, WorkspaceEngine,
 };
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -578,6 +578,17 @@ fn a_baseline_that_needs_approval_asks_once_with_why_and_then_classifies() {
         "{card:?}"
     );
     assert!(card.title.is_some());
+    assert!(card.baseline);
+    // Redrawn after a restart or a reload, the card keeps its heading and its
+    // Baseline tag (it used to come back as an ordinary check card).
+    assert_eq!(
+        PausedTurns::new(&data_dir).check_batch_heading(&card.id),
+        Some(CheckBatchHeading {
+            title: card.title.clone(),
+            note: card.note.clone(),
+            baseline: true,
+        })
+    );
     assert!(baselines(&engine, &proposal.session.id).is_empty());
     assert_eq!(runs(&data_dir).len(), 1, "nothing ran before the answer");
 

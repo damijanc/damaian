@@ -25,7 +25,7 @@
 //! a guarantee enforced only in a webview is not enforced.
 
 use crate::audit::AuditLog;
-use crate::chat::{PausedTurns, PendingFetchCall};
+use crate::chat::{CheckBatchHeading, PausedTurns, PendingFetchCall};
 use crate::clarification::PendingDecision;
 use crate::completion::COMPLETION_SETTLEMENT_ACTION;
 use crate::context_manager::ContextManifest;
@@ -514,6 +514,9 @@ pub enum ReattachedApproval {
         proposal_id: String,
         /// The proposal ids in the batch, in card order.
         checks: Vec<String>,
+        /// The heading the card had live, so a build or baseline card is
+        /// redrawn with its own title, note and Baseline tag.
+        heading: CheckBatchHeading,
     },
     /// A question the turn paused on (spec 50). Unlike the other kinds its
     /// state is not a proposal file: the question and its answer are events in
@@ -798,6 +801,7 @@ fn read_task_pending(
                     task_id: task_id.clone(),
                     proposal_id: proposal_id.clone(),
                     checks,
+                    heading: paused.check_batch_heading(proposal_id).unwrap_or_default(),
                 })
                 .ok_or_else(|| {
                     format!("the paused turn behind check batch {proposal_id} is gone or empty")

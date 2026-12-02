@@ -1172,6 +1172,55 @@ impl PausedTurns {
                 .collect(),
         )
     }
+
+    /// The heading a paused check batch's card had live, or `None` when the
+    /// id names no paused turn, or one that is not a check batch. A card
+    /// redrawn after a restart or a reload reads the same as it did live: a
+    /// build card (spec 109 D10) and a failed check's baseline (spec 109 D1,
+    /// spec 114 D5) say why they ask. Nothing new is persisted: both are
+    /// derived from the pause's own markers, so a pause written by any version
+    /// reads back the heading it was drawn with.
+    pub fn check_batch_heading(&self, proposal_id: &str) -> Option<CheckBatchHeading> {
+        let path = PendingCommandStore::new(&self.data_dir).path_for(proposal_id);
+        let content = fs::read_to_string(path).ok()?;
+        let value: serde_json::Value = serde_json::from_str(&content).ok()?;
+        if let Some(batch) = value.get("check_batch").filter(|batch| !batch.is_null()) {
+            let is_build = batch.get("builds").is_some_and(|builds| !builds.is_null());
+            return Some(build_check_card_heading(is_build));
+        }
+        let batch = value
+            .get("failure_baseline")
+            .filter(|marker| !marker.is_null())?
+            .get("batch")?;
+        let text = |field: &str| batch.get(field)?.as_str().map(str::to_string);
+        Some(CheckBatchHeading {
+            title: text("title"),
+            note: text("note"),
+            baseline: true,
+        })
+    }
+}
+
+/// A check batch card's own heading (see [`AgentCheckBatch`]): `None` keeps
+/// the renderer's ordinary "checks need approval" wording.
+///
+/// Public because [`PausedTurns::check_batch_heading`] returns it, and crash
+/// recovery carries it on the reattached card.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CheckBatchHeading {
+    pub title: Option<String>,
+    pub note: Option<String>,
+    pub baseline: bool,
+}
+
+/// The heading of an ordinary check card, or of a build card (spec 109 D10).
+/// One place for both the live card and the one read back from its pause.
+pub(super) fn build_check_card_heading(is_build: bool) -> CheckBatchHeading {
+    CheckBatchHeading {
+        title: is_build.then(|| super::BUILD_CHECK_CARD_TITLE.to_string()),
+        note: is_build.then(|| super::BUILD_CHECK_CARD_NOTE.to_string()),
+        baseline: false,
+    }
 }
 
 /// Takes a paused turn off disk without resuming it, for a pause that was

@@ -190,13 +190,19 @@ pub(crate) fn handle_session(stream: &mut dyn Write, request: &Request) -> Resul
         .session_store
         .read_patch_superseded(&session_id)
         .map_err(|error| error.to_string())?;
+    // Spec 115 requirement 7: a turn Damaian started itself reloads with the
+    // line it was shown with live, not with its request as the user's words.
+    let turn_notices = engine
+        .session_store
+        .read_turn_notices(&session_id)
+        .map_err(|error| error.to_string())?;
     write_response(
         stream,
         request,
         200,
         "application/json",
         &format!(
-            "{{\"session\":{},\"messages\":[{}],\"tasks\":[{}],\"conversationView\":{},\"contextState\":{{\"pins\":{},\"restrictedPaths\":{}}},\"verification\":{},\"taskControl\":{},\"workerReturns\":{},\"supersededPatches\":{}}}",
+            "{{\"session\":{},\"messages\":[{}],\"tasks\":[{}],\"conversationView\":{},\"contextState\":{{\"pins\":{},\"restrictedPaths\":{}}},\"verification\":{},\"taskControl\":{},\"workerReturns\":{},\"supersededPatches\":{},\"turnNotices\":{}}}",
             session_json(&session, engine.session_store.session_mode(&session.id)),
             messages_json(&messages, &question_states),
             task_states_json_with_outcomes(
@@ -217,7 +223,8 @@ pub(crate) fn handle_session(stream: &mut dyn Write, request: &Request) -> Resul
             verification,
             serde_json::to_string(&task_control).unwrap_or_else(|_| "null".to_string()),
             worker_returns_json(&engine, &worker_returns),
-            serde_json::to_string(&superseded_patches).unwrap_or_else(|_| "[]".to_string())
+            serde_json::to_string(&superseded_patches).unwrap_or_else(|_| "[]".to_string()),
+            serde_json::to_string(&turn_notices).unwrap_or_else(|_| "[]".to_string())
         ),
     )
 }
