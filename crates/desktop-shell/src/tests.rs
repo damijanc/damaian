@@ -68,6 +68,27 @@ pub(super) fn isolated_data_dir() -> &'static std::path::Path {
     })
 }
 
+/// Calls [`isolated_data_dir`] before `main` in every process of this test
+/// binary, so no test can reach the user's real data directory by forgetting
+/// to call it.
+///
+/// cargo-nextest runs each test in its own process, so the directory one
+/// test set is never there for the next. Tests that built an engine through
+/// `engine_for_repo` or served requests without calling the helper first
+/// wrote command proposals into `~/Library/Application Support/DamaianClient`.
+/// The engine and route code that resolves the data directory is production
+/// code with many entry points; this is the one place every test passes.
+///
+/// A Mach-O initializer: the binary is macOS-only, and this avoids a
+/// constructor crate for a single test hook.
+#[used]
+#[unsafe(link_section = "__DATA,__mod_init_func")]
+static ISOLATE_DATA_DIR_BEFORE_ANY_TEST: extern "C" fn() = isolate_data_dir_before_any_test;
+
+extern "C" fn isolate_data_dir_before_any_test() {
+    isolated_data_dir();
+}
+
 /// A sink that starts refusing writes after `writes_before_failure`, the way
 /// a socket does once the client has gone away.
 struct FlakyWriter {
