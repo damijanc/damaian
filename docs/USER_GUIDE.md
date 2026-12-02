@@ -755,6 +755,8 @@ Damaian keeps AI orchestration, context assembly, patch preview, settings, and a
 
 **Archiving a session** tidies the sidebar without losing anything. **Archive** takes the session out of the project's list. The project's own ⋮ menu then has **Archived (N)**, listing its archived sessions and workers, newest first; it appears once the project has archived sessions and you have expanded the project in the sidebar. Select a title to open that session. Its header ⋮ menu then offers **Unarchive**, which returns it to the list in its old place. Archiving keeps the conversation, and a worker's worktree and branch, exactly as they were, and it lasts across a reload and a restart. Search still finds an archived session's messages and labels those hits **Archived**. A worker can be archived from its ⋮ menu in the sidebar or on the [Workers board](#worker-sessions), but not while it is running: stop it first. **Delete** remains the action that removes a session.
 
+**Archive and delete wait for a working session.** They are the only actions refused while a session is working: "This session is working (Answering a message). Stop it first, then archive it." (or "…then delete it."). Stop it, or let it finish, and try again. Every other action on a working session — opening it, reading it, renaming it, exporting it — works as usual. See [Several sessions at once](#several-sessions-at-once).
+
 ### The repo bar
 
 A strip directly above the prompt shows where the next turn will work:
@@ -850,6 +852,30 @@ While a decision is pending and its card is scrolled out of view, the status slo
 The plan panel tells the same story: the step whose task is waiting reads **waiting for you**, not **running**, live and after a reload. A reload puts the pending card back at the end of the conversation and restores the waiting status line under its message. Within one app run, a reloaded patch, check or command decision may have no card to move; the line above the prompt box still names it, without **Show**.
 
 A round in which the assistant only reads — `read_file`, `list_directory`, `search_content`, `search_codebase`, `read_git_status`, `read_git_diff`, `list_worktrees` or `read_git_log`, with no repeated call — is a *read-only round*. It is charged to `agent_max_exploration_rounds` (24 by default) instead of `agent_max_tool_rounds`. A round that runs a command, proposes a change, asks a question or repeats an earlier read is an *action round* and is charged as before. Spending the read-only allowance never pauses a turn by itself: later reads are simply charged as action rounds. Set `agent_max_exploration_rounds=0` to charge every round the way Damaian did before this allowance existed.
+
+### Sending a message while Damaian works
+
+You do not have to wait for a turn to finish to correct or add to it. While the open session's turn runs, type in the prompt box and press **Send** or Enter: the message is not a second turn and does not stop the first. It appears in the conversation at once, dashed, with "Waiting — Damaian reads this before its next step." At the turn's next step, before its next request to the model, the turn takes it as your own message: the dashed mark goes away and the assistant carries on with it in view. Several messages sent this way are taken in the order you sent them.
+
+A message never answers a question and never approves anything. It only ever joins a turn that is running; while a turn waits for your decision, the prompt box behaves as [When Damaian is waiting for you](#when-damaian-is-waiting-for-you) describes. If the turn ends before it reaches your message, the message is not lost:
+
+- **The turn finished or failed** — your waiting messages are sent, oldest first and joined into one, as the next turn, at once.
+- **The turn paused for your decision** (a question, a command, a plan, a fetch, …) — they stay waiting and reach the turn that resumes once you answer, or your next new message if you do not resume it.
+- **You stopped the turn** — they go back into the prompt box, unsent, because you asked the work to stop.
+
+Messages are limited to 16 KB each. This works for any turn the window is streaming, including one that resumed after an approval or a question. Work this window did not start — **Busy elsewhere**, such as a turn another window started — cannot take a message: the window says "Damaian is still working on this session — wait for it to finish or stop it." A [worker's](#worker-sessions) composer has its own **Send note**.
+
+### Several sessions at once
+
+Each session works on its own, so several can work at the same time: sessions in different projects, and several sessions in one project. Start a turn in one session, open another — in the same project or another one — and start a turn there too. Each session's work (its turns, commands, checks, baselines, verification and patches) runs in a separate Damaian process of its own, started the first time the session has work and kept until you archive or delete the session or quit the app. If one session's process stops unexpectedly, the others and the window keep working; that session's turn ends with "This session's process stopped unexpectedly. Its work is offered for recovery when you reopen the app.", and [After a Crash](#after-a-crash) applies to it.
+
+**The whole window works while sessions work.** Opening and reading sessions, switching between them, starting a new session, the sidebar's rename, archive and delete of other sessions, settings, the Workers board and the repo bar are all answered at once. A session's green **Working** dot in the sidebar shows which sessions are busy, in any project.
+
+**Leaving a session mid-turn.** Switching away does not stop the turn; it goes on in the background. Its decisions, cards and answers stay with it, so nothing from it appears in the session you switched to, and a draft you typed but did not send stays in its own session's prompt box. Come back and the turn is shown where it is: the text streamed so far, its status line and the prompt box's **Stop**. A turn that finished while you were away shows its answer; one that paused shows its card.
+
+**One piece of work per session.** A session does one thing at a time. A message typed into a working session [joins the running turn](#sending-a-message-while-damaian-works), but any other new work for it — applying a patch, approving checks, running a command from a card, or a turn sent from a second window — is refused at once, never queued, with what the session is doing: "This session is already working: Answering a message. Wait for it to finish or stop it first." (an HTTP 409 with the code `session_working`). Nothing was started and nothing was lost; wait for the work to end, or **Stop** it, and try again. [Troubleshooting](TROUBLESHOOTING.md#this-session-is-already-working-409-session_working) has more.
+
+**Two sessions in one checkout.** Sessions in the same project change the same files. Damaian applies one patch at a time per checkout, and a patch whose files another session changed since its preview is refused as changed (see [When the files changed after the preview](#when-the-files-changed-after-the-preview)), never written over the other session's change. Nothing merges two sessions' work for you.
 
 ### Notes kept during and between turns
 

@@ -49,6 +49,11 @@ coding agents are in [AGENTS.md](../AGENTS.md).
 | The assistant replies but never proposes a patch | [The assistant replies but never proposes a patch](#the-assistant-replies-but-never-proposes-a-patch) |
 | Applying a patch fails with a conflict, "Target file changed after patch generation", or a card reads **Changed since — reworked** | [Patch apply fails with a conflict](#patch-apply-fails-with-a-conflict) |
 | A patch is refused as modifying a protected task path, and there is no panel to change it | [A patch was refused because a task path is protected](#a-patch-was-refused-because-a-task-path-is-protected) |
+| "This session is already working: …", or a request refused with 409 `session_working` | [This session is already working](#this-session-is-already-working-409-session_working) |
+| Archive or delete refused: "This session is working (…). Stop it first" | [This session is already working](#this-session-is-already-working-409-session_working) |
+| A message sent during a turn was not taken, or came back into the prompt box | [A message sent while Damaian works](#a-message-sent-while-damaian-works) |
+| "This session's process stopped unexpectedly" | [A session host stopped](#a-session-host-stopped) |
+| Two sessions working at once: is shared state safe? | [What several processes share](#what-several-processes-share) |
 | A session or worker is missing from the sidebar or the Workers board | [A session is missing from the sidebar](#a-session-is-missing-from-the-sidebar) |
 | A plan was declined with changes, but no revised plan came back | [Declining a plan with changes](#declining-a-plan-with-changes) |
 | An `edit_file` proposal is refused | [An `edit_file` proposal is refused](#an-edit_file-proposal-is-refused) |
@@ -140,7 +145,7 @@ Work top to bottom. Each step is cheap and rules out a whole class of causes.
 
 ## Process model
 
-Four kinds of process can be involved, and knowing which one owns a symptom
+Five kinds of process can be involved, and knowing which one owns a symptom
 saves most of the time. In the packaged app the first two are one process: the
 shell runs as a thread (`damaian-shell`) inside `damaian-desktop`, so a shell
 panic or a shell message shows up under `damaian-desktop`.
@@ -151,6 +156,10 @@ panic or a shell message shows up under `damaian-desktop`.
 | Local shell | `damaian-desktop-shell` standalone; a thread inside `damaian-desktop` in the app | HTTP server on `127.0.0.1:4765` serving the web UI and the `/api/*` surface. |
 | CLI | `damaian` | Same workspace engine, no HTTP, no UI. |
 | Worker | `damaian-desktop --worker` (or `damaian-desktop-shell --worker` in development) | One per running worker session ([spec 57](specs/57_worker_sessions/proposal.md)): the app's own binary re-launched by the shell, with no window and no HTTP server. See [Worker sessions](#worker-sessions). |
+| Session host | `damaian-desktop --session-host --session <id> --data-dir <dir>` (or `damaian-desktop-shell --session-host …` in development) | One per session that has had work since launch ([spec 110](specs/110_responsive_shell_during_work/proposal.md)): the session's turns, commands, checks, baselines, verification, patches and rewind run here, in the session's own checkout; the shell only serves the UI and forwards that work. See [Session hosts: several sessions at once](#session-hosts-several-sessions-at-once). |
+
+The shell serves each connection on a thread of its own, so the UI keeps
+answering while sessions work; it never runs a turn itself.
 
 The webview loads `http://127.0.0.1:4765/` — the UI is a normal web page talking
 to a local HTTP server, so browser-side debugging applies (see
@@ -202,9 +211,13 @@ isolated tree — that is the intended way to test without touching real data.
 | `commands/pending/<id>.dcmd` | Command proposals awaiting approval | `CommandStore::save_proposal` ([validation.rs](../crates/workspace-engine/src/validation.rs)) |
 | `commands/output/<exec-id>/` | `stdout.log`, `stderr.log`, `summary.dcmd` per execution | `CommandStore::save_execution` ([validation.rs](../crates/workspace-engine/src/validation.rs)) |
 | `commands/rejected/<id>.dcmd` | Rejected command proposals | `CommandStore::mark_rejected` ([validation.rs](../crates/workspace-engine/src/validation.rs)) |
-| `chat/pending/<proposal-id>.json` | Suspended chat turn awaiting a command decision | `PendingCommandStore` ([chat.rs](../crates/workspace-engine/src/chat.rs)) |
+| `chat/pending/<proposal-id>.json` | Suspended chat turn awaiting a command decision. Resuming first renames it to `<proposal-id>.<take-id>.taking`, so exactly one process resumes it; a leftover `.taking` file is a resume interrupted between the rename and the read | `PendingCommandStore` ([chat/pending.rs](../crates/workspace-engine/src/chat/pending.rs)) |
+| `chat/pending-notes/<session-id>.json` | Messages sent during a turn that paused before taking them, waiting for that session's next turn | [lanes.rs](../crates/desktop-shell/src/lanes.rs) |
+| `sessions/locks/<session-id>.lock` | Advisory lock that orders appends to one session log across processes. Empty; safe to leave | `SessionStore` ([session.rs](../crates/workspace-engine/src/session.rs)) |
+| `locks/patch-<repo-id>.lock` | Advisory lock held from a patch's hash check to its last write, so two processes never apply or roll back patches in one checkout at once. Empty; never placed in your repository | `PatchEngine` ([patch_engine.rs](../crates/workspace-engine/src/patch_engine.rs)) |
 | `sessions/<session-id>.progress.jsonl` | A worker's live progress, the board's and control strip's source. Secret-redacted, truncated when the worker starts, deleted with the session | [worker_progress.rs](../crates/workspace-engine/src/worker_progress.rs) |
 | `workers/<hash>.sock` | A running worker's control socket (`0600` in a `0700` directory), removed when it exits cleanly | [worker.rs](../crates/desktop-shell/src/worker.rs) |
+| `hosts/<hash>.sock` | A session host's socket (`0600` in a `0700` directory), named by the first 16 hex digits of the SHA-256 of its session id; removed when it exits cleanly | [host.rs](../crates/desktop-shell/src/host.rs) |
 | `mcp/inventory/<repository-id>/<server-id>.json` | The tools an MCP server listed last time: redacted descriptions and schemas, token estimates, `readOnlyHint`, first-seen times. Decides deferral without contacting the server | `McpToolInventory` ([mcp_inventory.rs](../crates/workspace-engine/src/mcp_inventory.rs)) |
 | `processes/<pid>-<start-time-us>.json` | One live child process this instance spawned, written **before** the child is returned to its caller and unlinked on clean exit | `ProcessRegistry::register` ([process_registry.rs](../crates/workspace-engine/src/process_registry.rs)) |
 | `web-diagnostics/<session-id>/<task-id>/run-<ms>/` | Browser diagnostic screenshots, copied out of the browser server's own output. Images are **not** secret-scanned; they show whatever the page showed | `materialize_browser_artifacts` ([desktop-shell/src/lib.rs](../crates/desktop-shell/src/lib.rs)) |
@@ -806,7 +819,7 @@ come from four separate places, and confusing them wastes time:
 
 | Source | Contains | Persistent |
 |--------|----------|------------|
-| stdout / stderr | Startup, bind failures, shell/navigation errors, panics | No |
+| stdout / stderr | Startup, bind failures, shell/navigation errors, panics; workers' and session hosts' lines too, since they share the shell's stderr | No |
 | `audit/events.jsonl` | What happened, with metadata — not message bodies | Yes |
 | `sessions/*.jsonl` | Prompts, replies, task status transitions | Yes |
 | `commands/output/*/` | Full stdout and stderr of executed commands | Yes |
@@ -949,6 +962,7 @@ Event types grouped by what they tell you:
 | Config and profiles | `repository_config_key_rejected`, `permission_profile_set`, `permission_profile_key_rejected`, `permission_profile_imported` |
 | Crash recovery | `task_recovered`, `task_recovery_decision`, `session_log_truncated_tail`, `pending_approval_unavailable`, `reattached_approval_resolved`, `task_usage_recorded_for_lost_call` |
 | Workers | `worker_spawned`, `worker_spawn_failed`, `worker_restarted`, `worker_terminated`, `worker_worktree_removed` |
+| Session hosts | `session_host_exited` ([A session host stopped](#a-session-host-stopped)) |
 | Orphan sweep | `orphan_process_killed`, `orphan_process_kill_refused`, `orphan_process_already_exited`, `process_registry_entry_unreadable` |
 
 Useful reads:
@@ -2584,8 +2598,9 @@ or the unredacted text a name or commit subject was derived from.
 A separate question from the one above, and a separate sweep. That one asks what
 a *task* was doing; this one asks which **child processes** outlived the crash —
 MCP stdio servers, `curl` model calls, PTY shells, shell commands, hooks,
-workers and language servers (`kind` is `mcp_server`, `model_call`, `terminal`,
-`command`, `hook`, `worker` or `language_server`). Damaian records each one at
+workers, session hosts and language servers (`kind` is `mcp_server`,
+`model_call`, `terminal`, `command`, `hook`, `worker`, `session_host` or
+`language_server`). Damaian records each one at
 spawn under `processes/`, and kills the leftovers at the
 next launch ([spec 46](specs/46_process_registry_and_orphan_sweep/proposal.md)).
 
@@ -2641,6 +2656,188 @@ at launch and on `SIGINT`/`SIGTERM`/`SIGHUP`, so a `SIGKILL`ed Damaian cleans up
 on its *next* start rather than immediately (workers are the exception: they
 end themselves at once, see [Worker sessions](#worker-sessions)); and a process started outside
 Damaian was never registered, so it is not the sweep's to kill.
+
+### Session hosts: several sessions at once
+
+Since [spec 110](specs/110_responsive_shell_during_work/proposal.md) the shell
+serves only the UI. Each session's work runs in a **session host**, the app's
+own binary re-launched with `--session-host --session <id> --data-dir <dir>`,
+working in the session's own checkout. The shell starts a session's host on the
+session's first piece of work, forwards each work request to it whole over its
+socket (`hosts/<hash>.sock`) and copies the reply, JSON or a stream, back to the
+window; the host runs the same route handler the shell used to. Model and MCP
+keys the request needs are resolved by the shell and handed to the host on its
+stdin, never on the socket; in a host, a Keychain reference that the shell did
+not hand over does not resolve. A host is kept until its session is archived or
+deleted or the app quits, not ended when idle, so an idle session can still have
+one.
+
+Four session-work routes stay in the shell under the session's lane:
+`POST /api/workers` and `/api/plan-to-worker` (the shell holds every worker's
+lifeline) and the two recovery-decision routes (the recovery snapshot is shell
+memory). A new session's first message has no session id yet: its host starts
+under a placeholder id `pending_<hex>` and is bound to the session when the
+stream's `session` event names it.
+
+**Seeing them.** Every host is a process-registry entry with `kind`
+`session_host`, owned by the shell, named by its session:
+
+```bash
+for f in "$DATA_DIR"/processes/*.json; do jq -r 'select(.kind=="session_host") | "pid=\(.pid) session=\(.sessionId) owner=\(.ownerPid)"' "$f"; done
+```
+
+or, from `ps` (reading only — never kill by name; see
+[Process model](#process-model)):
+
+```bash
+ps -axo pid,ppid,etime,command | grep -- '--session-host' | grep -v grep
+```
+
+A host's own children (its commands, model calls, MCP servers, language
+servers) are entries owned by the host's pid. Which sessions are working right
+now, and on what, is `GET /api/working-sessions` (`sessionId`, `label`,
+`elapsedMs`, `cancellable`); `POST /api/session-work-cancel` with `session_id`
+stops one, as the window's Stop does. The running app does not serve these to
+curl (see [The API token blocks curl](#the-api-token-blocks-curl)); on the
+manual-inspection server:
+
+```bash
+curl -s -H "x-damaian-api-token: $TOKEN" http://127.0.0.1:4899/api/working-sessions | jq
+```
+
+#### The per-session lane
+
+Every request is classified as **session work** or **UI** by an exhaustive match
+over the route table (`Route::is_session_work`,
+[routes.rs](../crates/desktop-shell/src/routes.rs)); a new route must choose.
+UI routes — sessions, settings, rename, archive, delete, the Workers board, the
+repo bar, notes and cancel — take no lane and are answered at once whatever is
+running. Session work — turn streams and every resume route, command and check
+runs, verification, baselines, patch apply/rollback/rework, rewind, compaction,
+starting a worker — first claims its **session's lane**: one piece of work per
+session at a time, held from the request's start to its last byte. The session
+is found from the request: the paused turn's when `proposal_id` names one
+(whatever `session_id` the window sent), else `session_id`, else the session of
+the named patch or checkpoint. Lanes are per session, so sessions in different
+projects, and different sessions in one project, never wait for each other.
+
+While a host does the work, the shell's lane is *remote*: its label, Stop and
+notes are exchanges with the host. A host that does not answer leaves the
+lane's own label, which is the route's (`Answering a message`, `Running checks`,
+`Applying a patch`, …).
+
+#### This session is already working (409 `session_working`)
+
+A second piece of work for a session whose lane is held is refused at once,
+never queued, with HTTP 409:
+
+```json
+{"error":"This session is already working: Answering a message. Wait for it to finish or stop it first.","code":"session_working","sessionId":"…","label":"Answering a message"}
+```
+
+`label` is what the session is doing. Nothing was started; the running work
+goes on untouched. The usual causes: a card answered or a patch applied while
+the same session still runs a turn; a second window, or a stale tab, sending to
+a session the first is driving; a turn stopped from the window whose server
+side has not noticed yet (it notices at its next write, within seconds). Wait,
+or Stop the session, and try again. The window shows the `error` text, never
+the JSON. A message typed into a working session is not this: it goes to
+`/api/session-note` and joins the turn (below).
+
+Archive and delete are UI routes but are the one exception: for a working
+session they answer 409 with the same `code` and "This session is working
+(<label>). Stop it first, then archive it." (or "delete it"). Stop the work, or
+wait for it, then archive or delete. Archive and delete also end the session's
+idle host.
+
+#### A message sent while Damaian works
+
+The window sends a message typed during its own running turn to
+`POST /api/session-note` (`session_id`, `text`). The turn's lane holds a note
+queue; the turn takes queued notes at its next round boundary, before its next
+model request, as user messages: the session log records each as a user
+`message_appended` marked by a `steering_note_added` event naming its
+`messageId`, and the stream sends a
+`note` event (`messageId`, `text`) when it is taken.
+
+| Answer | Meaning |
+|---|---|
+| 200 `queued` | Queued into the running turn |
+| 409 `not_working` | The session has no running turn: idle, running non-turn work, unknown, or **paused on a decision**. A note never enters a paused turn, so it can never answer or approve anything; the window then treats the message as left over (below) |
+| 400 | Empty, or over 16 KB |
+
+Notes the turn ends without taking are settled by how it ended. The stream
+sends `notes_returned {notes}` just before `done` or `error` for a turn that
+completed, failed or was stopped, and the window sends them as the next turn
+(completed, failed) or puts them back into the prompt box (stopped). A turn that
+paused keeps them in `chat/pending-notes/<session-id>.json`, and the session's
+next turn — the resume, or a new message — takes them. One known gap: a note
+carried over a pause from before a reload, then stopped before the resumed
+turn's first boundary, is returned to a closed stream and lost.
+
+Work the window did not start (*Busy elsewhere*) has no stream in this window to
+take a note; the window says so instead of sending one.
+
+#### A session host stopped
+
+A host that exits while it is answering — a crash, or a `SIGKILL` — affects
+only its own session. The shell sweeps the host's registered children as it
+sweeps a crashed instance's, records `session_host_exited` (`sessionId`) in the
+audit log, classifies the session as [After a crash: what recovery
+decided](#after-a-crash-what-recovery-decided) describes, and ends the
+window's request with "This session's process stopped unexpectedly. Its work is
+offered for recovery when you reopen the app." (a stream's `error` event, or a
+500 if nothing had been sent yet). Other sessions' hosts and the UI keep running,
+and the session's next work request starts a new host. A host's own error lines
+start with `damaian session host:` on the shell's stderr.
+
+```bash
+jq -r 'select(.eventType=="session_host_exited") | "\(.timestampMs) \(.sessionId)"' "$DATA_DIR/audit/events.jsonl"
+```
+
+Quitting the app is not a crash: the shell asks each host to shut down, the
+host cancels its work and waits up to 3 s for it to end as stopped, then ends
+its children; a host still alive after 5 s gets `SIGTERM`. The standalone
+shell's signal path ends hosts without that graceful shutdown.
+
+Because a session host is a live owner, recovery's live-process check counts
+it: crash classification and the launch sweep's reattach of pending approvals
+skip a session whose host is alive. Reloading a pending card does not (a host
+owns no approvals; the card's answer is forwarded to it).
+
+#### What several processes share
+
+The shell, every session host and every worker write one data directory at
+once. What keeps that correct (spec 110 D4,
+[context.md](specs/110_responsive_shell_during_work/context.md)):
+
+| Store | Guarantee |
+|---|---|
+| Session logs | A per-session advisory lock (`sessions/locks/<session-id>.lock`) holds the sequence counter; each transaction is one write; readers drop a torn trailing line |
+| Audit log | Each event is written with its newline in one write, so events from several processes never share a line |
+| Paused turns (`chat/pending/`) | Saved by replacing the file whole; resumed by renaming it to a claim name first, so exactly one process resumes a turn |
+| Process registry | Entries written under a temporary name and linked or renamed into place whole; each process removes only its own |
+| Vector index, `config/*.conf` | Replaced whole (temporary file, then `rename`, following a symlink and keeping the file's mode). Config: last write wins |
+| Repository map, symbol index | Replaced whole; two rebuilds write the same content. A concurrent language-server addition can be dropped and is fetched again; every read checks file hashes |
+| Repository index, language servers | Per process: each host keeps its own index cache and starts its own servers (two hosts in one project run two of each) |
+| Patches in one checkout | `apply_patch` and `rollback_patch` hold `locks/patch-<repo-id>.lock` from the hash check to the last write. Of two patches to the same file, the second is refused as stale (naming the one that won) rather than silently undoing it |
+
+Not covered yet, and written by the session's own host only: the patch store,
+command proposals, baselines, the profile state, repository trust, memory and
+fetch records still write in place, so a reader in another process (the shell)
+could in principle read one half-written; checkpoint restore and rewind write
+the checkout without the patch lock.
+
+#### Where it is logged
+
+There is still no log file. Session hosts and workers inherit the shell's
+stderr (see [Capturing stdout and stderr](#capturing-stdout-and-stderr)); in the
+packaged app their lines are under their own process name `damaian-desktop`
+in the unified log. Refusals (409s) are answers, not events: they are not in
+the audit log or the session log. Notes taken by a turn are in the session log
+(`steering_note_added`); a host's unexpected exit is `session_host_exited` in
+the audit log; everything a host's turn does is in the session and audit logs
+as for any turn.
 
 ### Worker sessions
 
