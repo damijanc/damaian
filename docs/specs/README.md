@@ -221,20 +221,20 @@ gate that proves the sequence works as one system (Done, 2026-11-09).
   single-worker sequence #101–#106 is
   Done; [#106](106_single_worker_spec_acceptance/proposal.md) finished it on
   2026-11-09, and nothing waited on it.
-- **In progress, UX first:** [#116](116_quiet_conversation_and_thinking/proposal.md)
+- **Done, UX first:** [#116](116_quiet_conversation_and_thinking/proposal.md)
   (a quiet conversation: stored, redacted model thinking as collapsed rows,
   previewed tool results, and engine status lines drawn as status rows rather
-  than answers; specified and started 2026-12-02 from OBSERVATIONS 53). Every
-  dependency (#53, #67, #68, #81, #114) is built. Its Tasks 1–2 are a `chat/`
-  track and its Tasks 3–5 edit `app.js` and `style.css`, so each runs only when
-  no other spec's task holds those files. It is the owner's UX priority, ahead
-  of #37 and #52.
-- **Ready:** #37 and #52 (#33 is Done, above).
+  than answers; specified 2026-12-02 from OBSERVATIONS 53) finished on
+  2026-12-03; the full seven-check gate passed in CI on 2026-12-03 (Quality
+  run 46925905463). It no longer holds `chat/`, `app.js` or `style.css`, so
+  #37's tasks no longer wait on it. One limit stays open (its Task 5 row): a
+  status line streams live into an ordinary bubble and becomes a row on the
+  next draw, because the `done` payload carries no `kind`.
+- **Ready, next:** #37 and #52 (#33 is Done, above).
   [#37](37_pull_request_creation/proposal.md) was planned on 2026-12-02 as an
-  eight-task folder spec (Not started). Its Tasks 1–5 touch neither `chat/`
-  nor `app.js`/`style.css`, so they may run while #116 is in flight; Task 6
-  waits for #116 Tasks 3 and 5, and Task 7 (the model's tool, a `chat/`
-  track) waits for #116 Task 2 and its own Task 6.
+  eight-task folder spec (Not started), and is the planned next item: every
+  dependency is built and #116, whose files its Tasks 6 and 7 share, is Done.
+  #52 is ready but not yet planned.
 - **Blocked:** #54 on Phase 1 WP3 (provider capability
   validation), which is unspecified.
 - **Retired:** specification numbers #38–#40 were deleted on 2026-11-01. Their
@@ -1020,7 +1020,7 @@ is ready.
 | 113 | [113_one_pending_decision/](113_one_pending_decision/proposal.md) | **Done** 2026-11-21 (specified and started 2026-11-21; four tasks in [tasks.md](113_one_pending_decision/tasks.md); the full seven-check gate passed in CI on 2026-11-21, Quality run 44918335493; scoped checks passed locally; workspace clippy and tests are left to CI). From the owner's use on 2026-11-20: with a plan review's card missing he typed his answers, each typed message started a new task that paused on a new plan review, and one session held four pending plan reviews. Typing over a pending plan becomes its decline with changes (spec 108 D6); every other pending kind locks the composer as a question does; when a task pauses, older pauses in its session are cancelled and audited, and the startup sweep cleans up sessions that already hold several; the model is told to ask choices with `ask_user` instead of writing options into a plan, and the plan-review text stops offering the removed step editor. |
 | 114 | [114_verification_verdict_first/](114_verification_verdict_first/proposal.md) | **Done** 2026-12-02 (specified and started 2026-11-25; Tasks 1–5 in [tasks.md](114_verification_verdict_first/tasks.md); in the running app, Continue task on the failed card was clicked and its request captured, and the continuation itself is covered by a desktop-shell route test; the full seven-check gate passed in CI on 2026-12-02, Quality run 46864092948). From OBSERVATIONS 105, the owner's run of 2026-11-16: a finished task's verification read as broken, and he could not tell whether the task was done. Four of the five failing tests passed alone, and the required check passed when he ran it himself. Every report gets an engine-owned verdict first and its rows behind a disclosure. Failure groups say whose failure it is ("Failed before this task too"). A baseline gets a typed marker and a Baseline tag. A narrowed Rust test baseline whose tests pass alone is rerun alone on the current files too, so order-dependent tests stop reading as the task's (`passes_alone`, no repair, accepted by the gate). A failed task gets a Task outcome card that separates "fails" from "did not run or finish" and offers Continue task. |
 | 115 | [115_rework_a_stale_patch/](115_rework_a_stale_patch/proposal.md) | **Done 2026-11-30** (specified and started 2026-11-28; all four tasks in [tasks.md](115_rework_a_stale_patch/tasks.md); acceptance 7 driven in the real UI on the inspection harness; the full seven-check gate passed in CI on 2026-11-30, Quality run 46448647670). From the owner's use on 2026-11-28: two sessions' pending patches both edited `main.js`; after one was applied, Apply on the other refused with a raw "Target file changed after patch generation" toast on every click and the composer stayed locked. The hash check stays; the refusal becomes typed (409 `patch_stale` listing every stale file, the change since and who made it), the patch is `superseded` (not rejected), and the same click starts a rework turn in the patch's session whose new patch needs its own Apply. |
-| 116 | [116_quiet_conversation_and_thinking/](116_quiet_conversation_and_thinking/proposal.md) | **In progress** (specified and started 2026-12-02; six tasks in [tasks.md](116_quiet_conversation_and_thinking/tasks.md)). The rest of OBSERVATIONS 53, decided by the owner on 2026-12-02, plus the clutter a reload of two real sessions found. (1) Each model round's reasoning is stored and shown as a collapsed Thinking row. It is secret-scanned and capped at 32,000 characters, and it is never sent back to a model, never searched, but exported. (2) Tool results show a 10-line preview (plus the last 3 lines of a command stream) with **Show all N lines**, in place of a scroll box inside the Activity's scroll. (3) Eight engine status lines that reload as full answer bubbles ("patch prepared", "checks need your approval", the baseline offer, "I need an answer", approval requests, the plan text, the plan decision and verification report text) are tagged with `kind` and drawn as quiet status rows. The model's view is unchanged. |
+| 116 | [116_quiet_conversation_and_thinking/](116_quiet_conversation_and_thinking/proposal.md) | **Done 2026-12-03** (specified and started 2026-12-02; all six tasks in [tasks.md](116_quiet_conversation_and_thinking/tasks.md); the full seven-check gate passed in CI on 2026-12-03, Quality run 46925905463). The rest of OBSERVATIONS 53, decided by the owner on 2026-12-02, plus the clutter a reload of two real sessions found. (1) Each model round's reasoning is stored and shown as a collapsed Thinking row. It is secret-scanned and capped at 32,000 characters, and it is never sent back to a model, never searched, but exported. (2) Tool results show a 10-line preview (plus the last 3 lines of a command stream) with **Show all N lines**, in place of a scroll box inside the Activity's scroll. (3) Eight engine status lines that reload as full answer bubbles ("patch prepared", "checks need your approval", the baseline offer, "I need an answer", approval requests, the plan text, the plan decision and verification report text) are tagged with `kind` and drawn as quiet status rows. The model's view is unchanged. |
 
 **Ordering exception.** Numbers are assigned in creation order, so build order
 can differ from number order. #34 was built ahead of #14–#33:

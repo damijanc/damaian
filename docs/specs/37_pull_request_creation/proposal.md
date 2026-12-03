@@ -12,7 +12,8 @@ preparation) — built (Done 2026-10-26); [#36](../36_branch_and_worktree_delive
 delivery) — built (Done 2026-10-28). **Nothing here is unbuilt, so this spec
 is ready to start.** Its tasks share files with
 [#116](../116_quiet_conversation_and_thinking/proposal.md) (`chat/`, `app.js`,
-`style.css`); tasks.md's order rule says when each may run. Everything else
+`style.css`), which is Done (2026-12-03), so that order rule no longer holds
+any task back. Everything else
 named below is a cross-reference, not a prerequisite.
 Related spec sections: `ai_coding_assistant_specification.md` section 7.4
 (command approval), section 7.8 (risk classification and approval), section 7.10

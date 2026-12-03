@@ -32,6 +32,7 @@ coding agents are in [AGENTS.md](../AGENTS.md).
 | macOS blocks the first launch | [The packaged app will not launch](#the-packaged-app-will-not-launch) |
 | Something works from Terminal but not from the app (a key, a command, an MCP server) | [The app does not see your shell's environment](#the-app-does-not-see-your-shells-environment) |
 | Model calls fail | [Model calls fail](#model-calls-fail) |
+| No Thinking row, or an engine line ("I've prepared a patch…") drawn as a full answer bubble | [Thinking rows and status rows](#thinking-rows-and-status-rows) |
 | The provider refused a call (rate limit, quota, auth) | [Provider refusal classifications](#provider-refusal-classifications) |
 | A refusal offered no switch to another provider | [A refusal offered no switch to my other provider](#a-refusal-offered-no-switch-to-my-other-provider) |
 | Damaian looks stopped: nothing seems to happen, or a baseline runs for minutes | [Damaian looks stopped](#damaian-looks-stopped) |
@@ -1212,7 +1213,9 @@ Event types: `session_created`, `session_renamed`, `task_created`,
 `session_mode_set`, `web_diagnostic_recorded`, `finding_recorded`,
 `finding_status_changed`, `worker_spawned`, `worker_returned`,
 `worker_return_consumed`, `worker_plan_handed`, `session_archived`,
-`session_unarchived`, `plan_changes_requested`, `patch_superseded`.
+`session_unarchived`, `plan_changes_requested`, `patch_superseded`,
+`model_thinking_recorded` (see
+[Thinking rows and status rows](#thinking-rows-and-status-rows)).
 
 Every event carries a monotonic `seq`. Events written before that field existed
 are numbered by line order on read, which is their append order, so old
@@ -1326,6 +1329,84 @@ unreadable *directory* is the case that stays quiet. To check a file yourself:
 ```bash
 jq -e . "$SESSION_FILE" > /dev/null
 ```
+
+### Thinking rows and status rows
+
+**Where thinking lives.** A model round's reasoning is not a message. It is its
+own `model_thinking_recorded` event in the session log, written right after the
+first message that round appended (an action summary, a request or the
+answer). Its payload is `taskId`, `messageId` (the `id` of that
+`message_appended` event), `round`, `text`, `chars` and `truncated`. `text` has
+already been through `SecretScanner` and is capped at
+`MAX_STORED_THINKING_CHARS` (32,000 characters, an engine constant, not a
+config key). `chars` is the redacted length before the cap, and `truncated`
+says whether the cap cut it. On read, `SessionStore::read_messages` attaches the
+record to its message as `thinking`, which is what `/api/session` and a turn's
+`done` payload carry. No model request, compaction, summary or memory reads it.
+Session search skips the event. Export (Markdown under `#### Thinking`, JSON as
+`thinking`) runs the scanner over it again. Because the event follows its
+message, a rewind to before that message drops it too:
+
+```bash
+jq -r 'select(.eventType=="model_thinking_recorded") | .payload |
+  "\(.messageId) round \(.round) \(.chars) chars truncated=\(.truncated)"' "$SESSION_FILE"
+```
+
+**No Thinking row.** One of these is true. The provider returned no reasoning
+for that round (only reasoning providers such as DeepSeek and OpenRouter
+return it, and DeepSeek's effort **Off** turns it off). The round appended no
+message, because it was stopped or failed mid-stream. Or the session was
+written before thinking was stored: old logs have no such events, and nothing
+fills them in. The live "Thinking · N chars" count is a separate, live-only
+signal ([spec 81](specs/81_thinking_phase_while_the_model_reasons.md)), so a
+count while the turn ran does not guarantee a stored row. The Activity's
+Thinking rows appear only when the conversation is next drawn, with the
+Activity itself; only the answer's row is drawn from the `done` payload.
+
+**Why something is a status row.** The client draws a message as a status row
+only when its `message_appended` payload carries one of these `kind` values,
+never by matching its words. The engine sets them where it writes the line:
+
+| `kind` | Line |
+| --- | --- |
+| `patch_prepared` | "I've prepared a patch (`patch_…`)…" |
+| `checks_need_approval` | The check or build-check "…needs your approval before verification can continue." |
+| `baseline_offer` | The offer to run a failed check on the files as they were before the task |
+| `question_paused` | "I need an answer from you before continuing." |
+| `approval_request` | A command's approval request ("Asks first: …"). An approved one folds into its Activity step |
+| `plan_proposal` | "Before going further, here is the plan: …" |
+| `plan_decision` | The plan approval or decline, written with role `user` |
+| `verification_report` | A verification report's stored text |
+
+The constants are in `session::message_kind`
+([session.rs](../crates/workspace-engine/src/session.rs)). Older kinds
+(`plan_reminder`, `memory_refusal`, `protected_path_refusal`) draw as system
+lines, as before. The new kinds are presentation only. `is_engine_notice` in
+`compaction.rs` leaves them out, so the model sees these lines exactly as it
+did before they were tagged. To list a session's tagged lines:
+
+```bash
+jq -r 'select(.eventType=="message_appended" and .payload.kind) |
+  "\(.seq) \(.payload.kind) \(.payload.content | split("\n")[0])"' "$SESSION_FILE"
+```
+
+**An engine line drawn as a full bubble.** A message with no `kind` is drawn as
+before, as a bubble. Sessions written before these lines were tagged keep their
+bubbles; Damaian does not rewrite logs or recognise the sentences. During a
+running turn, a status line first streams into an ordinary reply, because the
+`done` payload carries no `kind`. It becomes a row the next time the
+conversation is drawn (a session switch, a reload, a rewind). Two engine lines
+stay untagged on purpose: a command refused by local policy ("Blocked by local
+policy…"), which is a refusal and not a request, and the fetch, MCP-call and
+browser-diagnostic approval lines.
+
+**A long tool result.** The Activity previews a result of more than 13 lines
+(the first 10, plus a command stream's last 3) behind **Show all N lines**.
+This is presentation only: the stored text is unchanged and is exactly what the
+model saw. A command result keeps at most 8,000 characters of stdout and 4,000
+of stderr, and a cut stream ends in `\n[truncated]`. Nothing beyond that was
+kept, so "Output was cut before the model saw it; the rest was not kept."
+cannot be recovered from the session log. Re-run the command to see it all.
 
 ### Plans and step evidence
 

@@ -31,7 +31,9 @@ never learns that the provider is producing anything.
 2. The count grows while the reasoning does. The label is updated at most about
    twice a second.
 3. The reasoning text itself is not shown, anywhere. Only its size leaves the
-   engine.
+   engine. (Superseded after the stream by spec 116: the stored, redacted
+   text is shown once its message is drawn. While it streams, still only the
+   size; see §3.)
 4. Once answer text streams, the indicator says "Streaming" as before; a
    reasoning count that arrives after that does not replace it.
 5. A model that does not reason never shows the phase. The indicator is then
@@ -45,7 +47,11 @@ never learns that the provider is producing anything.
 
 - Showing the reasoning text. A later, opt-in disclosure may; it would need its
   own decision about redaction and storage, because reasoning is model output
-  that has not crossed the secret scanner.
+  that has not crossed the secret scanner. [Spec 116](116_quiet_conversation_and_thinking/proposal.md)
+  made that decision (Done 2026-12-03): each round's reasoning is stored
+  redacted and capped, and shown as a collapsed Thinking row once its message
+  is drawn, with no setting. The live indicator here still shows only the
+  count.
 - Recording the reasoning count in the session log. It is a live signal only.
 - Reasoning on calls other than an agentic turn's model round: compaction's
   summary, the commit-message draft and patch generation keep calling
