@@ -3011,6 +3011,9 @@ fn is_docker_command(command: &str) -> bool {
 }
 
 fn network_keyword(command: &str) -> Option<&'static str> {
+    if runs_program(command, "gh") {
+        return Some("gh");
+    }
     [
         "curl",
         "wget",
@@ -3029,6 +3032,56 @@ fn network_keyword(command: &str) -> Option<&'static str> {
     ]
     .into_iter()
     .find(|keyword| command.contains(keyword))
+}
+
+/// Whether `command` runs the program `name` in any command position: the
+/// start of the command or of a chained, piped or substituted part, after
+/// `VAR=value` assignments and launchers such as `env`, `sudo` or `bash -c`.
+/// The program is compared by base name, ignoring case (macOS file names are
+/// case-insensitive), so `/opt/homebrew/bin/gh` and `GH` are `gh` while
+/// `ghost` or an argument that merely contains the text is not.
+///
+/// A name heuristic like the keyword lists beside it, not a parser: it exists
+/// to tighten (spec 37 D9), so a spelling it misses is classified as it was
+/// before, never more leniently.
+fn runs_program(command: &str, name: &str) -> bool {
+    // Programs that run the next word as a command.
+    const LAUNCHERS: [&str; 13] = [
+        "env", "command", "exec", "builtin", "sudo", "nohup", "time", "nice", "xargs", "eval",
+        "sh", "bash", "zsh",
+    ];
+    command
+        .split(|character| {
+            matches!(
+                character,
+                ';' | '&' | '|' | '(' | ')' | '`' | '{' | '}' | '\n'
+            )
+        })
+        .any(|part| {
+            for token in part.split_whitespace() {
+                let word = token.trim_matches(|character| matches!(character, '"' | '\'' | '\\'));
+                let is_assignment = word.split_once('=').is_some_and(|(key, _)| {
+                    !key.is_empty()
+                        && key
+                            .chars()
+                            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+                });
+                if word.is_empty() || word.starts_with('-') || is_assignment {
+                    continue;
+                }
+                let program = word.rsplit('/').next().unwrap_or(word);
+                if program.eq_ignore_ascii_case(name) {
+                    return true;
+                }
+                if !LAUNCHERS
+                    .iter()
+                    .any(|launcher| program.eq_ignore_ascii_case(launcher))
+                {
+                    return false;
+                }
+            }
+            false
+        })
 }
 
 fn high_risk_keyword(command: &str) -> Option<&'static str> {
@@ -3056,22 +3109,23 @@ fn high_risk_keyword(command: &str) -> Option<&'static str> {
 }
 
 fn may_use_network(command: &str) -> bool {
-    [
-        "curl",
-        "wget",
-        "npm",
-        "pnpm",
-        "yarn",
-        "pip",
-        "docker",
-        "docker-compose",
-        "git pull",
-        "git push",
-        "git fetch",
-        "git clone",
-    ]
-    .iter()
-    .any(|needle| command.contains(needle))
+    runs_program(command, "gh")
+        || [
+            "curl",
+            "wget",
+            "npm",
+            "pnpm",
+            "yarn",
+            "pip",
+            "docker",
+            "docker-compose",
+            "git pull",
+            "git push",
+            "git fetch",
+            "git clone",
+        ]
+        .iter()
+        .any(|needle| command.contains(needle))
 }
 
 // Heuristic, not a security boundary: shell commands aren't sandboxed by path, so this only
@@ -3136,8 +3190,49 @@ pub(crate) fn normalize_lexically(path: &Path) -> PathBuf {
 mod tests {
     use super::{
         Config, allow_always_eligible, contains_shell_control, escaping_path_outside_root,
+        may_use_network, network_keyword, runs_program,
     };
     use std::path::Path;
+
+    /// Spec 37 D9: `gh` is found in every command position and nowhere else.
+    #[test]
+    fn runs_program_matches_the_program_name_in_command_position() {
+        for command in [
+            "gh pr create",
+            "gh",
+            "GH pr list",
+            "/usr/local/bin/gh api user",
+            "FOO=1 BAR=2 gh pr list",
+            "env -i gh pr list",
+            "sudo gh auth status",
+            "cd sub && gh pr create",
+            "cargo test; gh pr create",
+            "git log | xargs gh issue view",
+            "echo $(gh pr view --json url)",
+            "bash -c \"gh pr create --fill\"",
+            "sh -lc 'gh api user'",
+        ] {
+            assert!(runs_program(command, "gh"), "{command}");
+            assert!(may_use_network(command), "{command}");
+            assert_eq!(network_keyword(command), Some("gh"), "{command}");
+        }
+        for command in [
+            "ghost",
+            "ghost run",
+            "light on",
+            "echo gh",
+            "grep gh src",
+            "git commit -m \"gh support\"",
+            "ls gh/",
+            "./ghq list",
+            "cat ghost.txt",
+            "high --gh",
+        ] {
+            assert!(!runs_program(command, "gh"), "{command}");
+        }
+        assert!(!may_use_network("light on"));
+        assert_eq!(network_keyword("ghost run"), None);
+    }
 
     #[test]
     fn allows_permanent_approval_for_ordinary_commands() {

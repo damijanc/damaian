@@ -1983,7 +1983,8 @@ Read-only still lets Code mode make and advance a plan (`propose_plan`,
 
 **`local` means no command Damaian recognises as networked.** That is a name
 heuristic, not a security boundary. Damaian recognises `curl`, `wget`, `npm`,
-`pnpm`, `yarn`, `pip`, `docker`, and `git pull`/`push`/`fetch`/`clone`. A
+`pnpm`, `yarn`, `pip`, `docker`, `git pull`/`push`/`fetch`/`clone`, and the
+GitHub CLI `gh` (by program name, so `ghost` is not `gh`). A
 command it does not recognise, such as `python -c` with `urllib`, can still
 reach the network. Because the check reads the command name, `local` also blocks every
 `npm`, `pnpm` and `yarn` command, `npm test` and `npm run …` included, while

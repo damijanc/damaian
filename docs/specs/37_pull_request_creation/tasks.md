@@ -1,6 +1,6 @@
 # Spec 37 tasks
 
-**Started:** not yet (planned 2026-12-02)
+**Started:** 2026-12-03 (planned 2026-12-02)
 
 Implementation plan for [`proposal.md`](proposal.md). The code survey, the
 owner's decisions (D1–D4) and the design decisions (D5–D16) are in
@@ -44,7 +44,7 @@ owner's decisions (D1–D4) and the design decisions (D5–D16) are in
 
 | Task | State | Durable result |
 |---|---|---|
-| 1 · Capability, transport config and the `gh` tightening (req 15, 16; D7–D9) | Not started | |
+| 1 · Capability, transport config and the `gh` tightening (req 15, 16; D7–D9) | Done 2026-12-03 | `allow_remote_writes` (default `true`) in `Config`, `ConfigOverlay`, `ProfileCapabilities`, the config printers and `rule_label`; restrict-only in the merge beside `allow_git_branches`, carried by profiles, `Some(false)` in ReadOnly, SafeLocal and OfflinePrivate. `pull_request_mcp_server: Option<String>` (id normalised by `normalize_mcp_server_id`): `Forbidden` in the merge for repository and profile scope and refused by `split_profile_keys` beside the other model/MCP keys; both classified `Capability` in `classify_overlay_fields!`. **For Task 3:** `Config::pull_request_mcp_server()` returns `PullRequestMcpServer::{NotConfigured, Configured(&McpServerConfig), Unknown(id)}`, with `.problem()` giving the user-facing message; the selector must treat `Unknown` as *no transport* with that message, never fall back to `gh`, and still check the server is enabled/active and offers both tools. `gh`: new `runs_program(command, "gh")` in `command_policy.rs` matches the program by base name, case-insensitively, in every command position (after `;`/`&&`/`\|`/`$(`, assignments, and launchers `env`/`sudo`/`xargs`/`bash -c` …), and feeds `network_keyword` (first, keyword `gh`) and `may_use_network`. Deviation: an absolute path such as `/opt/homebrew/bin/gh` also carries `OutsideRepository` after `Network`, as any absolute path does. Docs: `docs/CONFIGURATION.md` rows for both keys (required by `config_reference`), and the `local` network list in `docs/USER_GUIDE.md` now names `gh`. Tests: profile table gains a `remote` column; weakening cases for both keys; deny/grant, repository and profile refusal of `pull_request_mcp_server`, unknown-id report; `gh pr create`/`gh api`/`gh pr list` in the `command_access` table (blocked under `local`), as `Network` causes and refused session approval; `ghost`, `light`, `echo gh`, `git commit -m "gh support"` unaffected (unit test `runs_program_matches_the_program_name_in_command_position`). Checks: `cargo nextest run -p workspace-engine --lib --test permission_profiles --test session_approval --test config_reference --test command_rules_decide --test command_rule_equivalence --test repository_config_trust --test foundation`: 1231 passed (the FSEvents watcher test fails only inside the Seatbelt sandbox and passes outside it); `cargo clippy -p workspace-engine -p damaian-cli --all-targets --locked -- -D warnings` clean; `scripts/quality-gate.sh fmt node lint typos deny` ok (deny run outside the sandbox); `npm run specs:check -- --strict` passed. Workspace clippy and tests are left to CI. The CLI needed no change: it prints config through `Config::to_policy_text`. |
 | 2 · Push: prepare, apply, recover (req 1, 5–7, 11, 17; D5, D6, D10, D11) | Not started | |
 | 3 · PR transports: MCP and `gh` (req 9, 10; D1, D8, D12, D14) | Not started | |
 | 4 · PR draft, creation and recovery (req 1–3, 11–14, 17; D4, D11, D13) | Not started | |
@@ -55,18 +55,18 @@ owner's decisions (D1–D4) and the design decisions (D5–D16) are in
 
 ## Task 1 · Capability, transport config and the `gh` tightening (req 15, 16; D7–D9)
 
-- [ ] `allow_remote_writes: bool` in config, `ConfigOverlay` and
+- [x] `allow_remote_writes: bool` in config, `ConfigOverlay` and
       `ProfileCapabilities`; default `true`. Restrict-only from repository
       and profile scope, classified explicitly like `allow_git_branches`.
-- [ ] Built-in profiles: `Some(false)` in ReadOnly, SafeLocal and
+- [x] Built-in profiles: `Some(false)` in ReadOnly, SafeLocal and
       OfflinePrivate, each with a comment citing this spec.
-- [ ] `pull_request_mcp_server: Option<String>` in user config; classified
+- [x] `pull_request_mcp_server: Option<String>` in user config; classified
       Forbidden from repository config and refused from profiles, beside the
       other MCP server fields. Unknown server ids are reported, not ignored.
-- [ ] `gh` in `network_keyword` and `may_use_network` (`command_policy.rs`),
+- [x] `gh` in `network_keyword` and `may_use_network` (`command_policy.rs`),
       so a model-typed `gh …` is `ApprovalCause::Network`. Match the program
       name, not a substring (`ghost` is not `gh`).
-- [ ] Tests: the profile values; a repository overlay cannot turn
+- [x] Tests: the profile values; a repository overlay cannot turn
       `allow_remote_writes` on or set `pull_request_mcp_server`; `gh pr
       create`, `gh api …` and `gh pr list` classify as `Network`, are
       excluded under `CommandAccess::Local` and refuse a session approval;

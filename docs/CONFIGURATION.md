@@ -199,6 +199,7 @@ See [Permission Profiles](USER_GUIDE.md#permission-profiles), [Commits](USER_GUI
 | `allow_file_edits` | `true` | `true`, `false` | Whether file changes are allowed at all | Turn off only |
 | `allow_git_commits` | `true` | `true`, `false` | Whether Damaian may create commits | Turn off only |
 | `allow_git_branches` | `true` | `true`, `false` | Whether Damaian may create, switch or delete branches | Turn off only |
+| `allow_remote_writes` | `true` | `true`, `false` | Whether Damaian may push a branch or create a pull request (spec 37, being built). The **Read-only**, **Safe local** and **Offline private** profiles turn it off | Turn off only |
 | `git_branch_prefix` | `damaian/` | Text, at most 200 characters | The prefix of a suggested branch name | Yes |
 | `allow_browser_diagnostics` | `true` | `true`, `false` | Whether [browser diagnostics](USER_GUIDE.md#browser-diagnostics) may run | Turn off only |
 | `session_command_approval` | `true` | `true`, `false` | Whether a command, check or baseline card may offer [Approve for this session](USER_GUIDE.md#approve-for-this-session) for a command that does not change the repository. Turning it off also stops earlier session approvals applying | Turn off only |
@@ -234,6 +235,7 @@ See [MCP Servers](USER_GUIDE.md#mcp-servers). `allow_mutating_mcp_tools` is unde
 |---|---|---|---|---|
 | `mcp_enabled` | `true` | `true`, `false` | Turns every MCP server on or off | Turn off only |
 | `mcp_server_allowlist` | Empty (no restriction) | Server ids, separated by `\|` | When set, only the listed servers are offered, even if others are enabled | Narrow only; a repository may also set one where you have none |
+| `pull_request_mcp_server` | None | A server id | The MCP server pull requests are created through (spec 37, being built). Unset, Damaian uses `gh` when it is installed and signed in. An id that names no configured server is reported, not ignored | No |
 | `mcp_deferral_ceiling_tokens` | `8000` | A whole number; `0` defers discovery every turn | Estimated total schema size, in tokens, under which every tool is sent directly and above which discovery is deferred | Lower only |
 | `mcp_connect_timeout_ms` | `15000` | A whole number, 1 or more | Startup (connect + initialize) timeout for one MCP server, in milliseconds | No |
 | `mcp_list_timeout_ms` | `15000` | A whole number, 1 or more | `tools/list` timeout for one MCP server, in milliseconds | No |

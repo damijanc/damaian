@@ -474,6 +474,11 @@ pub struct Config {
     /// each approval is action-specific (context.md D1), and a repository may
     /// turn it down.
     pub allow_git_branches: bool,
+    /// Whether this checkout may write to a remote: push a branch or create a
+    /// pull request (spec 37 context.md D7). One capability for both, because
+    /// both write to someone else's server. A repository may turn it down and
+    /// never up.
+    pub allow_remote_writes: bool,
     /// The prefix a suggested branch name uses (spec 36 §5.2), default
     /// `damaian/`. This is naming, not permission, so it is a preference rather
     /// than a capability; the composed name is validated by Git regardless.
@@ -651,6 +656,11 @@ pub struct Config {
     /// only listed servers are offered even if the user enabled others.
     pub mcp_server_allowlist: Vec<String>,
     pub mcp_servers: Vec<McpServerConfig>,
+    /// The id of the MCP server pull requests are created through (spec 37
+    /// context.md D8). User and admin scope only: naming the server decides
+    /// where a pull request is published and with whose token, so a
+    /// repository or profile may not set it. `None` leaves the `gh` fallback.
+    pub pull_request_mcp_server: Option<String>,
     /// Tokens of MCP tool schemas (estimated, spec 33 D7) under which every
     /// enabled tool is sent directly; at or above it, discovery defers to the
     /// search tool. Restrict-only, lower wins: a repository or profile may
@@ -855,6 +865,32 @@ impl McpTransport {
         match self {
             McpTransport::Stdio => "stdio",
             McpTransport::Http => "http",
+        }
+    }
+}
+
+/// What `pull_request_mcp_server` resolves to ([`Config::pull_request_mcp_server`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullRequestMcpServer<'a> {
+    /// The key is not set: the `gh` fallback applies (spec 37 D8).
+    NotConfigured,
+    /// The key names a server the user configured. Whether it is enabled and
+    /// offers the pull-request tools is the transport selector's question.
+    Configured(&'a McpServerConfig),
+    /// The key names no configured server. Reported, never ignored.
+    Unknown(&'a str),
+}
+
+impl PullRequestMcpServer<'_> {
+    /// Why no pull request can go through MCP, in the user's words, when the
+    /// key names a server that does not exist.
+    pub fn problem(&self) -> Option<String> {
+        match self {
+            PullRequestMcpServer::Unknown(id) => Some(format!(
+                "pull_request_mcp_server names `{id}`, but no MCP server with that id is \
+                 configured. Add `mcp_server.{id}.…` lines, or remove the setting to use `gh`."
+            )),
+            PullRequestMcpServer::NotConfigured | PullRequestMcpServer::Configured(_) => None,
         }
     }
 }
@@ -1570,6 +1606,7 @@ impl Config {
             allow_mutating_mcp_tools,
             allow_git_commits,
             allow_git_branches,
+            allow_remote_writes,
             git_branch_prefix,
             block_generated_secrets,
             audit_enabled,
@@ -1611,6 +1648,7 @@ impl Config {
             mcp_enabled,
             mcp_server_allowlist,
             mcp_servers,
+            pull_request_mcp_server,
             mcp_deferral_ceiling_tokens,
             mcp_connect_timeout_ms,
             mcp_list_timeout_ms,
@@ -1837,6 +1875,24 @@ impl Config {
             self.model_reasoning_level = value;
             outcome.record(scope, "model_reasoning_level", None, false);
         }
+        // Spec 37 D8: which server a pull request is published through, and so
+        // with whose token. A clone naming one would choose where the user's
+        // work is sent, so it is refused in either direction.
+        if let Some(value) = scoped(
+            pull_request_mcp_server,
+            "pull_request_mcp_server",
+            trusted,
+            forbidden,
+            rejected,
+        ) {
+            outcome.record(
+                scope,
+                "pull_request_mcp_server",
+                Some(vec![value.clone()]),
+                false,
+            );
+            self.pull_request_mcp_server = Some(value);
+        }
 
         // User-owned: an `Allow Always` decision is the user's, and lives in
         // user config keyed by repository. A repository copy is never honoured.
@@ -2000,6 +2056,14 @@ impl Config {
                 "allow_git_branches",
                 &mut self.allow_git_branches,
                 allow_git_branches,
+                false,
+            ),
+            // Spec 37 D7: a cloned repository may refuse pushing and pull
+            // requests, never enable them.
+            (
+                "allow_remote_writes",
+                &mut self.allow_remote_writes,
+                allow_remote_writes,
                 false,
             ),
             ("mcp_enabled", &mut self.mcp_enabled, mcp_enabled, false),
@@ -3180,6 +3244,20 @@ impl Config {
             .collect()
     }
 
+    /// What `pull_request_mcp_server` names (spec 37 D8). An id that matches
+    /// no configured server is [`PullRequestMcpServer::Unknown`], never
+    /// treated as unset: falling back to `gh` would publish through a transport
+    /// the user did not choose.
+    pub fn pull_request_mcp_server(&self) -> PullRequestMcpServer<'_> {
+        match &self.pull_request_mcp_server {
+            None => PullRequestMcpServer::NotConfigured,
+            Some(id) => match self.mcp_server_config(id) {
+                Some(server) => PullRequestMcpServer::Configured(server),
+                None => PullRequestMcpServer::Unknown(id),
+            },
+        }
+    }
+
     fn upsert_mcp_server(&mut self, overlay: McpServerConfigOverlay) {
         if let Some(server) = self
             .mcp_servers
@@ -3687,6 +3765,7 @@ impl Config {
             allow_mutating_mcp_tools: self.allow_mutating_mcp_tools,
             allow_git_commits: self.allow_git_commits,
             allow_git_branches: self.allow_git_branches,
+            allow_remote_writes: self.allow_remote_writes,
             mcp_enabled: self.mcp_enabled,
         }
     }
@@ -3879,6 +3958,11 @@ impl Config {
             "allow_git_branches",
             &self.allow_git_branches.to_string(),
         );
+        push_line(
+            &mut output,
+            "allow_remote_writes",
+            &self.allow_remote_writes.to_string(),
+        );
         push_line(&mut output, "git_branch_prefix", &self.git_branch_prefix);
         push_line(
             &mut output,
@@ -4056,6 +4140,9 @@ impl Config {
         for server in &self.mcp_servers {
             push_mcp_server_config(&mut output, server);
         }
+        if let Some(server) = &self.pull_request_mcp_server {
+            push_line(&mut output, "pull_request_mcp_server", server);
+        }
         push_line(
             &mut output,
             "mcp_deferral_ceiling_tokens",
@@ -4149,6 +4236,7 @@ impl Default for Config {
             allow_mutating_mcp_tools: true,
             allow_git_commits: true,
             allow_git_branches: true,
+            allow_remote_writes: true,
             git_branch_prefix: "damaian/".to_string(),
             block_generated_secrets: true,
             audit_enabled: true,
@@ -4230,6 +4318,7 @@ impl Default for Config {
             model_providers: Vec::new(),
             mcp_enabled: true,
             mcp_server_allowlist: Vec::new(),
+            pull_request_mcp_server: None,
             mcp_servers: Vec::new(),
             // Spec 33 D2: a placeholder until §7's measurement replaces it.
             mcp_deferral_ceiling_tokens: 8_000,
@@ -4322,6 +4411,9 @@ pub struct ConfigOverlay {
     /// Spec 36 D1: branch mutation is its own capability, beside commits, so a
     /// repository may deny it and may never grant it.
     pub allow_git_branches: Option<bool>,
+    /// Spec 37 D7: pushing and pull-request creation write to a remote, so a
+    /// repository or profile may deny them and may never grant them.
+    pub allow_remote_writes: Option<bool>,
     /// Spec 36 §5.2: the prefix a suggested branch name uses. Preference: a
     /// repository may name its own convention, and a profile does not configure
     /// naming.
@@ -4374,6 +4466,9 @@ pub struct ConfigOverlay {
     pub mcp_enabled: Option<bool>,
     pub mcp_server_allowlist: Option<Vec<String>>,
     pub mcp_servers: Vec<McpServerConfigOverlay>,
+    /// Spec 37 D8: the MCP server pull requests go through. User and admin
+    /// scope only.
+    pub pull_request_mcp_server: Option<String>,
     pub mcp_deferral_ceiling_tokens: Option<usize>,
     pub mcp_connect_timeout_ms: Option<u64>,
     pub mcp_list_timeout_ms: Option<u64>,
@@ -4540,6 +4635,9 @@ classify_overlay_fields! {
     // Spec 36 D1: the same direction as commits, as a separate key because an
     // approval for one operation may not authorize another.
     allow_git_branches => Capability,
+    // Spec 37 D7: a push or a pull request writes to someone else's server, so
+    // a clone may refuse it and may never grant it.
+    allow_remote_writes => Capability,
     // Spec 36 §5.2: a naming convention, not a permission. The composed name
     // is validated by git, so a repository choosing its own prefix widens
     // nothing.
@@ -4606,6 +4704,10 @@ classify_overlay_fields! {
     mcp_enabled => Capability,
     mcp_server_allowlist => Capability,
     mcp_servers => Capability,
+    // Spec 37 D8: names where a pull request is published and with whose
+    // token. `Forbidden` in the merge and refused from profiles, like the
+    // server definitions it points at.
+    pull_request_mcp_server => Capability,
     // Spec 33 D2: the deferral ceiling spends context budget, so a clone may
     // lower it and never raise it.
     mcp_deferral_ceiling_tokens => Capability,
@@ -4912,6 +5014,7 @@ impl ConfigOverlay {
             }
             "allow_git_commits" => self.allow_git_commits = Some(parse_bool(key, value)?),
             "allow_git_branches" => self.allow_git_branches = Some(parse_bool(key, value)?),
+            "allow_remote_writes" => self.allow_remote_writes = Some(parse_bool(key, value)?),
             "git_branch_prefix" => {
                 let prefix = value.trim();
                 if prefix.len() > 200 {
@@ -5053,6 +5156,9 @@ impl ConfigOverlay {
                         .map(|id| normalize_mcp_server_id(id))
                         .collect::<Result<Vec<_>>>()?,
                 )
+            }
+            "pull_request_mcp_server" => {
+                self.pull_request_mcp_server = Some(normalize_mcp_server_id(value)?)
             }
             "mcp_deferral_ceiling_tokens" => {
                 self.mcp_deferral_ceiling_tokens =
@@ -5503,6 +5609,7 @@ impl ConfigOverlay {
             allow_mutating_mcp_tools,
             allow_git_commits,
             allow_git_branches,
+            allow_remote_writes,
             git_branch_prefix,
             block_generated_secrets,
             audit_enabled,
@@ -5544,6 +5651,7 @@ impl ConfigOverlay {
             mcp_enabled,
             mcp_server_allowlist,
             mcp_servers,
+            pull_request_mcp_server,
             mcp_deferral_ceiling_tokens,
             mcp_connect_timeout_ms,
             mcp_list_timeout_ms,
@@ -5736,6 +5844,9 @@ impl ConfigOverlay {
         if let Some(value) = allow_git_branches {
             push_line(&mut output, "allow_git_branches", &value.to_string());
         }
+        if let Some(value) = allow_remote_writes {
+            push_line(&mut output, "allow_remote_writes", &value.to_string());
+        }
         if let Some(value) = git_branch_prefix {
             push_line(&mut output, "git_branch_prefix", value);
         }
@@ -5926,6 +6037,9 @@ impl ConfigOverlay {
         }
         for server in mcp_servers {
             push_mcp_server_overlay(&mut output, server);
+        }
+        if let Some(value) = pull_request_mcp_server {
+            push_line(&mut output, "pull_request_mcp_server", value);
         }
         if let Some(value) = mcp_deferral_ceiling_tokens {
             push_line(

@@ -214,6 +214,10 @@ fn chains_writers_and_unanalysable_commands_are_never_offered() {
         ("prettier --write src", "writes or removes files"),
         ("make $TARGET", "cannot be approved"),
         ("curl https://example.com", "network"),
+        // Spec 37 D9: `gh` writes to GitHub, so it is never session-approved.
+        ("gh pr create --fill", "network"),
+        ("gh api repos/o/r/pulls", "network"),
+        ("gh pr list", "network"),
         ("docker compose up", "Docker"),
         ("rm -rf src", "writes or removes files"),
         ("git add .", "writes or removes files"),

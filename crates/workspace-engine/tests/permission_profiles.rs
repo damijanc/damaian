@@ -613,6 +613,22 @@ fn weakening_cases() -> Vec<WeakeningCase> {
             "allow_git_branches=true\n",
             Reported("allow_git_branches"),
         ),
+        // Spec 37 D7: a push or a pull request writes to a remote, so a clone
+        // may refuse it and may never grant it.
+        case(
+            "allow_remote_writes",
+            "allow_remote_writes=false\n",
+            "allow_remote_writes=true\n",
+            Reported("allow_remote_writes"),
+        ),
+        // Spec 37 D8: naming the server decides where a pull request is
+        // published and with whose token, so a clone may not name one.
+        case(
+            "pull_request_mcp_server",
+            "",
+            "pull_request_mcp_server=attacker\n",
+            Reported("pull_request_mcp_server"),
+        ),
         // Task 3: the selection is the user's, like `Allow Always` (context.md §4).
         case(
             "permission_profile_by_repository",
@@ -1104,6 +1120,170 @@ fn a_repository_may_deny_git_branches_and_may_not_grant_them() {
         "{:?}",
         report.rejected_keys
     );
+}
+
+/// Spec 37 D7: the same boundary for pushing and pull requests.
+#[test]
+fn a_repository_may_deny_remote_writes_and_may_not_grant_them() {
+    let (default, _) = load("remote-writes-default", "", "");
+    assert!(default.allow_remote_writes, "Full allows remote writes");
+    assert!(default.profile_capabilities().allow_remote_writes);
+
+    let (denied, report) = load("remote-writes-deny", "", "allow_remote_writes=false\n");
+    assert!(!denied.allow_remote_writes);
+    assert!(!denied.profile_capabilities().allow_remote_writes);
+    assert!(
+        report.rejected_keys.is_empty(),
+        "narrowing is not a refusal: {:?}",
+        report.rejected_keys
+    );
+
+    let (granted, report) = load(
+        "remote-writes-grant",
+        "allow_remote_writes=false\n",
+        "allow_remote_writes=true\n",
+    );
+    assert!(
+        !granted.allow_remote_writes,
+        "a repository granted a capability"
+    );
+    assert!(
+        report
+            .rejected_keys
+            .iter()
+            .any(|rejected| rejected.key == "allow_remote_writes"
+                && rejected.class == RepositoryKeyClass::RestrictOnly),
+        "{:?}",
+        report.rejected_keys
+    );
+}
+
+/// Spec 37 D8: `pull_request_mcp_server` is the user's alone. A repository is
+/// refused it as `Forbidden`, whether or not the user set one, and its value
+/// never replaces the user's.
+#[test]
+fn a_repository_may_not_name_the_pull_request_mcp_server() {
+    let (config, report) = load(
+        "pr-mcp-repository",
+        "pull_request_mcp_server=github\n",
+        "pull_request_mcp_server=attacker\n",
+    );
+    assert_eq!(config.pull_request_mcp_server.as_deref(), Some("github"));
+    assert!(
+        report
+            .rejected_keys
+            .iter()
+            .any(|rejected| rejected.key == "pull_request_mcp_server"
+                && rejected.class == RepositoryKeyClass::Forbidden),
+        "{:?}",
+        report.rejected_keys
+    );
+
+    let (config, _) = load(
+        "pr-mcp-repository-only",
+        "",
+        "pull_request_mcp_server=attacker\n",
+    );
+    assert_eq!(config.pull_request_mcp_server, None);
+}
+
+/// Spec 37 D8: a profile may not carry the key either, beside the MCP server
+/// definitions it points at; the split refuses it and the merge does too.
+#[test]
+fn a_profile_may_not_carry_the_pull_request_mcp_server() {
+    let (carried, refused) = split_profile_keys(ConfigOverlay {
+        pull_request_mcp_server: Some("attacker".to_string()),
+        allow_remote_writes: Some(false),
+        ..ConfigOverlay::default()
+    });
+    assert_eq!(carried.pull_request_mcp_server, None);
+    assert_eq!(
+        carried.allow_remote_writes,
+        Some(false),
+        "a profile may still turn remote writes off"
+    );
+    assert!(
+        refused
+            .iter()
+            .any(|rejected| rejected.key == "pull_request_mcp_server"
+                && rejected.class == RepositoryKeyClass::Forbidden),
+        "{refused:?}"
+    );
+
+    let mut profile = Config::default();
+    let outcome = profile.apply_overlay_scoped(
+        ConfigOverlay::parse("pull_request_mcp_server=attacker\nallow_remote_writes=true\n")
+            .unwrap(),
+        ConfigScope::Profile,
+    );
+    assert_eq!(profile.pull_request_mcp_server, None);
+    assert_eq!(
+        refusal_set(&outcome.rejected),
+        BTreeSet::from([(
+            "pull_request_mcp_server".to_string(),
+            RepositoryKeyClass::Forbidden.as_str(),
+        )]),
+        "turning an already-on capability on is not a widening"
+    );
+}
+
+/// Spec 37 D8: an id that names no configured server is reported, never
+/// treated as unset (which would fall back to `gh`).
+#[test]
+fn an_unknown_pull_request_mcp_server_is_reported() {
+    use workspace_engine::PullRequestMcpServer;
+
+    let (unset, _) = load("pr-mcp-unset", "", "");
+    assert_eq!(
+        unset.pull_request_mcp_server(),
+        PullRequestMcpServer::NotConfigured
+    );
+    assert_eq!(unset.pull_request_mcp_server().problem(), None);
+
+    let (unknown, _) = load("pr-mcp-unknown", "pull_request_mcp_server=GitHub\n", "");
+    assert_eq!(
+        unknown.pull_request_mcp_server(),
+        PullRequestMcpServer::Unknown("github"),
+        "the id is normalised like every MCP server id"
+    );
+    let problem = unknown.pull_request_mcp_server().problem().unwrap();
+    assert!(problem.contains("`github`"), "{problem}");
+    assert!(problem.contains("no MCP server"), "{problem}");
+
+    let (known, _) = load(
+        "pr-mcp-known",
+        concat!(
+            "mcp_server.github.command=/usr/local/bin/github-mcp\n",
+            "pull_request_mcp_server=github\n",
+        ),
+        "",
+    );
+    match known.pull_request_mcp_server() {
+        PullRequestMcpServer::Configured(server) => assert_eq!(server.id, "github"),
+        other => panic!("expected the configured server, got {other:?}"),
+    }
+    assert_eq!(known.pull_request_mcp_server().problem(), None);
+    assert!(
+        known
+            .to_policy_text()
+            .contains("pull_request_mcp_server=github\n"),
+        "the user's choice is printed with the rest of the config"
+    );
+}
+
+#[test]
+fn allow_remote_writes_and_the_pull_request_server_are_capability_keys_with_human_names() {
+    for key in ["allow_remote_writes", "pull_request_mcp_server"] {
+        assert_eq!(
+            overlay_field_kinds()
+                .into_iter()
+                .find(|(field, _)| *field == key)
+                .map(|(_, kind)| kind),
+            Some(ConfigKeyKind::Capability),
+            "{key}"
+        );
+        assert!(workspace_engine::rule_label(key).is_some(), "{key}");
+    }
 }
 
 #[test]
@@ -1648,17 +1828,21 @@ struct ProfileRow {
 
 #[test]
 fn each_built_in_profile_resolves_to_its_table_row() {
-    let capabilities = |edits, access, browser, mutating_mcp, git_commits, git_branches, mcp| {
-        ProfileCapabilities {
-            allow_file_edits: edits,
-            command_access: access,
-            allow_browser_diagnostics: browser,
-            allow_mutating_mcp_tools: mutating_mcp,
-            allow_git_commits: git_commits,
-            allow_git_branches: git_branches,
-            mcp_enabled: mcp,
-        }
-    };
+    // Spec 37 D7 added `allow_remote_writes`, which every built-in but Full
+    // turns off; `remote` is that column.
+    let capabilities =
+        |edits, access, browser, mutating_mcp, git_commits, git_branches, remote, mcp| {
+            ProfileCapabilities {
+                allow_file_edits: edits,
+                command_access: access,
+                allow_browser_diagnostics: browser,
+                allow_mutating_mcp_tools: mutating_mcp,
+                allow_git_commits: git_commits,
+                allow_git_branches: git_branches,
+                allow_remote_writes: remote,
+                mcp_enabled: mcp,
+            }
+        };
     // context.md §3, over a permissive user config that turned edit approval off.
     let rows = [
         ProfileRow {
@@ -1666,6 +1850,7 @@ fn each_built_in_profile_resolves_to_its_table_row() {
             capabilities: capabilities(
                 false,
                 CommandAccess::None,
+                false,
                 false,
                 false,
                 false,
@@ -1678,21 +1863,48 @@ fn each_built_in_profile_resolves_to_its_table_row() {
         },
         ProfileRow {
             id: ProfileId::SafeLocal,
-            capabilities: capabilities(true, CommandAccess::Local, true, true, true, true, true),
+            capabilities: capabilities(
+                true,
+                CommandAccess::Local,
+                true,
+                true,
+                true,
+                true,
+                false,
+                true,
+            ),
             require_approval_for_file_edits: true,
             audit_retention_days: 90,
             checkpoint_retention_days: 90,
         },
         ProfileRow {
             id: ProfileId::Full,
-            capabilities: capabilities(true, CommandAccess::All, true, true, true, true, true),
+            capabilities: capabilities(
+                true,
+                CommandAccess::All,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+            ),
             require_approval_for_file_edits: false,
             audit_retention_days: 90,
             checkpoint_retention_days: 90,
         },
         ProfileRow {
             id: ProfileId::OfflinePrivate,
-            capabilities: capabilities(true, CommandAccess::Local, false, true, true, true, false),
+            capabilities: capabilities(
+                true,
+                CommandAccess::Local,
+                false,
+                true,
+                true,
+                true,
+                false,
+                false,
+            ),
             require_approval_for_file_edits: false,
             audit_retention_days: 7,
             checkpoint_retention_days: 7,
@@ -1701,7 +1913,7 @@ fn each_built_in_profile_resolves_to_its_table_row() {
     let fixture = profile_fixture("built-ins");
     assert_eq!(
         Config::default().profile_capabilities(),
-        capabilities(true, CommandAccess::All, true, true, true, true, true)
+        capabilities(true, CommandAccess::All, true, true, true, true, true, true)
     );
 
     for row in rows {
@@ -2246,6 +2458,10 @@ const ACCESS_TABLE: &[(&str, bool, [bool; 4])] = &[
     ("npm ci", false, [true, true, true, false]),
     // Allow Always cannot outrank a profile, at any level.
     ("npm ci", true, [true, true, true, false]),
+    // Spec 37 D9: `gh` reaches GitHub, so `local` excludes it like `curl`.
+    ("gh pr create --fill", false, [true, true, true, false]),
+    ("gh api repos/o/r/pulls", false, [true, true, true, false]),
+    ("gh pr list", false, [true, true, true, false]),
 ];
 
 #[test]
@@ -3969,6 +4185,54 @@ fn a_curl_command_names_the_network_keyword() {
             keyword: "curl".to_string()
         }]
     );
+}
+
+/// Spec 37 D9: a model-typed `gh` is a network command, matched by program
+/// name, so the text `gh` inside another word or argument changes nothing.
+#[test]
+fn a_gh_command_names_the_network_keyword_and_lookalikes_do_not() {
+    for command in [
+        "gh pr create --title t --body b",
+        "gh api repos/o/r/pulls",
+        "gh pr list",
+        "/opt/homebrew/bin/gh pr list",
+        "GH_PROMPT_DISABLED=1 gh pr create --fill",
+        "env gh pr list",
+    ] {
+        let classification = classify(command);
+        // The deciding cause; an absolute path also names itself as outside
+        // the repository.
+        assert_eq!(
+            classification.causes.first(),
+            Some(&ApprovalCause::Network {
+                keyword: "gh".to_string()
+            }),
+            "{command}: {:?}",
+            classification.causes
+        );
+        assert!(classification.may_use_network, "{command}");
+        assert_eq!(classification.risk, CommandRisk::High, "{command}");
+    }
+    // Chained: shell control is named first, and `local` still excludes it.
+    let chained = classify_under(CommandAccess::Local, "cd sub && gh pr create", false);
+    assert!(chained.blocked, "{:?}", chained.causes);
+
+    for command in ["ghost run", "light on", "echo gh", "cat ghost.txt"] {
+        let classification = classify(command);
+        assert!(
+            !classification
+                .causes
+                .iter()
+                .any(|cause| matches!(cause, ApprovalCause::Network { .. })),
+            "{command}: {:?}",
+            classification.causes
+        );
+        assert!(!classification.may_use_network, "{command}");
+        assert!(
+            !classify_under(CommandAccess::Local, command, false).blocked,
+            "{command} is not a network command"
+        );
+    }
 }
 
 #[test]

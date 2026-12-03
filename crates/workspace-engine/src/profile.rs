@@ -123,11 +123,16 @@ impl ProfileId {
                 // Branch mutation writes refs and can move the working tree
                 // (spec 36 §5.8).
                 allow_git_branches: Some(false),
+                // Pushing and pull requests write to a remote (spec 37 D7).
+                allow_remote_writes: Some(false),
                 ..ConfigOverlay::default()
             },
             ProfileId::SafeLocal => ConfigOverlay {
                 command_access: Some(CommandAccess::Local),
                 require_approval_for_file_edits: Some(true),
+                // `command_access=local` already means "no network"; a push or
+                // a pull request is the network by definition (spec 37 D7).
+                allow_remote_writes: Some(false),
                 ..ConfigOverlay::default()
             },
             ProfileId::Full => ConfigOverlay::default(),
@@ -135,6 +140,9 @@ impl ProfileId {
                 command_access: Some(CommandAccess::Local),
                 allow_browser_diagnostics: Some(false),
                 mcp_enabled: Some(false),
+                // Nothing leaves the machine, so no push and no pull request
+                // (spec 37 D7).
+                allow_remote_writes: Some(false),
                 audit_retention_days: Some(7),
                 checkpoint_retention_days: Some(7),
                 ..ConfigOverlay::default()
@@ -178,6 +186,9 @@ pub struct ProfileCapabilities {
     /// Spec 36 §5.8: whether this checkout may create, switch, or delete
     /// branches.
     pub allow_git_branches: bool,
+    /// Spec 37 D7: whether this checkout may push a branch or create a pull
+    /// request.
+    pub allow_remote_writes: bool,
     pub mcp_enabled: bool,
 }
 
@@ -381,6 +392,7 @@ pub fn split_profile_keys(overlay: ConfigOverlay) -> (ConfigOverlay, Vec<Rejecte
         allow_mutating_mcp_tools,
         allow_git_commits,
         allow_git_branches,
+        allow_remote_writes,
         git_branch_prefix,
         block_generated_secrets,
         audit_enabled,
@@ -422,6 +434,7 @@ pub fn split_profile_keys(overlay: ConfigOverlay) -> (ConfigOverlay, Vec<Rejecte
         mcp_enabled,
         mcp_server_allowlist,
         mcp_servers,
+        pull_request_mcp_server,
         mcp_deferral_ceiling_tokens,
         mcp_connect_timeout_ms,
         mcp_list_timeout_ms,
@@ -480,6 +493,9 @@ pub fn split_profile_keys(overlay: ConfigOverlay) -> (ConfigOverlay, Vec<Rejecte
         ("model_base_url", model_base_url.is_some()),
         ("model_api_key_env", model_api_key_env.is_some()),
         ("model_reasoning_level", model_reasoning_level.is_some()),
+        // Spec 37 D8: where a pull request is published and with whose token,
+        // beside the server definitions a profile may not carry either.
+        ("pull_request_mcp_server", pull_request_mcp_server.is_some()),
         // Spec 33 D6: timeouts control process and network behaviour, which a
         // profile may not set in either direction.
         ("mcp_connect_timeout_ms", mcp_connect_timeout_ms.is_some()),
@@ -699,6 +715,7 @@ pub fn split_profile_keys(overlay: ConfigOverlay) -> (ConfigOverlay, Vec<Rejecte
         allow_mutating_mcp_tools,
         allow_git_commits,
         allow_git_branches,
+        allow_remote_writes,
         audit_retention_days,
         checkpoint_retention_days,
         agent_max_task_tokens,

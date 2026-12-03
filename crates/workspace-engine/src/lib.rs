@@ -139,10 +139,10 @@ pub use config::{
     DEFAULT_CONTEXT_TOKEN_BUDGET, HookConfig, HookConfigOverlay, HookEvent, HookMode, HookReview,
     HookSource, LANGUAGE_SERVER_LANGUAGES, MAX_HOOK_TIMEOUT_MS, McpServerConfig,
     McpServerConfigOverlay, McpToolConfig, McpToolConfigOverlay, McpTransport, ModelProviderConfig,
-    ModelProviderConfigOverlay, OverlayOutcome, ProjectCheck, RejectedConfigKey,
-    RepositoryConfigReport, RepositoryKeyClass, builtin_context_window, builtin_token_defaults,
-    normalize_mcp_server_id, normalize_model_provider, normalize_model_reasoning_level,
-    overlay_field_kinds, parse_mcp_transport,
+    ModelProviderConfigOverlay, OverlayOutcome, ProjectCheck, PullRequestMcpServer,
+    RejectedConfigKey, RepositoryConfigReport, RepositoryKeyClass, builtin_context_window,
+    builtin_token_defaults, normalize_mcp_server_id, normalize_model_provider,
+    normalize_model_reasoning_level, overlay_field_kinds, parse_mcp_transport,
 };
 pub use context_manager::{
     CategoryUsage, CollectionSource, ContextBudget, ContextCategory, ContextItem, ContextKind,
