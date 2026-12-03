@@ -37,6 +37,7 @@ pub mod lsp;
 pub mod mcp;
 pub mod mcp_health;
 pub mod mcp_inventory;
+pub mod mcp_server;
 pub mod memory;
 pub mod mode;
 pub mod model;

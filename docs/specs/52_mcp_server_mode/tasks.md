@@ -52,7 +52,7 @@ D11, D12) are in [`context.md`](context.md).
 | Task | State | Durable result |
 |---|---|---|
 | 1 · `allow_mcp_server` capability (req 3, 9; D11) | Done 2026-12-03 | `allow_mcp_server` (default `true`) in `Config`, `ConfigOverlay` and `ProfileCapabilities`, printed by `Config::to_policy_text` (and so `config-show` and the CLI) and named in `rule_label`; restrict-only in the merge beside `allow_git_branches` and carried by `split_profile_keys`, so a repository or profile can deny it and never grant it. `Some(false)` in OfflinePrivate only, with a comment citing this spec: content read through the server can leave through the client's model; ReadOnly, SafeLocal and Full keep the default. Docs: `docs/CONFIGURATION.md` row for the key (required by `config_reference`, and the only file outside the task's list). Tests: profile table gains a `server` column; a weakening case joins `every_capability_key_resists_weakening_from_repository_scope`; deny/grant and the policy text; a user `false` survives Full, which leaves it unset; `allow_mcp_servers` is reported as an unparsable repository key rather than accepted. Checks: `cargo clippy -p workspace-engine -p damaian-cli --all-targets --locked -- -D warnings` clean; `cargo nextest run -p workspace-engine --lib --test permission_profiles --test repository_config_trust --test config_reference`: 1011 passed, 7 skipped; `scripts/quality-gate.sh fmt node lint typos deny` ok; `npm run specs:check -- --strict` passed. Workspace clippy and tests are left to CI. |
-| 2 · Stdio JSON-RPC server core (req 1, 5; D12) | Not started | |
+| 2 · Stdio JSON-RPC server core (req 1, 5; D12) | Done 2026-12-03 | `crates/workspace-engine/src/mcp_server/{mod.rs,protocol.rs}`: `serve<R: BufRead, W: Write, H: ToolHandler>(reader, &mut writer, &mut handler) -> io::Result<()>` reads one JSON-RPC 2.0 message per line, ignores blank lines, caps a line at `MAX_LINE_BYTES` (1 MiB, newline excluded; a longer line is answered `-32600` with a null id and discarded unparsed), answers `-32700` for malformed JSON, `-32600` for an invalid envelope or params, `-32601` for every request method except `initialize`, `ping`, `tools/list`, `tools/call`, and never answers a notification (no id) of any method. `initialize` negotiates the client's version when it is in `SUPPORTED_PROTOCOL_VERSIONS` (`2025-06-18`, `2025-03-26`, `2024-11-05`), else `PROTOCOL_VERSION` (`2025-06-18`, now `pub` in `mcp.rs` so the server reuses it), answers `capabilities: { tools: { listChanged: false } }` and `serverInfo`, and hands `clientInfo.name` redacted then truncated to 80 chars to `ToolHandler::initialized`. `tools/call` before `initialize` is `-32600`; a missing name or non-object arguments are `isError: true` results; a handler `CallOutcome::Error` is a result, never a protocol error. Trait: `list(&self) -> Vec<ServedTool>`, `call(&mut self, name, arguments: Value) -> CallOutcome`, default `initialized(&mut self, name)` and default `redact(&self, text)` using `SecretScanner::default()`; `ServedTool` adds `annotations.readOnlyHint: true` on the way out because every served tool is read-only. Tests in `tests/mcp_server.rs` (16, all pass) cover the handshake and version fallback, redaction then truncation, the list shape, a call round trip and a failure result, each error code, invalid UTF-8, the 1 MiB boundary and oversized discard, notification silence, the five unadvertised capabilities (`roots/list`, `resources/list`, `prompts/list`, `sampling/createMessage`, `completion/complete`) as `-32601`, exact out-of-order id echo, and clean EOF including a partial final message. Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings` clean; `cargo nextest run -p workspace-engine --test mcp_server`: 16 passed; `scripts/quality-gate.sh fmt node lint typos deny` ok; `npm run specs:check -- --strict` passed. Workspace clippy and tests are left to CI. Deviations: made `crate::mcp::PROTOCOL_VERSION` public (a one-line visibility change outside the task's file list) instead of repeating the literal; added the default `initialized` and `redact` trait hooks so the protocol layer can hand over the client name and a configured handler can add the repository's secret patterns; chose `-32600` for an oversized line because the task named no code. Task 3: implement `ToolHandler` in this module; `list` supplies the schemas unchanged and the protocol adds only `readOnlyHint`; `call` receives a JSON object and must return `CallOutcome::Error` for refusals; this layer holds no session, audit or profile state beyond the `initialized` boolean and the client name passed to the handler. |
 | 3 · The computed read set and its dispatch (req 2–4; D2, D4, D7, D8) | Not started | |
 | 4 · `repository_map` and `find_symbol` (req 10; D10) | Not started | |
 | 5 · Server sessions and audit (req 6, 7; D5, D6) | Not started | |
@@ -84,7 +84,7 @@ repository-config integration tests.
 
 ## Task 2 · Stdio JSON-RPC server core (req 1, 5; D12)
 
-- [ ] New module `crates/workspace-engine/src/mcp_server/` (`mod.rs`,
+- [x] New module `crates/workspace-engine/src/mcp_server/` (`mod.rs`,
       `protocol.rs`) with `serve<R: BufRead, W: Write>(reader, writer,
       handler)`: one JSON-RPC 2.0 message per line; a 1 MiB line cap (an
       oversized line gets an error response and is discarded unparsed);
@@ -93,16 +93,16 @@ repository-config integration tests.
       `tools/call`; notifications (`notifications/initialized`,
       `notifications/cancelled`, anything else) are accepted and never
       answered. EOF ends the loop cleanly.
-- [ ] `initialize`: negotiates the protocol version (the client's when this
+- [x] `initialize`: negotiates the protocol version (the client's when this
       server supports it, else the client half's `2025-06-18`), answers
       `capabilities: { tools: { listChanged: false } }` and `serverInfo`, and
       hands `clientInfo.name` (redacted, truncated to 80 chars) to the handler.
       `tools/call` before `initialize` is an error.
-- [ ] A `ToolHandler` trait (`list() -> Vec<ServedTool>`, `call(name,
+- [x] A `ToolHandler` trait (`list() -> Vec<ServedTool>`, `call(name,
       arguments) -> CallOutcome`) so the protocol layer knows no tool; a tool
       failure is a result with `isError: true`, never a protocol error. The
       server never writes a request to the client.
-- [ ] Tests over in-memory pipes with a stub handler: handshake and version
+- [x] Tests over in-memory pipes with a stub handler: handshake and version
       negotiation; list and call round trip; each error code; oversized line;
       a notification gets no response; `roots/list`, `resources/list`,
       `prompts/list`, `sampling/createMessage` and `completion/complete` are

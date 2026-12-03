@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 /// Protocol revision we advertise in `initialize`. Servers negotiate down if
 /// they only speak an older one.
-const PROTOCOL_VERSION: &str = "2025-06-18";
+pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
 /// Health of one MCP server within this session (spec 33 §5.3, context D5).
 /// Held in memory by [`crate::mcp_health`], keyed by repository and server,
