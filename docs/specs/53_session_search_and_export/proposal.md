@@ -20,7 +20,7 @@ Related implementation specs:
 (owns the thread header a search entry point sits in; placement superseded by
 [#58](../58_header_repo_bar_and_menus/proposal.md), which moved search to the
 sidebar header and export into the session ⋮ menus),
-[`52_mcp_server_mode.md`](../52_mcp_server_mode.md) (creates sessions this must not
+[`52_mcp_server_mode/proposal.md`](../52_mcp_server_mode/proposal.md) (creates sessions this must not
 mix into the user's own).
 
 ## 1. Motivation
@@ -80,7 +80,7 @@ storage, not new storage.
    content is not. An export states that it was redacted.
 6. Searching and exporting are read-only: no session is modified, and no export
    leaves the machine on its own.
-7. Sessions created by [MCP server mode](../52_mcp_server_mode.md) are excluded
+7. Sessions created by [MCP server mode](../52_mcp_server_mode/proposal.md) are excluded
    from the user's search and session list by default.
 
 ## 4. Non-goals
@@ -188,7 +188,7 @@ establish.
 
 ### 5.6 Server-mode sessions
 
-[Spec 52](../52_mcp_server_mode.md) opens a session per server process so its reads
+[Spec 52](../52_mcp_server_mode/proposal.md) opens a session per server process so its reads
 are attributable. Those are machine activity and would swamp a human's session
 list, so the session record carries its origin and the default filter excludes
 anything that is not a user session. A control shows them, because "what did

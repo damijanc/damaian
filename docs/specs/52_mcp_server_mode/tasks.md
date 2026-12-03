@@ -1,0 +1,312 @@
+# Spec 52 tasks
+
+**Started:** not yet (planned 2026-12-03)
+
+Implementation plan for [`proposal.md`](proposal.md). The code survey, the
+owner's decisions (D1, D4, D5, D10) and the design decisions (D2, D3, D6–D9,
+D11, D12) are in [`context.md`](context.md).
+
+## Global constraints
+
+- One task, one session (AGENTS.md).
+- **Security boundaries hold.** The server is read-only: it never writes to the
+  repository, runs no command (no hook, no language server, no MCP server, no
+  `curl`), starts no turn and calls no model. The exposed set is computed —
+  read-only (`action_effect`, D2) ∩ profile-permitted ∩ `allow_mcp_server` ∩
+  not matched by a `before_tool` hook — and no setting can add a tool to it. The
+  repository is fixed at launch; a client reaches only that repository and the
+  worktrees git has registered for it, under spec 60's rules. Every returned
+  text and every audited value goes through `SecretScanner`; every path through
+  `PathPolicy`. There are no approvals, so nothing that needs one is reachable.
+- **Client input is data.** Arguments, `clientInfo` and any other client text
+  are values: redacted before they are stored or audited, never placed in a
+  prompt, never used to pick a repository, profile or configuration value.
+- **Repository config only tightens.** `allow_mcp_server` is restrict-only from
+  repository and profile scope, with an explicit overlay classification (no
+  wildcard).
+- **The server is passive at launch (D9).** No data-directory migration, no
+  orphan sweep, no Keychain access, nothing but protocol on stdout.
+- **No network, no real client in automated tests.** Tests drive the protocol
+  over in-memory pipes or the built `damaian` binary with a temporary
+  `DAMAIAN_DATA_DIR`; semantic search tests never download a model. A test
+  that needs a real MCP client or the user's checkout is `#[ignore]` with a doc
+  comment saying how to run it. Agents never push and never build a release.
+- **Order (file overlap).** Tasks run in number order, one at a time.
+  - Task 1 edits `config.rs` and `profile.rs`, which spec 37 Task 1 also
+    edits: never run the two at once.
+  - Tasks 3 and 4 edit `chat/` (visibility and thin wrappers only): they
+    never run beside another spec's `chat/` task (the README's pairing rule),
+    including spec 37 Task 7.
+  - Task 5 edits `session.rs`: it does not run beside another spec's task that
+    edits `session.rs`.
+  - Task 7 edits `app.js` and `style.css`: it waits until spec 37 Task 6 is
+    done, or until no other spec's task holds those files.
+  - Tasks 2, 6 and 8 touch no file another in-flight spec holds today.
+- **Checks:** scoped checks per task, listed in each task. The workspace
+  clippy and test suite stay with CI (AGENTS.md).
+- **UI changes** are checked in the running app with
+  `serves_the_ui_for_manual_inspection` on its own port
+  (`DAMAIAN_UI_INSPECTION_PORT`, never 4765) and its own data directory,
+  stopped by PID. Never write to the user's data directory.
+
+| Task | State | Durable result |
+|---|---|---|
+| 1 · `allow_mcp_server` capability (req 3, 9; D11) | Not started | |
+| 2 · Stdio JSON-RPC server core (req 1, 5; D12) | Not started | |
+| 3 · The computed read set and its dispatch (req 2–4; D2, D4, D7, D8) | Not started | |
+| 4 · `repository_map` and `find_symbol` (req 10; D10) | Not started | |
+| 5 · Server sessions and audit (req 6, 7; D5, D6) | Not started | |
+| 6 · `damaian mcp-serve` (req 1, 2, 8; D1, D9) | Not started | |
+| 7 · Server sessions in the desktop app (req 7) | Not started | |
+| 8 · Bundle the CLI in the app (req 11; D1) | Not started | |
+| 9 · Documentation, client check and close-out (req 12) | Not started | |
+
+## Task 1 · `allow_mcp_server` capability (req 3, 9; D11)
+
+- [ ] `allow_mcp_server: bool` in `Config`, `ConfigOverlay` and
+      `ProfileCapabilities`; default `true`. Restrict-only from repository and
+      profile scope, classified explicitly beside `allow_git_branches`; a
+      repository overlay setting it to `true` over a `false` is refused and
+      appears in `RepositoryConfigReport`.
+- [ ] Built-in profiles: `Some(false)` in OfflinePrivate, with a comment citing
+      this spec (content read through the server can leave through the
+      client's model). ReadOnly, SafeLocal and Full keep the default.
+- [ ] `config-show` / the policy text prints it with the other capabilities.
+- [ ] Tests: profile values; the restrict-only refusal and its report; user
+      config `false` wins over a profile that leaves it unset; an unknown
+      repository key near the name (`allow_mcp_servers`) is reported, not
+      silently accepted.
+
+Files: `crates/workspace-engine/src/{config.rs,profile.rs}` and their tests.
+Checks: `cargo clippy -p workspace-engine -p damaian-cli --all-targets --locked -- -D warnings`;
+`cargo nextest run -p workspace-engine --lib` plus the profile and
+repository-config integration tests.
+
+## Task 2 · Stdio JSON-RPC server core (req 1, 5; D12)
+
+- [ ] New module `crates/workspace-engine/src/mcp_server/` (`mod.rs`,
+      `protocol.rs`) with `serve<R: BufRead, W: Write>(reader, writer,
+      handler)`: one JSON-RPC 2.0 message per line; a 1 MiB line cap (an
+      oversized line gets an error response and is discarded unparsed);
+      `-32700` for malformed JSON, `-32600` for an invalid request, `-32601`
+      for any method other than `initialize`, `ping`, `tools/list`,
+      `tools/call`; notifications (`notifications/initialized`,
+      `notifications/cancelled`, anything else) are accepted and never
+      answered. EOF ends the loop cleanly.
+- [ ] `initialize`: negotiates the protocol version (the client's when this
+      server supports it, else the client half's `2025-06-18`), answers
+      `capabilities: { tools: { listChanged: false } }` and `serverInfo`, and
+      hands `clientInfo.name` (redacted, truncated to 80 chars) to the handler.
+      `tools/call` before `initialize` is an error.
+- [ ] A `ToolHandler` trait (`list() -> Vec<ServedTool>`, `call(name,
+      arguments) -> CallOutcome`) so the protocol layer knows no tool; a tool
+      failure is a result with `isError: true`, never a protocol error. The
+      server never writes a request to the client.
+- [ ] Tests over in-memory pipes with a stub handler: handshake and version
+      negotiation; list and call round trip; each error code; oversized line;
+      a notification gets no response; `roots/list`, `resources/list`,
+      `prompts/list`, `sampling/createMessage` and `completion/complete` are
+      `-32601`; out-of-order ids are echoed exactly; EOF mid-stream exits
+      without a panic.
+
+Files: `crates/workspace-engine/src/{mcp_server/,lib.rs}`,
+`crates/workspace-engine/tests/mcp_server.rs` (new).
+Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`;
+`cargo nextest run -p workspace-engine --test mcp_server`.
+
+## Task 3 · The computed read set and its dispatch (req 2–4; D2, D4, D7, D8)
+
+- [ ] In `chat/`, only what the server needs, without changing agent
+      behaviour: a `pub(crate)` function returning the in-app tool definitions
+      whose decoded action is `ActionEffect::ReadOnly` (derived by decoding,
+      not by a name list), a `pub(crate)` decode entry over
+      `tool_action_from_call`, and a `pub(crate)` `ChatEngine` method that
+      refuses any non-`ReadOnly` action and otherwise calls
+      `dispatch_read_only_action`. A doc comment on `action_effect` says it now
+      decides what MCP server mode exposes.
+- [ ] `mcp_server/catalogue.rs`: the exposed set = candidates ∩
+      `profile_permits` for the repository's effective profile ∩
+      `allow_mcp_server` ∩ not matched by an enabled `before_tool` hook for the
+      repository. Served with the in-app schemas (including `worktree`, D4)
+      and `annotations: { readOnlyHint: true }`.
+- [ ] Dispatch: decode → refuse if not in the set (by decoded action, not by
+      name) → dispatch; the result text is what the agent would see.
+- [ ] Semantic search never downloads (D8): a load-only-if-present path for
+      the embedding model; without the model, fall back to the index's own
+      ranking with a one-line note in the result.
+- [ ] Tests: the exposed names equal a pinned list (the eight in-app reads),
+      and the test's failure message says to review a new read-only tool for
+      server exposure before adding it; every write-class, turn-shaping,
+      notes, fetch, web and MCP tool name is absent, and calling one by name
+      is refused; a path outside the repository returns the in-app refusal
+      text; `../` and an absolute path are refused; an unregistered
+      `worktree` returns spec 60's refusal naming the reachable worktrees, a
+      registered one is read; a seeded secret is redacted in `read_file`,
+      `search_content` and `read_git_diff`; a restricted path is refused; a
+      `before_tool` hook matching `read_file` removes it from the list;
+      `allow_mcp_server = false` yields an empty set; semantic mode with no
+      model on disk falls back without network (no download attempted).
+
+Files: `crates/workspace-engine/src/chat/{tools.rs,tool_definitions.rs,tool_decoding.rs,actions.rs}`
+(visibility and thin wrappers only), `crates/workspace-engine/src/mcp_server/catalogue.rs`,
+`crates/workspace-engine/src/{vector_index.rs,embeddings.rs}` (load-only path),
+`crates/workspace-engine/tests/mcp_server.rs`.
+Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`;
+`cargo nextest run -p workspace-engine --test mcp_server --lib`;
+`cargo run -p eval-harness -- run --tier deterministic` (the agent's tool
+dispatch is touched).
+
+## Task 4 · `repository_map` and `find_symbol` (req 10; D10)
+
+- [ ] A `ServerOnlyTool` enum (`RepositoryMap`, `FindSymbol { query, limit }`)
+      with an exhaustive classification `match`, schemas and decoding in
+      `mcp_server/`. `find_symbol` takes `query` and an optional `limit`
+      (capped as the CLI caps it).
+- [ ] Dispatch through `WorkspaceEngine::repository_map` and `find_symbols` —
+      never `symbol_search`, `symbol_references` or anything that touches
+      `LanguageServerHub`. Text output (engine-side formatting; the CLI's
+      formatters may move into the engine if that avoids a duplicate) goes
+      through `SecretScanner`.
+- [ ] Both join the computed set under the same narrowing as Task 3; the
+      pinned list gains the two names.
+- [ ] Tests: a map and a symbol match from a fixture repository; a symbol
+      whose source line holds a seeded secret is redacted; with a
+      `language_server.<language>` configured to a fake executable that writes
+      a marker file, neither tool starts it (marker absent); a restricted file's
+      symbols are not returned.
+
+Files: `crates/workspace-engine/src/{mcp_server/,workspace_engine.rs (formatting only, if moved)}`,
+`crates/damaian-cli/src/main.rs` (only if its formatters move),
+`crates/workspace-engine/tests/mcp_server.rs`.
+Checks: `cargo clippy -p workspace-engine -p damaian-cli --all-targets --locked -- -D warnings`;
+`cargo nextest run -p workspace-engine --test mcp_server`.
+
+## Task 5 · Server sessions and audit (req 6, 7; D5, D6)
+
+- [ ] `SessionStore::create_session_with_origin` (or an origin parameter);
+      `"mcp_server"` sessions titled for the client. Created on the first
+      `tools/call` of a connection, with one task for the connection; the
+      task is finished when the connection ends cleanly.
+- [ ] Each call recorded in that session as the agent's tool rounds are (a
+      summary line and the redacted result, through the existing message
+      events); record in proposal §7 whether a new message kind was needed.
+- [ ] `ArchivedFilter`'s neighbour: an origin filter for `list_sessions_filtered`
+      whose default admits `"user"` only; every existing caller keeps its
+      current result.
+- [ ] Audit: `mcp_server_call` per call (tool, redacted arguments, outcome,
+      session, task, `transport: "stdio"`, pid, client name);
+      `mcp_server_started` (repository id, pid, exposed tool names, refused
+      repository keys) and `mcp_server_stopped`.
+- [ ] Crash recovery: a server task left open by a killed server is not
+      reported as interrupted user work (read tools leave no dangling action
+      marker; prove it with a test rather than assuming).
+- [ ] Tests: a list-only connection creates no session; a call creates one
+      `mcp_server` session with the call recorded; it is absent from the default
+      list and from search, present with the filter; audit events carry the
+      tags and no unredacted argument (seeded fake secret in an argument); a
+      killed server leaves no recovery card.
+
+Files: `crates/workspace-engine/src/{session.rs,mcp_server/,recovery.rs (only if needed)}`,
+`crates/workspace-engine/tests/mcp_server.rs`.
+Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`;
+`cargo nextest run -p workspace-engine --test mcp_server --test session_origin --test session_search_export --test crash_recovery`.
+
+## Task 6 · `damaian mcp-serve` (req 1, 2, 8; D1, D9)
+
+- [ ] `damaian mcp-serve --repository <path>` (a `mcp_serve.rs` module in the
+      CLI). `main` recognises it before `verify_data_dir_schema` and
+      `start_process_cleanup`: it checks the schema without migrating
+      (refusing with the version found unless current), runs no sweep, and
+      installs no shutdown handler beyond a clean exit.
+- [ ] Builds the engine from `Config::load_for_repository_reporting` without
+      resolving model credentials or touching the Keychain; canonicalises the
+      repository through `PathPolicy::canonical_root`; stops before
+      `initialize` with a stderr message and non-zero exit when
+      `allow_mcp_server` is off or the root is not allowed; prints refused
+      repository keys to stderr.
+- [ ] Wires stdin/stdout into Task 2's `serve` with the Task 3–5 handler. A
+      guard (test) that nothing else writes to stdout during a session.
+- [ ] `usage()` lists the subcommand.
+- [ ] Tests (spawning the built binary, `CARGO_BIN_EXE_damaian`, with a
+      temporary `DAMAIAN_DATA_DIR` and fixture repository, as
+      `tests/data_schema_refusal.rs` already does): handshake, list,
+      a file read and a search end to end; every stdout line parses as
+      JSON-RPC; an outdated schema marker is refused and left unmigrated;
+      `allow_mcp_server = false` and a repository outside `allowed_roots` exit
+      before `initialize`; no protocol message changes repository, profile or
+      configuration (config files byte-identical after a session that sends
+      `roots`, unknown methods and unknown tools); a server and an in-process
+      engine writing a user session to the same data directory run at once
+      with both logs and the audit log parseable afterwards.
+
+Files: `crates/damaian-cli/src/{main.rs,mcp_serve.rs}`,
+`crates/damaian-cli/tests/mcp_serve.rs` (new).
+Checks: `cargo clippy -p damaian-cli -p workspace-engine --all-targets --locked -- -D warnings`;
+`cargo nextest run -p damaian-cli`.
+
+## Task 7 · Server sessions in the desktop app (req 7)
+
+- [ ] The shell's session list route passes the origin filter: `mcp_server`
+      sessions are hidden by default and returned with an explicit parameter.
+- [ ] The session sidebar gets a "Show MCP server sessions" toggle (off by
+      default, remembered like other list toggles).
+- [ ] A server session opens read-only: its calls render with the existing
+      rows, a one-line header says which client read the repository through
+      MCP server mode, and there is no composer, mode picker or turn action.
+      The route that starts a turn refuses an `mcp_server` session.
+- [ ] Style-guide specimen for the server-session header.
+- [ ] Live check on the inspection harness with a seeded server session:
+      hidden by default, shown with the toggle, no composer, a typed message
+      cannot be sent.
+
+Files: `crates/desktop-shell/src/{session_api.rs,routes.rs,json.rs}`,
+`crates/desktop-shell/static/{app.js,style.css}`, `docs/ui-style-guide.html`,
+route tests and the harness seed in `crates/desktop-shell/src/tests.rs`.
+Checks: `cargo clippy -p desktop-shell --all-targets --locked -- -D warnings`;
+`cargo nextest run -p desktop-shell`; `scripts/quality-gate.sh node lint`.
+
+## Task 8 · Bundle the CLI in the app (req 11; D1)
+
+- [ ] The DMG workflow builds `damaian` (`-p damaian-cli --release`, target
+      `aarch64-apple-darwin`) before the Tauri build and places it where
+      Tauri's `externalBin` expects it (`binaries/damaian-aarch64-apple-darwin`).
+- [ ] Add `externalBin` without breaking ordinary builds: first check whether
+      `tauri-build` fails a plain `cargo build -p desktop-app` when the sidecar
+      file is missing. If it does, put `externalBin` in a bundle-only config
+      merged by the DMG workflow (`tauri build --config …`) rather than in
+      `tauri.conf.json`, so `cargo clippy --workspace` in CI never needs the
+      binary. Record which in the progress row.
+- [ ] The workflow's verification lists `Contents/MacOS/damaian`, checks it is
+      signed with the app's identity, and the existing
+      `codesign --verify --deep --strict` still passes.
+- [ ] `docs/DEVELOPMENT.md` (Build a macOS DMG): the extra build step for a
+      local DMG.
+- [ ] The built-binary path is git-ignored.
+
+Files: `crates/desktop-app/{tauri.conf.json or a bundle-only config}`,
+`.github/workflows/macos-dmg.yml`, `.gitignore`, `docs/DEVELOPMENT.md`.
+Checks: `cargo clippy -p desktop-app --all-targets --locked -- -D warnings`
+(proves ordinary builds still work); `scripts/quality-gate.sh typos`. The
+bundle itself is verified by the owner's DMG workflow run, recorded in the
+progress row; agents do not build or publish a release.
+
+## Task 9 · Documentation, client check and close-out (req 12)
+
+- [ ] `docs/USER_GUIDE.md`, `docs/TROUBLESHOOTING.md` and `SECURITY.md` per
+      proposal §5.9, including a client configuration example with the
+      bundled path `/Applications/Damaian.app/Contents/MacOS/damaian` and the
+      `--repository` argument.
+- [ ] Client check (owner, context Q2): connect one or two real MCP clients to
+      a scratch repository with a seeded fake secret; read a file, search,
+      the map and a symbol; confirm the secret is redacted, a path outside the
+      repository is refused, and the calls show in the hidden session and the
+      audit log. Record clients and any non-portable behaviour in proposal §7.
+- [ ] Proposal §7 implementation notes (D2's marker, the semantic fallback,
+      server-session rendering).
+- [ ] Record context Q1 (symbol references) and Q3 (service audit actors) in
+      OBSERVATIONS if still open.
+- [ ] Close out: Status, the README row, **What to build next**, the
+      CHANGELOG `Unreleased` line, every `Depends on:` naming this spec,
+      `npm run specs:check -- --strict`.
+
+Checks: `scripts/quality-gate.sh fmt node lint typos deny`.

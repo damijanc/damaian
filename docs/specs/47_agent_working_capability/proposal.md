@@ -162,7 +162,7 @@ start from a position rather than a blank page.
 | `search_content` | `pattern`, `path_glob?`, `max_matches?` | `path:line:text`, capped, stating what was cut |
 | `edit_file` | `path`, `old_text`, `new_text`, `summary` | A reviewable patch, or a refusal |
 
-`list_directory` is named to match [#52](../52_mcp_server_mode.md) §5.2, which
+`list_directory` is named to match [#52](../52_mcp_server_mode/proposal.md) §5.2, which
 already commits to exposing it and a ranged `read_file` over the MCP server. A
 different name here would have made that spec wrong.
 

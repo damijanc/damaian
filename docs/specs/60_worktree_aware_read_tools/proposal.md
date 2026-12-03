@@ -30,7 +30,7 @@ tool surface this extends),
 [`59_exploration_round_allowance`](../59_exploration_round_allowance/proposal.md)
 (reads made through these tools count as exploration rounds; not a
 prerequisite — this spec is useful without it, and #59 is more useful with this),
-[`52_mcp_server_mode.md`](../52_mcp_server_mode.md) (exposes `list_directory`,
+[`52_mcp_server_mode/proposal.md`](../52_mcp_server_mode/proposal.md) (exposes `list_directory`,
 `read_git_status` and `read_git_diff` and must decide whether it exposes the
 new argument).
 

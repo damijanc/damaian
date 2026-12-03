@@ -300,7 +300,7 @@ session's own checkout, `bare`, `prunable`, `does not exist on disk`, and
 exclusion, output bounds with the cut reported, no `core.fsmonitor`/ext-diff/
 textconv, no `index.lock` (`--no-optional-locks`,
 `diff.autoRefreshIndex=false`), and `base`/`paths` validated and passed after
-`--end-of-options`/`--`. `docs/specs/52_mcp_server_mode.md` records that the
+`--end-of-options`/`--`. `docs/specs/52_mcp_server_mode/proposal.md` records that the
 read tools now take `worktree` and that #52 must decide whether its server
 exposes it (recorded, not decided). #64's dependency on #60 was already correct
 — it says the read tools are merged and requirement 5 shipped — and needed no
@@ -428,7 +428,7 @@ Each one names the task that owns it.
 | `crates/workspace-engine/src/mode.rs` | Two arms and one widened pattern (Tasks 3, 4) |
 | `crates/workspace-engine/tests/worktree_reads.rs` | **New (Task 1).** Grows with every task |
 | `crates/eval-harness/scenarios/worktree_survey.toml`, fixture | **New (Task 5)** |
-| `docs/USER_GUIDE.md`, `docs/TROUBLESHOOTING.md`, `SECURITY.md`, `docs/specs/52_mcp_server_mode.md`, `docs/specs/64_read_only_command_boundary.md` | Task 6 |
+| `docs/USER_GUIDE.md`, `docs/TROUBLESHOOTING.md`, `SECURITY.md`, `docs/specs/52_mcp_server_mode/proposal.md`, `docs/specs/64_read_only_command_boundary.md` | Task 6 |
 
 ## Interfaces
 
