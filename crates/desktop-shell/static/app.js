@@ -14024,7 +14024,7 @@ function createQuestionCard(question, questionRepo, { answered = null, onAnswer 
             markMessageTurnStop(assistantMessage, payload);
           },
           error(payload) {
-            streamError = new Error(payload.error || "Answer failed");
+            streamError = resumeFailure(payload, "Answer failed");
           },
         },
       );
@@ -14036,9 +14036,17 @@ function createQuestionCard(question, questionRepo, { answered = null, onAnswer 
       setComposerBusy();
     }
     if (streamError) {
-      // The card stays open: the engine puts the pause back on a refusal, so a
-      // second attempt is still the same question rather than a new one.
       renderChatMessageError(assistantMessage, streamError);
+      if (streamError.decisionSpent) {
+        // The engine recorded the answer before the turn failed, so the
+        // question is answered (observation 21).
+        settle(value);
+        status.hidden = false;
+        status.textContent = spentDecisionText("Answered.", streamError);
+        return;
+      }
+      // The engine puts the pause back on a refusal, so a second attempt is
+      // still the same question rather than a new one.
       status.textContent = streamError.message;
       setDisabled(false);
       return;
@@ -14215,7 +14223,7 @@ function createFetchApproval(proposal, proposalRepo, sessionId = currentSessionI
             markMessageTurnStop(assistantMessage, payload);
           },
           error(payload) {
-            streamError = new Error(payload.error || "The fetch decision failed");
+            streamError = resumeFailure(payload, "The fetch decision failed");
           },
         },
       );
@@ -14227,9 +14235,15 @@ function createFetchApproval(proposal, proposalRepo, sessionId = currentSessionI
       setComposerBusy();
     }
     if (streamError) {
+      renderChatMessageError(assistantMessage, streamError);
+      if (streamError.decisionSpent) {
+        // Decided before the turn failed: the card stays decided
+        // (observation 21).
+        status.textContent = spentDecisionText(`${settledText}.`, streamError);
+        return;
+      }
       // The engine puts the pause back on a refusal, so a second attempt is
       // still the same decision rather than a new one.
-      renderChatMessageError(assistantMessage, streamError);
       status.textContent = streamError.message;
       setDisabled(false);
       return;
@@ -15738,7 +15752,7 @@ function createContextReview(review, reviewRepo) {
             markMessageTurnStop(assistantMessage, payload);
           },
           error(payload) {
-            streamError = new Error(payload.error || "Context decision failed");
+            streamError = resumeFailure(payload, "Context decision failed");
           },
         },
       );
@@ -15749,6 +15763,18 @@ function createContextReview(review, reviewRepo) {
     }
     if (streamError) {
       renderChatMessageError(assistantMessage, streamError);
+      if (streamError.decisionSpent) {
+        // Decided before the turn failed: the card stays decided
+        // (observation 21).
+        currentContextReview = null;
+        contextReviewCards.delete(review.proposalId);
+        closeContextPanel();
+        output.textContent = spentDecisionText(
+          decision === "send" ? "Sent the reviewed context." : "Declined.",
+          streamError,
+        );
+        return;
+      }
       // The review is put back by the engine on a refusal, so the card stays
       // answerable.
       reviewButton.disabled = false;
@@ -15821,6 +15847,7 @@ function createRoundBudgetOffer(proposal, proposalRepo) {
     const indicator = startTurnIndicator(assistantMessage);
     let assistantText = "";
     let streamError = null;
+    let decisionSpent = false;
     try {
       await streamResumeRoundBudgetRequest(
         {
@@ -15862,6 +15889,7 @@ function createRoundBudgetOffer(proposal, proposalRepo) {
           },
           error(payload) {
             streamError = payload.error || "The round-budget decision failed";
+            decisionSpent = resumeFailure(payload, streamError).decisionSpent;
           },
         },
       );
@@ -15871,7 +15899,15 @@ function createRoundBudgetOffer(proposal, proposalRepo) {
     } finally {
       indicator.finish("failed");
     }
-    if (streamError) {
+    if (streamError && decisionSpent) {
+      // Decided before the turn failed: the card stays decided
+      // (observation 21).
+      updateChatMessage(assistantMessage, streamError);
+      output.textContent = spentDecisionText(
+        decision === "continue" ? "Continued." : "Answering now.",
+        new Error(streamError),
+      );
+    } else if (streamError) {
       updateChatMessage(assistantMessage, streamError);
       output.textContent = streamError;
       answerButton.disabled = false;
@@ -16222,7 +16258,7 @@ function createPlanReview(
             markMessageTurnStop(assistantMessage, payload);
           },
           error(payload) {
-            streamError = new Error(payload.error || "Plan decision failed");
+            streamError = resumeFailure(payload, "Plan decision failed");
           },
         },
       );
@@ -16235,9 +16271,21 @@ function createPlanReview(
       // The bubble is the failure's record; the caller's toast goes away. A
       // failure before the engine took the pause (no model key, say) leaves
       // the review answerable, so the card is too; the typed answer stays.
+      // One after it stays decided (observation 21).
       renderChatMessageError(assistantMessage, streamError);
-      setControlsDisabled(false);
-      output.hidden = true;
+      if (streamError.decisionSpent) {
+        output.textContent = spentDecisionText(
+          approved
+            ? "Plan approved."
+            : changesText
+              ? "Asked for a revised plan."
+              : "Plan declined.",
+          streamError,
+        );
+      } else {
+        setControlsDisabled(false);
+        output.hidden = true;
+      }
       throw streamError;
     }
     output.textContent = approved
@@ -17384,7 +17432,7 @@ function createCommandApprovalPreview(
             markMessageTurnStop(assistantMessage, payload);
           },
           error(payload) {
-            streamError = new Error(payload.error || "Command resume failed");
+            streamError = resumeFailure(payload, "Command resume failed");
           },
         },
       );
@@ -17434,6 +17482,22 @@ function createCommandApprovalPreview(
     if (overflowButton) overflowButton.disabled = false;
   }
 
+  // A decision the engine already took stays decided: the action ran (or was
+  // declined), and only the turn after it failed (observation 21).
+  function showFailure(error, approved) {
+    if (error.decisionSpent) {
+      const subject = isBrowserDiagnostic ? "Diagnostic" : "Command";
+      output.textContent = spentDecisionText(
+        `${subject} ${approved ? "approved" : "rejected"}.`,
+        error,
+      );
+    } else {
+      restoreActions();
+      output.textContent = error.message;
+    }
+    toast(error.message);
+  }
+
   // Shared by both overflow grants. Their handlers were previously identical
   // apart from the options and the toast.
   async function runWithGrant(options, successToast) {
@@ -17441,9 +17505,7 @@ function createCommandApprovalPreview(
       await resolveCommandProposal(true, options);
       toast(successToast);
     } catch (error) {
-      restoreActions();
-      output.textContent = error.message;
-      toast(error.message);
+      showFailure(error, true);
     }
   }
 
@@ -17452,9 +17514,7 @@ function createCommandApprovalPreview(
       const stopped = await resolveCommandProposal(true);
       toast(decide ? "Command approved" : stopped ? "Stopped" : "Command completed");
     } catch (error) {
-      restoreActions();
-      output.textContent = error.message;
-      toast(error.message);
+      showFailure(error, true);
     }
   });
 
@@ -17463,9 +17523,7 @@ function createCommandApprovalPreview(
       await resolveCommandProposal(false);
       toast("Command rejected");
     } catch (error) {
-      restoreActions();
-      output.textContent = error.message;
-      toast(error.message);
+      showFailure(error, false);
     }
   });
 
@@ -17665,6 +17723,24 @@ function withChatModel(data) {
 async function resumeDecision(path, fallbackPath, data, handlers) {
   settlePendingDecision();
   return streamRequest(path, fallbackPath, data, handlers);
+}
+
+// A resume route's `error` event says whether the engine still holds the
+// paused decision (observation 21). Most resumes take the pause before they
+// act, so a turn that fails after that has spent the decision, and a second
+// answer would be refused; a few put the pause back when they fail before
+// acting. A card offers its buttons again only for a decision that still
+// waits. A failure that never reached the engine (a refused request, the
+// network) carries no flag and leaves the decision waiting.
+function resumeFailure(payload, fallbackText) {
+  const error = new Error(payload.error || fallbackText);
+  error.decisionSpent = payload.decisionPending === false;
+  return error;
+}
+
+// The line a decided card keeps when the turn its decision resumed failed.
+function spentDecisionText(decided, error) {
+  return `${decided} The turn that followed failed: ${error.message}`;
 }
 
 async function streamChatRequest(data, handlers, signal) {

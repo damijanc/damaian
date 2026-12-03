@@ -150,6 +150,18 @@ controls on entry, still restores them through `restoreActions` on failure, and
 still resumes the turn with the same parameters. Only the elements it disables
 change. A blocked proposal keeps its disabled primary action.
 
+*Amended 2026-12-03 (observation 21).* "Restores them on failure" now holds
+only while the engine still holds the decision. A resume route's SSE `error`
+event carries `decisionPending`, read from the paused-turn store after the
+turn ends (`stream_decision_turn` in `turn_events.rs`). When it is `false` the
+decision was taken (the command, diagnostic or MCP call already ran or was
+declined) and only the turn after it failed; a second Approve would be refused
+with "No pending chat command", so the card stays decided and reads
+"Command approved. The turn that followed failed: …". A failure the engine
+never saw (a refused request, the network) carries no flag and restores the
+buttons as before. The question, fetch, context-review, round-budget and plan
+cards follow the same rule through `resumeFailure`.
+
 ### 3.4 Patch preview
 
 In `createPatchPreview` (`app.js:3768`), the actions move onto the header row:

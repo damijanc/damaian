@@ -99,6 +99,9 @@ fn tool_call(name: &str, arguments_json: &str) -> workspace_engine::ToolCall {
 }
 
 /// One tool call, then a final answer.
+/// A script step's answer that makes the provider refuse the call instead.
+const REFUSE: &str = "<refuse>";
+
 fn new_script(name: &str, tool: &str, arguments_json: &str, answer: &str) -> (String, Arc<Script>) {
     let (model, _) = new_gate(name);
     let script = Arc::new(Script {
@@ -146,6 +149,12 @@ impl ModelAdapter for ScriptedAdapter {
             .get(index)
             .cloned()
             .unwrap_or_else(|| ("Done.".to_string(), Vec::new()));
+        if response == REFUSE {
+            return Err(workspace_engine::ClientError::Provider(
+                workspace_engine::ProviderRefusal::BadRequest,
+                "the scripted provider refused".to_string(),
+            ));
+        }
         workspace_engine::MockModelAdapter::new_sequence_with_tool_calls(
             vec![response],
             vec![calls],
@@ -839,6 +848,118 @@ fn a_note_never_answers_a_pending_question() {
         "the question is still pending"
     );
     assert_eq!(script.started(), 1, "no model call followed the note");
+}
+
+/// Observation 21: an approval whose resumed turn failed is spent. The error
+/// says so, a second Approve is refused, and the command ran once.
+#[test]
+fn an_approval_whose_resumed_turn_failed_is_spent() {
+    let shell = Shell::start();
+    let repo = temp_repo("spent-approval");
+    let repo_arg = repo.to_str().unwrap().to_string();
+    let (model, script) = new_script(
+        "spent-approval",
+        "run_command",
+        r#"{"command":"touch approved.txt","reason":"Mark the tree"}"#,
+        REFUSE,
+    );
+    let session = shell.create_session(&repo, "Spent approval");
+    script.release();
+    let streamed = shell
+        .stream("/api/ask-stream", &ask_fields(&repo_arg, &session, &model))
+        .join()
+        .unwrap();
+    let done = sse_payloads(&streamed, "done").remove(0);
+    let proposal_id = done["commandProposal"]["proposalId"]
+        .as_str()
+        .or_else(|| done["commandProposal"]["id"].as_str())
+        .unwrap_or_else(|| panic!("the turn pauses on the command: {done}"))
+        .to_string();
+    wait_until("the lane to be released", || {
+        lanes::working_label(&session).is_none()
+    });
+    let approve = [
+        ("repo", repo_arg.as_str()),
+        ("proposal_id", proposal_id.as_str()),
+        ("approved", "true"),
+        ("model", model.as_str()),
+    ];
+
+    script.release();
+    let first = shell
+        .stream("/api/resume-command-stream", &approve)
+        .join()
+        .unwrap();
+    let failed = sse_payloads(&first, "error").remove(0);
+    assert_eq!(failed["decisionPending"], false, "{first}");
+    assert!(
+        repo.join("approved.txt").exists(),
+        "the approved command ran"
+    );
+    fs::remove_file(repo.join("approved.txt")).unwrap();
+    wait_until("the lane to be released", || {
+        lanes::working_label(&session).is_none()
+    });
+
+    let second = shell
+        .stream("/api/resume-command-stream", &approve)
+        .join()
+        .unwrap();
+    let refused = sse_payloads(&second, "error").remove(0);
+    assert_eq!(refused["decisionPending"], false, "{second}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("No pending chat command")),
+        "{second}"
+    );
+    assert!(!repo.join("approved.txt").exists(), "it did not run again");
+}
+
+/// The other half of observation 21: a resume the engine refuses before it
+/// acts puts the pause back, and its error says the decision still waits.
+#[test]
+fn an_answer_refused_before_the_turn_resumes_still_waits() {
+    let shell = Shell::start();
+    let repo = temp_repo("refused-answer");
+    let repo_arg = repo.to_str().unwrap().to_string();
+    let (model, script) = new_script(
+        "refused-answer",
+        "ask_user",
+        r#"{"question":"Which file?","options":["README","LICENSE"],"allowFreeText":false}"#,
+        "Fine.",
+    );
+    let session = shell.create_session(&repo, "Refused answer");
+    script.release();
+    let streamed = shell
+        .stream("/api/ask-stream", &ask_fields(&repo_arg, &session, &model))
+        .join()
+        .unwrap();
+    let done = sse_payloads(&streamed, "done").remove(0);
+    let question_id = done["questionProposal"]["questionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the turn pauses on a question: {done}"))
+        .to_string();
+    wait_until("the lane to be released", || {
+        lanes::working_label(&session).is_none()
+    });
+
+    let answered = shell
+        .stream(
+            "/api/answer-question-stream",
+            &[
+                ("repo", repo_arg.as_str()),
+                ("question_id", question_id.as_str()),
+                ("answer", "Neither"),
+                ("selected_option", ""),
+                ("model", model.as_str()),
+            ],
+        )
+        .join()
+        .unwrap();
+    let failed = sse_payloads(&answered, "error").remove(0);
+    assert_eq!(failed["decisionPending"], true, "{answered}");
+    assert_eq!(script.started(), 1, "the turn did not resume");
 }
 
 /// An idle session, and one that does not exist, have no turn to take a note.

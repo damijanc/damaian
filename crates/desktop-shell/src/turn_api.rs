@@ -32,7 +32,7 @@ pub(crate) fn handle_resume_command_stream(
 ) -> Result<(), String> {
     let form = parse_form(&request.body);
     write_event_stream_headers(stream, request)?;
-    stream_turn(stream, move |cancel, events| {
+    stream_decision_turn(stream, decision_id(&form), move |cancel, events| {
         run_resume_command_request(&form, cancel, events)
     })
 }
@@ -43,7 +43,7 @@ pub(crate) fn handle_resume_fetch_stream(
 ) -> Result<(), String> {
     let form = parse_form(&request.body);
     write_event_stream_headers(stream, request)?;
-    stream_turn(stream, move |cancel, events| {
+    stream_decision_turn(stream, decision_id(&form), move |cancel, events| {
         run_fetch_decision_request(&form, cancel, events)
     })
 }
@@ -160,7 +160,7 @@ pub(crate) fn handle_resume_checks_stream(
 ) -> Result<(), String> {
     let form = parse_form(&request.body);
     write_event_stream_headers(stream, request)?;
-    stream_turn(stream, move |cancel, events| {
+    stream_decision_turn(stream, decision_id(&form), move |cancel, events| {
         run_resume_checks_request(&form, cancel, events)
     })
 }
@@ -171,7 +171,7 @@ pub(crate) fn handle_resume_plan_stream(
 ) -> Result<(), String> {
     let form = parse_form(&request.body);
     write_event_stream_headers(stream, request)?;
-    stream_turn(stream, move |cancel, events| {
+    stream_decision_turn(stream, decision_id(&form), move |cancel, events| {
         run_resume_plan_request(&form, cancel, events)
     })
 }
@@ -232,7 +232,7 @@ pub(crate) fn handle_resume_context_stream(
 ) -> Result<(), String> {
     let form = parse_form(&request.body);
     write_event_stream_headers(stream, request)?;
-    stream_turn(stream, move |cancel, events| {
+    stream_decision_turn(stream, decision_id(&form), move |cancel, events| {
         run_resume_context_request(&form, cancel, events)
     })
 }
@@ -243,7 +243,7 @@ pub(crate) fn handle_answer_question_stream(
 ) -> Result<(), String> {
     let form = parse_form(&request.body);
     write_event_stream_headers(stream, request)?;
-    stream_turn(stream, move |cancel, events| {
+    stream_decision_turn(stream, decision_id(&form), move |cancel, events| {
         run_answer_question_request(&form, cancel, events)
     })
 }
@@ -254,7 +254,7 @@ pub(crate) fn handle_resume_fallback_stream(
 ) -> Result<(), String> {
     let form = parse_form(&request.body);
     write_event_stream_headers(stream, request)?;
-    stream_turn(stream, move |cancel, events| {
+    stream_decision_turn(stream, decision_id(&form), move |cancel, events| {
         run_resume_fallback_request(&form, cancel, events)
     })
 }
@@ -265,7 +265,7 @@ pub(crate) fn handle_resume_round_budget_stream(
 ) -> Result<(), String> {
     let form = parse_form(&request.body);
     write_event_stream_headers(stream, request)?;
-    stream_turn(stream, move |cancel, events| {
+    stream_decision_turn(stream, decision_id(&form), move |cancel, events| {
         run_resume_round_budget_request(&form, cancel, events)
     })
 }

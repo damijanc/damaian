@@ -4096,6 +4096,104 @@ fn browser_diagnostic_session_approval_does_not_cover_remote_urls() {
     fs::remove_dir_all(repo).unwrap();
 }
 
+// Observation 21: a scenario card whose resumed turn failed once showed
+// Approve again. The decision is spent on the first resume, before the model
+// is called, so a second one for the same id is refused and runs nothing —
+// whether it comes back through the resume or as a stored-proposal run.
+#[test]
+fn a_scenario_whose_resumed_turn_failed_cannot_be_approved_again() {
+    let repo = temp_dir("chat-web-second-approval");
+    write_fixture(&repo, "README.md", "# Web app\n");
+    let mut config = test_config(&repo);
+    config.model_providers.push(native_tool_provider());
+    let mut engine = WorkspaceEngine::new(config);
+    let runner = CountingWebDiagnosticsRunner::default();
+    let runs = runner.calls.clone();
+    engine
+        .chat_orchestrator
+        .set_web_diagnostics_runner(WebDiagnosticsRunnerHandle::new(runner));
+    let mut adapter = MockModelAdapter::new_sequence_with_tool_calls(
+        vec![String::new()],
+        vec![vec![ToolCall {
+            id: "call_web".to_string(),
+            name: "run_web_scenario".to_string(),
+            arguments_json: r##"{"url":"http://localhost:5001/","actions":[{"action":"click","selector":"#register-btn"}]}"##.to_string(),
+        }]],
+    );
+    let mut on_token = |_token: &str| {};
+    let paused = engine
+        .chat_orchestrator
+        .ask(
+            &repo,
+            "Try registering on the local web app.",
+            &[],
+            &mut adapter,
+            &mut on_token,
+        )
+        .unwrap();
+    let proposal = paused.command_proposal.expect("scenario needs approval");
+
+    let resume = |adapter: &mut dyn ModelAdapter| {
+        let cancel = CancelToken::new();
+        let mut on_token = |_token: &str| {};
+        let mut on_progress = |_event: TurnProgress| {};
+        let mut sink = TurnSink {
+            on_token: &mut on_token,
+            on_progress: &mut on_progress,
+            cancel: &cancel,
+            steering: None,
+        };
+        engine
+            .chat_orchestrator
+            .resume_after_command_decision_with_options(
+                &proposal.id,
+                true,
+                "tester",
+                adapter,
+                &mut sink,
+                ResumeDecisionOptions::default(),
+            )
+    };
+    // The scenario runs, then the provider refuses the call that follows it,
+    // as in the live run the observation came from.
+    struct RefusingModel;
+    impl ModelAdapter for RefusingModel {
+        fn stream_response(
+            &mut self,
+            _request: &ModelRequest,
+            _cancel: &CancelToken,
+            _on_token: &mut dyn FnMut(&str),
+            _on_wait: &mut dyn FnMut(u64),
+        ) -> Result<workspace_engine::ModelRun> {
+            Err(ClientError::Provider(
+                workspace_engine::ProviderRefusal::BadRequest,
+                "refused".to_string(),
+            ))
+        }
+    }
+    let _first = resume(&mut RefusingModel);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+    let second = resume(&mut MockModelAdapter::new("Ran it again."));
+    let error = second.expect_err("a spent decision is refused").to_string();
+    assert!(error.contains("No pending chat turn"), "{error}");
+    let stored = engine.validation_orchestrator.run_proposal(
+        &proposal.id,
+        true,
+        "tester",
+        None,
+        &CancelToken::new(),
+        &mut |_line: &str| {},
+    );
+    assert!(
+        stored.is_err(),
+        "a browser diagnostic is not a stored command"
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 1, "the scenario ran once");
+
+    fs::remove_dir_all(repo).unwrap();
+}
+
 #[test]
 fn invalid_web_scenario_actions_are_rejected_before_execution() {
     let repo = temp_dir("chat-web-invalid-action");

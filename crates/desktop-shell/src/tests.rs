@@ -1466,7 +1466,10 @@ fn the_relay_reports_a_failed_turn_as_an_error_event() {
     let (sender, receiver) = std::sync::mpsc::channel();
     let cancel = CancelToken::new();
     sender
-        .send(TurnEvent::Failed("provider exploded".to_string()))
+        .send(TurnEvent::Failed {
+            error: "provider exploded".to_string(),
+            decision_pending: None,
+        })
         .unwrap();
     drop(sender);
 
@@ -1479,6 +1482,59 @@ fn the_relay_reports_a_failed_turn_as_an_error_event() {
     let text = String::from_utf8_lossy(&out.written);
     assert!(text.contains("event: error"), "got {text:?}");
     assert!(text.contains("provider exploded"), "got {text:?}");
+}
+
+// Observation 21: a resume's failure says whether its pause still waits, so
+// the card re-offers only a decision the engine still holds. Any other
+// turn's failure says nothing about one.
+#[test]
+fn a_failed_resume_reports_whether_its_decision_still_waits() {
+    let relay = |event: TurnEvent| {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        sender.send(event).unwrap();
+        drop(sender);
+        let mut out = FlakyWriter {
+            written: Vec::new(),
+            writes_before_failure: usize::MAX,
+        };
+        relay_turn_events(
+            &mut out,
+            &CancelToken::new(),
+            None,
+            receiver,
+            Duration::from_millis(25),
+        )
+        .expect("relay");
+        String::from_utf8_lossy(&out.written).into_owned()
+    };
+    let spent = relay(TurnEvent::Failed {
+        error: "provider_refused".to_string(),
+        decision_pending: Some(false),
+    });
+    assert!(spent.contains("\"decisionPending\":false"), "got {spent:?}");
+    let waiting = relay(TurnEvent::Failed {
+        error: "invalid answer".to_string(),
+        decision_pending: Some(true),
+    });
+    assert!(
+        waiting.contains("\"decisionPending\":true"),
+        "got {waiting:?}"
+    );
+    let plain = relay(TurnEvent::Failed {
+        error: "provider exploded".to_string(),
+        decision_pending: None,
+    });
+    assert!(!plain.contains("decisionPending"), "got {plain:?}");
+}
+
+#[test]
+fn a_resume_names_its_paused_turn_by_proposal_or_question_id() {
+    let form = parse_form("repo=r&proposal_id=webdiag-1");
+    assert_eq!(crate::decision_id(&form).as_deref(), Some("webdiag-1"));
+    let form = parse_form("repo=r&question_id=question-2&answer=yes");
+    assert_eq!(crate::decision_id(&form).as_deref(), Some("question-2"));
+    let form = parse_form("repo=r&proposal_id=..%2Fescape");
+    assert_eq!(crate::decision_id(&form), None);
 }
 
 #[test]
@@ -3208,6 +3264,38 @@ fn app_js_redraws_a_live_pending_card_on_reload() {
         load.contains("turnPresentation: { pendingDecision: decision }, [field]: payload"),
         "shaped like the live turn's `done` payload: {load}"
     );
+}
+
+/// Observation 21: a card whose resumed turn failed after the engine took its
+/// decision kept Approve live. Every card that resumes a paused turn reads the
+/// route's `decisionPending` through `resumeFailure`, and offers its buttons
+/// again only when the decision is not spent.
+#[test]
+fn app_js_keeps_a_spent_decision_decided_when_its_turn_fails() {
+    let failure = app_js_function("resumeFailure");
+    assert!(
+        failure.contains("payload.decisionPending === false"),
+        "{failure}"
+    );
+    for card in [
+        "createCommandApprovalPreview",
+        "createQuestionCard",
+        "createFetchApproval",
+        "createContextReview",
+        "createRoundBudgetOffer",
+        "createPlanReview",
+    ] {
+        let body = app_js_function(card);
+        assert!(body.contains("resumeFailure("), "{card} reads the flag");
+        assert!(body.contains("decisionSpent"), "{card} acts on it");
+        assert!(
+            body.contains("spentDecisionText("),
+            "{card} says what was decided"
+        );
+    }
+    // The command card re-offers its buttons only through the one branch.
+    let command = app_js_function("createCommandApprovalPreview");
+    assert_eq!(command.matches("restoreActions();").count(), 1, "{command}");
 }
 
 fn app_js_function(name: &str) -> &'static str {

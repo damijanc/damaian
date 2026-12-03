@@ -30,7 +30,35 @@ pub(crate) enum TurnEvent {
     /// to the turn that resumes it instead, and sends none.
     NotesReturned(Vec<String>),
     Done(Box<ChatTurnResult>),
-    Failed(String),
+    /// `decision_pending` is set only by a route that answers a paused turn:
+    /// whether that pause still exists after the failure (observation 21).
+    Failed {
+        error: String,
+        decision_pending: Option<bool>,
+    },
+}
+
+/// The paused turn a resume route answers, as its form names it: a question
+/// by `question_id`, every other pause by `proposal_id`.
+pub(crate) fn decision_id(form: &HashMap<String, String>) -> Option<String> {
+    form.get("proposal_id")
+        .or_else(|| form.get("question_id"))
+        .filter(|id| is_plain_id(id))
+        .cloned()
+}
+
+/// The `error` event's body. A resume's failure says whether its pause is
+/// still there, so the card re-offers a decision only the engine still holds:
+/// most resumes take the pause before they run anything, and a second answer
+/// to it is refused, but a few put it back when they fail before acting.
+fn failed_json(error: &str, decision_pending: Option<bool>) -> String {
+    let error = friendly_chat_error(error);
+    match decision_pending {
+        Some(pending) => {
+            serde_json::json!({ "error": error, "decisionPending": pending }).to_string()
+        }
+        None => json_error(&error),
+    }
 }
 
 /// Forwards a turn's events to the client as SSE, and stops the turn if the
@@ -50,7 +78,7 @@ pub(crate) fn relay_turn_events<W: Write + ?Sized>(
     loop {
         match events.recv_timeout(keepalive) {
             Ok(event) => {
-                let finished = matches!(event, TurnEvent::Done(_) | TurnEvent::Failed(_));
+                let finished = matches!(event, TurnEvent::Done(_) | TurnEvent::Failed { .. });
                 // Spec 110 D3: the lane says what the session is doing, and a
                 // turn that created its session claims that lane now.
                 match &event {
@@ -111,9 +139,10 @@ pub(crate) fn relay_turn_events<W: Write + ?Sized>(
                         TurnEvent::Done(result) => {
                             write_sse_event(out, "done", &chat_result_json(result))
                         }
-                        TurnEvent::Failed(error) => {
-                            write_sse_event(out, "error", &json_error(&friendly_chat_error(error)))
-                        }
+                        TurnEvent::Failed {
+                            error,
+                            decision_pending,
+                        } => write_sse_event(out, "error", &failed_json(error, *decision_pending)),
                     };
                     if written.is_err() {
                         client_gone = true;
@@ -152,6 +181,34 @@ where
         + Send
         + 'static,
 {
+    stream_turn_answering(stream, None, turn)
+}
+
+/// [`stream_turn`] for a route that answers the paused turn `decision_id`:
+/// a failure also says whether that pause still waits (observation 21).
+pub(crate) fn stream_decision_turn<F>(
+    stream: &mut dyn Write,
+    decision_id: Option<String>,
+    turn: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&CancelToken, &std::sync::mpsc::Sender<TurnEvent>) -> Result<ChatTurnResult, String>
+        + Send
+        + 'static,
+{
+    stream_turn_answering(stream, decision_id, turn)
+}
+
+fn stream_turn_answering<F>(
+    stream: &mut dyn Write,
+    decision_id: Option<String>,
+    turn: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&CancelToken, &std::sync::mpsc::Sender<TurnEvent>) -> Result<ChatTurnResult, String>
+        + Send
+        + 'static,
+{
     let (sender, receiver) = std::sync::mpsc::channel();
     let cancel = CancelToken::new();
     let worker_cancel = cancel.clone();
@@ -178,7 +235,15 @@ where
         }
         let event = match outcome {
             Ok(result) => TurnEvent::Done(Box::new(result)),
-            Err(error) => TurnEvent::Failed(error),
+            Err(error) => TurnEvent::Failed {
+                error,
+                // Read after the turn ended, so it is what the engine left.
+                decision_pending: decision_id.as_deref().map(|id| {
+                    data_dir
+                        .as_deref()
+                        .is_some_and(|dir| PausedTurns::new(dir).session_id(id).is_some())
+                }),
+            },
         };
         let _ = sender.send(event);
         // `sender` drops here, which is what disconnects the channel and lets
