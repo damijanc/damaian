@@ -1,6 +1,6 @@
 # Spec 52 tasks
 
-**Started:** not yet (planned 2026-12-03)
+**Started:** 2026-12-03 (planned 2026-12-03)
 
 Implementation plan for [`proposal.md`](proposal.md). The code survey, the
 owner's decisions (D1, D4, D5, D10) and the design decisions (D2, D3, D6–D9,
@@ -51,7 +51,7 @@ D11, D12) are in [`context.md`](context.md).
 
 | Task | State | Durable result |
 |---|---|---|
-| 1 · `allow_mcp_server` capability (req 3, 9; D11) | Not started | |
+| 1 · `allow_mcp_server` capability (req 3, 9; D11) | Done 2026-12-03 | `allow_mcp_server` (default `true`) in `Config`, `ConfigOverlay` and `ProfileCapabilities`, printed by `Config::to_policy_text` (and so `config-show` and the CLI) and named in `rule_label`; restrict-only in the merge beside `allow_git_branches` and carried by `split_profile_keys`, so a repository or profile can deny it and never grant it. `Some(false)` in OfflinePrivate only, with a comment citing this spec: content read through the server can leave through the client's model; ReadOnly, SafeLocal and Full keep the default. Docs: `docs/CONFIGURATION.md` row for the key (required by `config_reference`, and the only file outside the task's list). Tests: profile table gains a `server` column; a weakening case joins `every_capability_key_resists_weakening_from_repository_scope`; deny/grant and the policy text; a user `false` survives Full, which leaves it unset; `allow_mcp_servers` is reported as an unparsable repository key rather than accepted. Checks: `cargo clippy -p workspace-engine -p damaian-cli --all-targets --locked -- -D warnings` clean; `cargo nextest run -p workspace-engine --lib --test permission_profiles --test repository_config_trust --test config_reference`: 1011 passed, 7 skipped; `scripts/quality-gate.sh fmt node lint typos deny` ok; `npm run specs:check -- --strict` passed. Workspace clippy and tests are left to CI. |
 | 2 · Stdio JSON-RPC server core (req 1, 5; D12) | Not started | |
 | 3 · The computed read set and its dispatch (req 2–4; D2, D4, D7, D8) | Not started | |
 | 4 · `repository_map` and `find_symbol` (req 10; D10) | Not started | |
@@ -63,16 +63,16 @@ D11, D12) are in [`context.md`](context.md).
 
 ## Task 1 · `allow_mcp_server` capability (req 3, 9; D11)
 
-- [ ] `allow_mcp_server: bool` in `Config`, `ConfigOverlay` and
+- [x] `allow_mcp_server: bool` in `Config`, `ConfigOverlay` and
       `ProfileCapabilities`; default `true`. Restrict-only from repository and
       profile scope, classified explicitly beside `allow_git_branches`; a
       repository overlay setting it to `true` over a `false` is refused and
       appears in `RepositoryConfigReport`.
-- [ ] Built-in profiles: `Some(false)` in OfflinePrivate, with a comment citing
+- [x] Built-in profiles: `Some(false)` in OfflinePrivate, with a comment citing
       this spec (content read through the server can leave through the
       client's model). ReadOnly, SafeLocal and Full keep the default.
-- [ ] `config-show` / the policy text prints it with the other capabilities.
-- [ ] Tests: profile values; the restrict-only refusal and its report; user
+- [x] `config-show` / the policy text prints it with the other capabilities.
+- [x] Tests: profile values; the restrict-only refusal and its report; user
       config `false` wins over a profile that leaves it unset; an unknown
       repository key near the name (`allow_mcp_servers`) is reported, not
       silently accepted.

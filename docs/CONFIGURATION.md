@@ -200,6 +200,7 @@ See [Permission Profiles](USER_GUIDE.md#permission-profiles), [Commits](USER_GUI
 | `allow_git_commits` | `true` | `true`, `false` | Whether Damaian may create commits | Turn off only |
 | `allow_git_branches` | `true` | `true`, `false` | Whether Damaian may create, switch or delete branches | Turn off only |
 | `allow_remote_writes` | `true` | `true`, `false` | Whether Damaian may push a branch or create a pull request (spec 37, being built). The **Read-only**, **Safe local** and **Offline private** profiles turn it off | Turn off only |
+| `allow_mcp_server` | `true` | `true`, `false` | Whether another tool may read this repository through Damaian's MCP server (spec 52, being built). The **Offline private** profile turns it off, because a client may forward what it reads to its own model | Turn off only |
 | `git_branch_prefix` | `damaian/` | Text, at most 200 characters | The prefix of a suggested branch name | Yes |
 | `allow_browser_diagnostics` | `true` | `true`, `false` | Whether [browser diagnostics](USER_GUIDE.md#browser-diagnostics) may run | Turn off only |
 | `session_command_approval` | `true` | `true`, `false` | Whether a command, check or baseline card may offer [Approve for this session](USER_GUIDE.md#approve-for-this-session) for a command that does not change the repository. Turning it off also stops earlier session approvals applying | Turn off only |

@@ -176,6 +176,7 @@ pub fn rule_label(key: &str) -> Option<String> {
         "allow_git_commits" => "Git commits allowed",
         "allow_git_branches" => "Git branches allowed",
         "allow_remote_writes" => "Pushing and pull requests allowed",
+        "allow_mcp_server" => "Serving this repository over MCP allowed",
         "git_branch_prefix" => "Suggested branch name prefix",
         "block_generated_secrets" => "Stop changes that add a secret",
         "audit_enabled" => "Audit log on",

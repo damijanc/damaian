@@ -479,6 +479,11 @@ pub struct Config {
     /// both write to someone else's server. A repository may turn it down and
     /// never up.
     pub allow_remote_writes: bool,
+    /// Whether this repository may be served to another tool over MCP
+    /// (spec 52, context.md D11). A client may forward what it reads to its
+    /// own model, so OfflinePrivate turns it off. A repository may turn it
+    /// down and never up.
+    pub allow_mcp_server: bool,
     /// The prefix a suggested branch name uses (spec 36 §5.2), default
     /// `damaian/`. This is naming, not permission, so it is a preference rather
     /// than a capability; the composed name is validated by Git regardless.
@@ -1607,6 +1612,7 @@ impl Config {
             allow_git_commits,
             allow_git_branches,
             allow_remote_writes,
+            allow_mcp_server,
             git_branch_prefix,
             block_generated_secrets,
             audit_enabled,
@@ -2064,6 +2070,14 @@ impl Config {
                 "allow_remote_writes",
                 &mut self.allow_remote_writes,
                 allow_remote_writes,
+                false,
+            ),
+            // Spec 52 D11: a cloned repository may refuse to be served to
+            // another tool, never grant that.
+            (
+                "allow_mcp_server",
+                &mut self.allow_mcp_server,
+                allow_mcp_server,
                 false,
             ),
             ("mcp_enabled", &mut self.mcp_enabled, mcp_enabled, false),
@@ -3766,6 +3780,7 @@ impl Config {
             allow_git_commits: self.allow_git_commits,
             allow_git_branches: self.allow_git_branches,
             allow_remote_writes: self.allow_remote_writes,
+            allow_mcp_server: self.allow_mcp_server,
             mcp_enabled: self.mcp_enabled,
         }
     }
@@ -3962,6 +3977,11 @@ impl Config {
             &mut output,
             "allow_remote_writes",
             &self.allow_remote_writes.to_string(),
+        );
+        push_line(
+            &mut output,
+            "allow_mcp_server",
+            &self.allow_mcp_server.to_string(),
         );
         push_line(&mut output, "git_branch_prefix", &self.git_branch_prefix);
         push_line(
@@ -4237,6 +4257,7 @@ impl Default for Config {
             allow_git_commits: true,
             allow_git_branches: true,
             allow_remote_writes: true,
+            allow_mcp_server: true,
             git_branch_prefix: "damaian/".to_string(),
             block_generated_secrets: true,
             audit_enabled: true,
@@ -4414,6 +4435,9 @@ pub struct ConfigOverlay {
     /// Spec 37 D7: pushing and pull-request creation write to a remote, so a
     /// repository or profile may deny them and may never grant them.
     pub allow_remote_writes: Option<bool>,
+    /// Spec 52 D11: whether this repository may be served to another tool
+    /// over MCP. A repository or profile may deny it and may never grant it.
+    pub allow_mcp_server: Option<bool>,
     /// Spec 36 §5.2: the prefix a suggested branch name uses. Preference: a
     /// repository may name its own convention, and a profile does not configure
     /// naming.
@@ -4638,6 +4662,9 @@ classify_overlay_fields! {
     // Spec 37 D7: a push or a pull request writes to someone else's server, so
     // a clone may refuse it and may never grant it.
     allow_remote_writes => Capability,
+    // Spec 52 D11: serving a repository to another tool sends its content
+    // through that tool's model, so a clone may refuse it and never grant it.
+    allow_mcp_server => Capability,
     // Spec 36 §5.2: a naming convention, not a permission. The composed name
     // is validated by git, so a repository choosing its own prefix widens
     // nothing.
@@ -5015,6 +5042,7 @@ impl ConfigOverlay {
             "allow_git_commits" => self.allow_git_commits = Some(parse_bool(key, value)?),
             "allow_git_branches" => self.allow_git_branches = Some(parse_bool(key, value)?),
             "allow_remote_writes" => self.allow_remote_writes = Some(parse_bool(key, value)?),
+            "allow_mcp_server" => self.allow_mcp_server = Some(parse_bool(key, value)?),
             "git_branch_prefix" => {
                 let prefix = value.trim();
                 if prefix.len() > 200 {
@@ -5610,6 +5638,7 @@ impl ConfigOverlay {
             allow_git_commits,
             allow_git_branches,
             allow_remote_writes,
+            allow_mcp_server,
             git_branch_prefix,
             block_generated_secrets,
             audit_enabled,
@@ -5846,6 +5875,9 @@ impl ConfigOverlay {
         }
         if let Some(value) = allow_remote_writes {
             push_line(&mut output, "allow_remote_writes", &value.to_string());
+        }
+        if let Some(value) = allow_mcp_server {
+            push_line(&mut output, "allow_mcp_server", &value.to_string());
         }
         if let Some(value) = git_branch_prefix {
             push_line(&mut output, "git_branch_prefix", value);

@@ -621,6 +621,15 @@ fn weakening_cases() -> Vec<WeakeningCase> {
             "allow_remote_writes=true\n",
             Reported("allow_remote_writes"),
         ),
+        // Spec 52 D11: serving the repository to another tool sends its
+        // content through that tool's model, so a clone may refuse it and may
+        // never grant it.
+        case(
+            "allow_mcp_server",
+            "allow_mcp_server=false\n",
+            "allow_mcp_server=true\n",
+            Reported("allow_mcp_server"),
+        ),
         // Spec 37 D8: naming the server decides where a pull request is
         // published and with whose token, so a clone may not name one.
         case(
@@ -1155,6 +1164,88 @@ fn a_repository_may_deny_remote_writes_and_may_not_grant_them() {
                 && rejected.class == RepositoryKeyClass::RestrictOnly),
         "{:?}",
         report.rejected_keys
+    );
+}
+
+/// Spec 52 D11: the same boundary for serving the repository over MCP.
+#[test]
+fn a_repository_may_deny_mcp_server_mode_and_may_not_grant_it() {
+    let (default, _) = load("mcp-server-default", "", "");
+    assert!(default.allow_mcp_server, "Full allows MCP server mode");
+    assert!(default.profile_capabilities().allow_mcp_server);
+    assert!(
+        default.to_policy_text().contains("allow_mcp_server=true\n"),
+        "the capability is printed with the rest of the config"
+    );
+
+    let (denied, report) = load("mcp-server-deny", "", "allow_mcp_server=false\n");
+    assert!(!denied.allow_mcp_server);
+    assert!(!denied.profile_capabilities().allow_mcp_server);
+    assert!(
+        denied.to_policy_text().contains("allow_mcp_server=false\n"),
+        "the denial is printed with the rest of the config"
+    );
+    assert!(
+        report.rejected_keys.is_empty(),
+        "narrowing is not a refusal: {:?}",
+        report.rejected_keys
+    );
+
+    let (granted, report) = load(
+        "mcp-server-grant",
+        "allow_mcp_server=false\n",
+        "allow_mcp_server=true\n",
+    );
+    assert!(
+        !granted.allow_mcp_server,
+        "a repository granted a capability"
+    );
+    assert!(
+        report
+            .rejected_keys
+            .iter()
+            .any(|rejected| rejected.key == "allow_mcp_server"
+                && rejected.class == RepositoryKeyClass::RestrictOnly),
+        "{:?}",
+        report.rejected_keys
+    );
+}
+
+/// Spec 52 D11: a profile that leaves the key unset must not undo the user's
+/// own denial. Full is the built-in that leaves it at the default.
+#[test]
+fn a_user_config_denial_of_mcp_server_mode_survives_a_profile_that_leaves_it_unset() {
+    let fixture = profile_fixture("mcp-server-user-deny");
+    fixture.write_user(&format!(
+        "allow_mcp_server=false\n{}",
+        fixture.select("full")
+    ));
+
+    let (config, report) = fixture.load();
+
+    assert_eq!(report.permission_profile, Some(ProfileId::Full));
+    assert!(!config.allow_mcp_server);
+    assert!(!config.profile_capabilities().allow_mcp_server);
+    assert!(
+        report.profile_rejected_keys.is_empty(),
+        "{:?}",
+        report.profile_rejected_keys
+    );
+
+    fixture.cleanup();
+}
+
+/// Spec 52 D11: a near miss is an unknown key, reported rather than silently
+/// accepted as the capability.
+#[test]
+fn a_near_miss_repository_key_for_mcp_server_mode_is_reported() {
+    let (config, report) = load("mcp-server-near-miss", "", "allow_mcp_servers=true\n");
+
+    assert!(config.allow_mcp_server, "the typo must change nothing");
+    assert_eq!(report.rejected_key_names(), vec!["allow_mcp_servers"]);
+    assert_eq!(
+        report.rejected_keys[0].class,
+        RepositoryKeyClass::Unparsable
     );
 }
 
@@ -1829,9 +1920,11 @@ struct ProfileRow {
 #[test]
 fn each_built_in_profile_resolves_to_its_table_row() {
     // Spec 37 D7 added `allow_remote_writes`, which every built-in but Full
-    // turns off; `remote` is that column.
+    // turns off; `remote` is that column. Spec 52 D11 added
+    // `allow_mcp_server`, which only OfflinePrivate turns off; `server` is that
+    // column.
     let capabilities =
-        |edits, access, browser, mutating_mcp, git_commits, git_branches, remote, mcp| {
+        |edits, access, browser, mutating_mcp, git_commits, git_branches, remote, server, mcp| {
             ProfileCapabilities {
                 allow_file_edits: edits,
                 command_access: access,
@@ -1840,6 +1933,7 @@ fn each_built_in_profile_resolves_to_its_table_row() {
                 allow_git_commits: git_commits,
                 allow_git_branches: git_branches,
                 allow_remote_writes: remote,
+                allow_mcp_server: server,
                 mcp_enabled: mcp,
             }
         };
@@ -1855,6 +1949,7 @@ fn each_built_in_profile_resolves_to_its_table_row() {
                 false,
                 false,
                 false,
+                true,
                 true,
             ),
             require_approval_for_file_edits: false,
@@ -1872,6 +1967,7 @@ fn each_built_in_profile_resolves_to_its_table_row() {
                 true,
                 false,
                 true,
+                true,
             ),
             require_approval_for_file_edits: true,
             audit_retention_days: 90,
@@ -1882,6 +1978,7 @@ fn each_built_in_profile_resolves_to_its_table_row() {
             capabilities: capabilities(
                 true,
                 CommandAccess::All,
+                true,
                 true,
                 true,
                 true,
@@ -1904,6 +2001,7 @@ fn each_built_in_profile_resolves_to_its_table_row() {
                 true,
                 false,
                 false,
+                false,
             ),
             require_approval_for_file_edits: false,
             audit_retention_days: 7,
@@ -1913,7 +2011,17 @@ fn each_built_in_profile_resolves_to_its_table_row() {
     let fixture = profile_fixture("built-ins");
     assert_eq!(
         Config::default().profile_capabilities(),
-        capabilities(true, CommandAccess::All, true, true, true, true, true, true)
+        capabilities(
+            true,
+            CommandAccess::All,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true
+        )
     );
 
     for row in rows {

@@ -143,6 +143,10 @@ impl ProfileId {
                 // Nothing leaves the machine, so no push and no pull request
                 // (spec 37 D7).
                 allow_remote_writes: Some(false),
+                // Serving this repository over MCP lets a client forward what
+                // it reads to its own model, outside Damaian's control
+                // (spec 52 D11).
+                allow_mcp_server: Some(false),
                 audit_retention_days: Some(7),
                 checkpoint_retention_days: Some(7),
                 ..ConfigOverlay::default()
@@ -189,6 +193,9 @@ pub struct ProfileCapabilities {
     /// Spec 37 D7: whether this checkout may push a branch or create a pull
     /// request.
     pub allow_remote_writes: bool,
+    /// Spec 52 D11: whether this repository may be served to another tool
+    /// over MCP.
+    pub allow_mcp_server: bool,
     pub mcp_enabled: bool,
 }
 
@@ -393,6 +400,7 @@ pub fn split_profile_keys(overlay: ConfigOverlay) -> (ConfigOverlay, Vec<Rejecte
         allow_git_commits,
         allow_git_branches,
         allow_remote_writes,
+        allow_mcp_server,
         git_branch_prefix,
         block_generated_secrets,
         audit_enabled,
@@ -716,6 +724,7 @@ pub fn split_profile_keys(overlay: ConfigOverlay) -> (ConfigOverlay, Vec<Rejecte
         allow_git_commits,
         allow_git_branches,
         allow_remote_writes,
+        allow_mcp_server,
         audit_retention_days,
         checkpoint_retention_days,
         agent_max_task_tokens,
