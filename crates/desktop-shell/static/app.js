@@ -7708,8 +7708,10 @@ function isGroupableAction(message, endsTheTurn) {
 // §5.1), or null for anything else. STDOUT is greedy, so the split is at the
 // last STDERR marker and stdout that quotes one keeps it. A trailing
 // `\n\nHook `…` line is the after_tool hook's note, not the command's stderr.
+// The command may span lines (a here-doc), so it runs up to the first
+// "Working directory:" line rather than to the end of its first line.
 const commandResultPattern =
-  /^Command: (.*)\nWorking directory: (.*)\nExit code: (-?\d+|none \(timed out\)|none \(cancelled by user\))\n\nSTDOUT:\n([\s\S]*)\n\nSTDERR:\n([\s\S]*)$/;
+  /^Command: ([\s\S]*?)\nWorking directory: (.*)\nExit code: (-?\d+|none \(timed out\)|none \(cancelled by user\))\n\nSTDOUT:\n([\s\S]*)\n\nSTDERR:\n([\s\S]*)$/;
 
 function parseCommandResult(text) {
   const match = commandResultPattern.exec(text);

@@ -631,6 +631,12 @@ mod clarification_tests;
 #[path = "tests/stopped_action_note_tests.rs"]
 mod stopped_action_note_tests;
 
+/// The `DAMAIAN_COMMAND_V1` envelope keeps a multi-line command whole, so the
+/// approval card shows and the shell runs every line (spec 03 §1).
+#[cfg(test)]
+#[path = "tests/command_envelope_tests.rs"]
+mod command_envelope_tests;
+
 /// Layer 3 of spec 20's working modes (`docs/specs/20_working_modes`): the
 /// orchestrator refuses at every action path, independent of what Layers 1
 /// and 2 offered the model. One test per refusal point in `context.md` §8's

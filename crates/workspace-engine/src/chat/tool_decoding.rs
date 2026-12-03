@@ -553,11 +553,31 @@ pub(super) fn parse_command_request(value: &str) -> Option<CommandRequest> {
     let mut command = String::new();
     let mut reason = String::new();
     let mut working_directory: Option<String> = None;
+    // A command may span lines (a here-doc, a multi-line script): every line
+    // after `COMMAND:` up to the next field or `END_COMMAND` belongs to it,
+    // verbatim, because a here-doc's body and terminator are whitespace-
+    // sensitive. Keeping only the first line once ran `cat > f <<'EOF'` alone
+    // and emptied the file, while the approval card showed that one line.
+    let mut in_command = false;
     for raw_line in envelope.lines() {
         let line = raw_line.trim();
         if let Some(value) = line.strip_prefix("COMMAND:") {
             command = value.trim().to_string();
-        } else if let Some(value) = line.strip_prefix("REASON:") {
+            in_command = true;
+            continue;
+        }
+        let is_field = line.starts_with("REASON:")
+            || line.starts_with("WORKING_DIRECTORY:")
+            || line == "END_COMMAND";
+        if in_command && !is_field {
+            if !command.is_empty() {
+                command.push('\n');
+            }
+            command.push_str(raw_line);
+            continue;
+        }
+        in_command = false;
+        if let Some(value) = line.strip_prefix("REASON:") {
             reason = value.trim().to_string();
         } else if let Some(value) = line.strip_prefix("WORKING_DIRECTORY:") {
             let value = value.trim();
@@ -568,6 +588,8 @@ pub(super) fn parse_command_request(value: &str) -> Option<CommandRequest> {
             break;
         }
     }
+    // Blank lines between the command and the next field are not part of it.
+    let command = command.trim_end().to_string();
     if command.is_empty() {
         return None;
     }
