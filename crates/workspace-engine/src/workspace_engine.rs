@@ -58,6 +58,7 @@ pub struct WorkspaceEngine {
     pub patch_engine: PatchEngine,
     pub commit: crate::commit::CommitEngine,
     pub branch: crate::branch::BranchEngine,
+    pub delivery: crate::delivery::DeliveryEngine,
     pub checkpoint_store: CheckpointStore,
     pub session_store: SessionStore,
     pub memory_store: MemoryStore,
@@ -224,6 +225,15 @@ impl WorkspaceEngine {
             session_store.clone(),
             git.clone(),
         );
+        let delivery = crate::delivery::DeliveryEngine::new(
+            config.clone(),
+            audit_log.clone(),
+            scanner.clone(),
+            session_store.clone(),
+            command_runner.clone(),
+            git.clone(),
+            branch.clone(),
+        );
         let edit_orchestrator = EditOrchestrator::new(
             config.clone(),
             scanner.clone(),
@@ -251,6 +261,7 @@ impl WorkspaceEngine {
             patch_engine,
             commit,
             branch,
+            delivery,
             checkpoint_store,
             session_store,
             memory_store,

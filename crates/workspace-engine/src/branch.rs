@@ -1225,6 +1225,60 @@ impl BranchEngine {
         })
     }
 
+    /// The newest applied record that created `name` in the repository at
+    /// `root`, if any (spec 37 decision D6). It is base-branch evidence for a
+    /// pull request: the start point the user approved says which branch this
+    /// one was cut from. Unreadable records are skipped rather than failing the
+    /// lookup, because a missing piece of evidence only means the user is
+    /// asked.
+    pub fn created_branch_record(
+        &self,
+        root: impl AsRef<Path>,
+        name: &str,
+    ) -> Result<Option<BranchRecord>> {
+        let dir = self.config.data_dir.join("branches");
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let root = root.as_ref();
+        let wanted = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let mut newest: Option<BranchRecord> = None;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(record) = serde_json::from_str::<BranchRecord>(&content) else {
+                continue;
+            };
+            let created_it = matches!(
+                &record.mutation,
+                GitMutation::CreateBranch { name: created, .. } if created == name
+            );
+            if !created_it || record.state != "applied" {
+                continue;
+            }
+            let record_root = Path::new(&record.repository_root);
+            let record_root =
+                fs::canonicalize(record_root).unwrap_or_else(|_| record_root.to_path_buf());
+            if record_root != wanted {
+                continue;
+            }
+            if newest
+                .as_ref()
+                .is_none_or(|current| record.applied_at_ms > current.applied_at_ms)
+            {
+                newest = Some(record);
+            }
+        }
+        Ok(newest)
+    }
+
     /// Compare the prepared expectation with the repository now. It never
     /// retries: `landed` means the ref shows what the mutation promised,
     /// `not_landed` means it does not, and `other_ref_state` means the ref is

@@ -194,6 +194,41 @@ impl GitHubRepo {
     }
 }
 
+/// Stored as `{owner, name}` in spec 37's delivery records. Reading one back
+/// goes through [`parse_github_remote`] again, so a hand-edited record cannot
+/// produce a repository the parser would have refused.
+impl Serialize for GitHubRepo {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("GitHubRepo", 2)?;
+        state.serialize_field("owner", &self.owner)?;
+        state.serialize_field("name", &self.name)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for GitHubRepo {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Parts {
+            owner: String,
+            name: String,
+        }
+        let parts = Parts::deserialize(deserializer)?;
+        parse_github_remote(&format!(
+            "https://github.com/{}/{}",
+            parts.owner, parts.name
+        ))
+        .filter(|repo| repo.owner == parts.owner && repo.name == parts.name)
+        .ok_or_else(|| serde::de::Error::custom("not a valid GitHub owner and repository name"))
+    }
+}
+
 /// What the repo bar shows: branch or short SHA, working-tree line counts
 /// against `HEAD`, and the GitHub origin when there is one.
 ///

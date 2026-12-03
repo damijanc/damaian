@@ -1068,6 +1068,9 @@ fn action_subject(action: &str) -> &str {
         "search_codebase" => "A codebase search",
         "read_git_status" => "Reading git status",
         "read_git_diff" => "Reading the git diff",
+        // Spec 37. A crash mid-push leaves this marker; the push may or may
+        // not have reached the remote, which only `git ls-remote` can say.
+        "git_push" => "A push to the remote",
         other => other,
     }
 }

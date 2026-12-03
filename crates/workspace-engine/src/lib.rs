@@ -16,6 +16,7 @@ pub mod completion;
 pub mod config;
 pub mod context_manager;
 pub mod data_schema;
+pub mod delivery;
 pub mod diff;
 pub mod edit;
 pub mod effective_policy;
@@ -154,6 +155,11 @@ pub use context_manager::{
 };
 pub use data_schema::{
     CURRENT_DATA_SCHEMA_VERSION, DataSchemaError, DataSchemaOutcome, ensure_data_dir_schema,
+};
+pub use delivery::{
+    BaseEvidence, BaseResolution, DeliveryEngine, DeliveryError, DeliveryRecord, ExternalWrite,
+    GIT_PUSH_ACTION, PULL_REQUEST_CREATE_ACTION, PullRequestTransportKind, PushInspection,
+    PushOutcome, PushPreparation, push_args,
 };
 pub use diff::{DiffLine, Hunk, create_unified_diff, diff_file, reconstruct_content};
 pub use edit::{

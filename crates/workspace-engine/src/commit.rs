@@ -2640,7 +2640,7 @@ fn git_spawn_error(error: std::io::Error) -> CommitError {
 /// Single-quote a path for the configured shell. Hooks are executed through
 /// the shell path `CommandRunner` already uses, so a path with a space or a
 /// quote must arrive as one word.
-fn shell_quote(value: &str) -> String {
+pub(crate) fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 

@@ -1,6 +1,6 @@
 # Feature Spec: Pull-Request Creation
 
-Status: In progress (planned 2026-12-02 as a folder spec, started 2026-12-03; Task 1 of 8 done in [tasks.md](tasks.md))
+Status: In progress (planned 2026-12-02 as a folder spec, started 2026-12-03; Tasks 1–2 of 8 done in [tasks.md](tasks.md))
 Order: 37 of 37
 Plan: `docs/PLAN/05_phase_5_delivery_workflows.md`, Phase 5, Work
 Package 4 (Must). That directory is local-only and not committed, so the
