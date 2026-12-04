@@ -1,19 +1,23 @@
 # Feature Spec: Prompt Cache Accounting and Reuse
 
-Status: In progress. Split into a folder and planned on 2026-09-18. The
-accounting slice — requirements 1, 2, 3, 6 and 8, plus requirement 5's guard —
-is **Done** as of 2026-09-23; see [`tasks.md`](tasks.md) for the ten tasks and
-their tests. The reuse slice — requirement 4 — remains blocked on a decision
-this spec does not own; see §5.8.
+Status: Done 2026-12-04. Split into a folder and planned on 2026-09-18. The
+accounting slice (requirements 1, 2, 3, 6 and 8, plus requirement 5's guard)
+was finished on 2026-09-23; see [`tasks.md`](tasks.md) for the ten tasks and
+their tests. Requirement 4 (the reuse slice) was reassessed on 2026-12-04 and
+**withdrawn**. #26 had already built the order it asks for, #55 had replaced
+the window it was blocked on, and live use measures 91–97% of a long turn's
+input as cached. §5.9 is withdrawn with it. The owner closed the spec on that
+evidence (§5.8).
 Order: 49 of 56
 Plan: `docs/PLAN/01_phase_1_trust_and_recovery.md`, Phase 1, Work Package 8
 (Should). That directory is local-only and not committed, so the reference is a
 name rather than a link; this spec is self-contained. It is the **last
 unstarted Phase 1 work package**.
 Depends on: [#19](../19_token_and_cost_accounting/proposal.md) (the `TokenUsage`
-it extends) — built; Phase 1 WP3 (provider capability validation) —
-**unspecified**. Everything else named below is a cross-reference, not a
-prerequisite.
+it extends) — built. Phase 1 WP3 (provider capability validation) was listed
+here until 2026-12-04 and dropped at closure: the accounting slice shipped
+without it, and requirement 4 was withdrawn (§5.8). Everything else named below
+is a cross-reference, not a prerequisite.
 Background and the corrections found while planning:
 [`context.md`](context.md).
 Related implementation specs:
@@ -79,8 +83,8 @@ Unchanged from the flat spec. What changed is which slice each lands in.
   criterion asserts a hit rate.
 - **A built-in cache price table.** #19 §4's reasoning is unchanged.
 - **Restructuring context assembly.** #26 owns that.
-- **Replacing the eight-message conversation window.** #55 owns that; §5.8 says
-  why this spec cannot finish requirement 4 without it.
+- **Replacing the eight-message conversation window.** #55 owned that and
+  replaced it on 2026-10-26; §5.8 records what that meant for requirement 4.
 - **Cross-session or on-disk caching of prompts.** The cache lives at the
   provider.
 - **Changing the estimate for providers that report no usage at all.**
@@ -96,7 +100,8 @@ surfaces that render a figure, and the harness. It changes no request and no
 assembly, so it cannot regress a turn. It fixes a number that is wrong today,
 and it produces the before-measurement §7 asks for.
 
-**Slice 2 — reuse.** Requirement 4. Blocked; see §5.8.
+**Slice 2 — reuse.** Requirement 4. Withdrawn on 2026-12-04: the ordering
+was built by #26 and #55, and no further work was planned; see §5.8.
 
 The slices are in this order because the reverse cannot be checked. Changing
 assembly first would mean reordering a prefix with no measurement of what the
@@ -219,25 +224,60 @@ assembly**, because both are assertions about what assembly already produces:
   today, so this test passes on the day it is written and exists to fail the day
   someone adds "Current time:" to it.
 
-### 5.8 Why requirement 4 is a second slice, and what it is blocked on
+### 5.8 Requirement 4: withdrawn, its ordering built by #26 and #55
 
-`build_model_prompt` concatenates conversation, then user request, then
-repository context into one `ModelMessage::user` — the reverse of §5.7, as
-`context.md` §3.2 shows and #55 §2 recorded first. Reordering that string is a
-small edit.
+**What this section said when the spec was planned (2026-09-18).**
+`build_model_prompt` wrote conversation, then the user request, then repository
+context, which is the reverse of §5.7. The conversation was a sliding window of
+the last eight messages, so it changed at its first byte on every turn. The
+slice was blocked until #55 or #26 decided what would replace the window.
+`context.md` §3.2–§3.3 keep the evidence.
 
-The blocker is what precedes it. The conversation section is a **sliding window
-of the last eight messages** (`context.md` §3.3): past the eighth message every
-turn drops the oldest, so that section changes at its first byte on every turn.
-Ordering the sections moves the instability later in the prefix; it does not
-remove it. A prefix is only worth caching up to its first differing token, so
-the value of slice 2 depends entirely on what replaces the window — which is
-#55's compaction, or #26's assembly, and not this spec.
+**What changed.** #26 (Done 2026-10-25) made the user seed
+`Repository context:` → `Recent conversation:` → `User request:`
+(#26 §5.10). #55 (Done 2026-10-26) replaced the window with a token budget and
+an append-only summary, and compacts only at turn boundaries. Together with the
+static system prompt (Task 8's guard) and the separate tool field, requests now
+follow §5.7's order. That satisfies requirement 4's first acceptance criterion
+without any work here.
 
-Requirement 4 therefore waits on that decision. What slice 1 contributes to it
-is the measurement: with accounting in place, the hit rate under today's order
-is a number, and the case for reordering can be made from it rather than from
-first principles.
+**Whether more reuse work would pay off.** `context.md` §3.5 checks this against
+the code. In short:
+
+- Inside a turn, every request repeats the previous one as its prefix. This is
+  where most of a long turn's input is, and it is cacheable today. The owner's
+  live use, read off slice 1's per-task line, measured **97% cached** over a
+  40-call turn (#103, 2026-11-11) and **91%** over an 11-call turn (#68 §1).
+- Between turns, the shared prefix ends at the first repository-context item
+  that differs, because retrieval follows the new request. A different order
+  could reach only the first call of each turn, and would have to reverse #26's
+  decision to do it.
+- The rest of the uncached 3–9% comes from mechanisms other specs own: #65's
+  notes block sits ahead of the rounds, #103's window-share compaction rewrites
+  old results, the count cut (§5.9) applies only to a model whose window is
+  unknown, and the tool list changes on the forced-final call and when a
+  deferred MCP tool is named. Each of these trades cache reuse against
+  something else (memory of the turn, fitting the window, ending the turn), and
+  the spec that owns each one owns that trade.
+
+At a cache-hit price of 1/10 to 1/50 of a miss, the most a further reordering
+could save is a few percent of a turn's input cost. Measuring even that would
+need the live A/B that the second slice-2 criterion asks for, and the change it
+would measure has already been built.
+
+**Decision (2026-12-04).** On this evidence the owner closed the spec as
+**Done**:
+
+- requirement 4 is withdrawn: #26 and #55 built the ordering it asked for, and
+  the live figures above replace its second acceptance criterion;
+- §5.9 is withdrawn (see its note);
+- the `Depends on:` line drops Phase 1 WP3, which neither slice needed;
+- `CHANGELOG.md`'s Unreleased line "Order each request so the provider's
+  prompt cache can serve more of it" is removed, since the ordering shipped
+  with #26.
+
+If a later measurement shows one of the in-turn breaks costing real money,
+fix it in the spec that owns the mechanism, not by reopening this one.
 
 ### 5.9 The same problem inside a turn: stepped cutting
 
@@ -272,6 +312,13 @@ first variant to try. It belongs with requirement 4, because it is the same
 question — what makes a prefix stable — asked of the in-turn array instead of
 `build_model_prompt`.
 
+**Withdrawn (2026-12-04).** Since spec 33 Task 1's change on
+2026-11-10, `build_turn_request` cuts by message count only when the model's
+context window is unknown. With a known window, #103's window-share compaction
+bounds the turn instead. That leaves the count cut on a fallback path, which is
+not worth trading memory for. The measured hit rates in §5.8 already cover
+long turns without stepped cutting.
+
 ## 6. Acceptance Criteria
 
 ### Slice 1 — accounting
@@ -300,10 +347,18 @@ question — what makes a prefix stable — asked of the in-turn array instead o
 
 ### Slice 2 — reuse
 
+Withdrawn on 2026-12-04 (§5.8). How each criterion stood:
+
 - The request body orders system prompt, tool definitions and repository context
-  ahead of conversation and volatile content.
+  ahead of conversation and volatile content. **Met by #26** (§5.10): the
+  system prompt, then the tools field, then `Repository context:` →
+  `Recent conversation:` → `User request:`.
 - The measured hit rate over a representative multi-round task is recorded
-  before and after the reordering, against the same provider.
+  before and after the reordering, against the same provider. **Not met as
+  written; replaced at closure.** The reordering shipped in #26 before
+  anyone took a measurement on one provider before and after it. The figures
+  taken since are recorded in §5.8 and `context.md` §3.5 (97% and 91% cached).
+  The one earlier figure, from #59, mixes the old order with the old window.
 
 ### Both
 
@@ -322,3 +377,11 @@ To be completed during implementation. Record:
 - The measured cost difference on a representative task before and after, since
   the accounting change alone may move the reported figure without any caching
   behaviour changing at all.
+
+Slice 1 recorded its notes in [`tasks.md`](tasks.md) Task 10. That slice made
+no live call; its cost example was illustrative. Live hit rates have since come
+from the owner's use and are recorded in `context.md` §3.5: OpenRouter's
+DeepSeek upstream reported a cache split in OpenAI's
+`prompt_tokens_details.cached_tokens` shape (#19), and two long turns read 97%
+and 91% cached. Nothing in the stable prefix had to be moved or removed for
+those hits.

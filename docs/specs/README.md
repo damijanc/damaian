@@ -156,12 +156,12 @@ gate that proves the sequence works as one system (Done, 2026-11-09).
   gate's required set is the plan's required checks **plus** the
   discovered-check floor (owning and enclosing roots of every touched file),
   merged by `CheckId`; see the spec's dated review-fix notes.
-- **In progress:** [#49](49_prompt_cache_accounting_and_reuse/proposal.md) prompt
-  cache's accounting slice is done and the reuse slice (requirement 4) is still
-  unbuilt; #26's ordering exists, and #55 replaced the eight-message sliding
-  window on 2026-10-26, so the reuse slice is no longer blocked by either.
-  #49's own `Depends on:` line still names Phase 1 WP3 (provider capability
-  validation) as unspecified, so it is not in the ready set.
+- **Done:** [#49](49_prompt_cache_accounting_and_reuse/proposal.md) prompt
+  cache accounting, closed on 2026-12-04. The accounting slice shipped on
+  2026-09-23. Requirement 4 (the reuse slice) was withdrawn: #26 had already
+  built the stable-to-volatile order, #55 had replaced the sliding window, and
+  live use measures 91–97% of a long turn's input as cached. No `Depends on:`
+  line names #49, so nothing is promoted.
 - **Done, the owner's priority (UX first, 2026-11-10):**
   [#109](109_fast_verification/proposal.md) (fast verification and a Stop for
   every running action) is Done 2026-11-25; its live measurement on the spec
@@ -253,8 +253,8 @@ gate that proves the sequence works as one system (Done, 2026-11-09).
   in-process, model-directed multi-agent design was superseded by user-started
   worktree workers and is no longer planned.
 - **Pairing:** two specs may run together only if at most one of them edits
-  `chat.rs`, and #49's reuse slice is a solo `chat.rs` track while it rewrites
-  the request around `build_model_prompt`. #33 edits `chat.rs` through the MCP
+  `chat.rs`. #49 is Done, and its withdrawn reuse slice no longer holds
+  `build_model_prompt`. #33 edits `chat.rs` through the MCP
   tool list and per-tool dispatch and owns that file while it is in flight.
   Every Done spec, including #98 and #101–#106, no longer constrains
   anything. See [Parallel work](#parallel-work).
@@ -559,8 +559,8 @@ added *Commit…* to its contextual-action slot, and #37 will add *Create PR*
 when it is built.
 [#49](49_prompt_cache_accounting_and_reuse/proposal.md)'s accounting slice is
 done, off this table for the same reason #56 is: nothing left in it is
-unbuilt. Its reuse slice now waits only on the spec's Phase 1 WP3 line: #26's
-ordering exists and #55 replaced the sliding window on 2026-10-26.
+unbuilt. The spec closed on 2026-12-04 with its reuse slice withdrawn, because
+#26's ordering and #55's window had already delivered it.
 [#59](59_exploration_round_allowance/proposal.md), added on 2026-10-17, sits
 off the table like #50 and #57: every dependency (#21, #34, #47) is built and
 nothing depends on it, so it joined the ready set beside #23; it is done
@@ -875,6 +875,11 @@ ends the single-worker sequence. Its live tier passed three consecutive fresh
 runs against DeepSeek `deepseek-v4-flash`. Two of the earlier, failed runs found
 engine stalls, and both are fixed in #105's 2026-11-09 notes. The full gate passed in CI.
 
+Re-checked on 2026-12-04, when [#49](49_prompt_cache_accounting_and_reuse/proposal.md)
+was closed as Done with requirement 4 withdrawn (its §5.8). No `Depends on:`
+line names #49, so nothing is promoted, and the pairing rule no longer names its
+reuse slice.
+
 ### Parallel work
 
 Two specs may be built at once, which is a **deliberate exception to the
@@ -966,7 +971,7 @@ is ready.
 | 46 | [46_process_registry_and_orphan_sweep/proposal.md](46_process_registry_and_orphan_sweep/proposal.md) | **Done.** Split out of #17. An **owner-scoped** registry — one JSON file per live child under `<data_dir>/processes/` — covering MCP stdio servers, `curl` model calls, PTY sessions and shell commands, swept at launch, at CLI startup and on Ctrl-C. A recorded PID is killed only when it is still alive *and* its start time matches, so every state that is not provably a live process of ours collapses to "do not kill". |
 | 47 | [47_agent_working_capability/](47_agent_working_capability/proposal.md) | **Done.** Split into a folder and designed on 2026-09-17; all eight requirements built and closed out on 2026-09-18: ranged reads, `list_directory`, `search_content`, anchor-based region edits, stoppable/timed/streaming commands, a bounded continuation past the eight-round limit and within-round concurrent dispatch of read-only calls. It adds no autonomy. **The live-tier A/B did not support the spec's premise** (§7.2): **+106% tokens** bought **approval stops falling 17 → 4**, not fewer rounds. |
 | 48 | [48_provider_limits_and_backpressure/proposal.md](48_provider_limits_and_backpressure/proposal.md) | **Done.** Roadmap Phase 1 WP7. A provider rate limit ends the turn, and the code written to prevent that cannot see it: a 429 arrives as a parsed error body and returns immediately with no retry, while `is_retryable_message`'s `"rate limit"` and `"429"` arms are reachable only from the transport-failure path — where they never fire, because `curl -sS` exits zero on a 4xx. Captures status and headers via `dump-header` rather than a stdout sentinel a model could emit, classifies refusals from status first and never from prose, honours `Retry-After` under both an attempt count and a wall-clock ceiling, and makes the outcome a `failureKind` on the existing failed state rather than a fourteenth state — three fewer kill-matrix cells for the same information. A refused call records measured zero, so it cannot inflate #19's totals through the estimate written before the call. |
-| 49 | [49_prompt_cache_accounting_and_reuse/](49_prompt_cache_accounting_and_reuse/proposal.md) | **In progress.** Split into a folder and planned on 2026-09-18. Roadmap Phase 1 WP8. The **accounting slice** (requirements 1, 2, 3, 6, 8, plus requirement 5's guard) is **Done as of 2026-09-23**: `cached_input_tokens` and a cached rate, so cost is no longer overstated for providers that cache automatically. The **reuse slice** (requirement 4) is the only unbuilt requirement. #26's stable-to-volatile ordering now exists, but the conversation section is still a **sliding window of the last eight messages** that changes the prefix every turn, so the slice waits on #55's replacement; the spec's own `Depends on:` line also names Phase 1 WP3 as unspecified. |
+| 49 | [49_prompt_cache_accounting_and_reuse/](49_prompt_cache_accounting_and_reuse/proposal.md) | **Done 2026-12-04.** Split into a folder and planned on 2026-09-18. Roadmap Phase 1 WP8. The **accounting slice** (requirements 1, 2, 3, 6, 8, plus requirement 5's guard) was finished on 2026-09-23: `cached_input_tokens` and a cached rate, so cost is no longer overstated for providers that cache automatically. The **reuse slice** (requirement 4) was reassessed on 2026-12-04 and **withdrawn**. #26 had already built the stable-to-volatile order, #55 had replaced the eight-message window, and live use measures 91–97% of a long turn's input as cached. The rest of the uncached share comes from #65, #103 and the tool list, not from the order. Docs-only closure: `npm run specs:check -- --strict` and `typos` passed. |
 | 50 | [50_model_initiated_clarification/](50_model_initiated_clarification/proposal.md) | **Done 2026-10-24** (planned 2026-10-07; Tasks 1–8, the last on 2026-10-24; the live usage measurement was not run, see its §7). Roadmap Phase 2 WP8. An `ask_user` tool whose load-bearing rule is that an answer can never satisfy an approval, enforced by types rather than discipline. It reuses the existing waiting state and reattach machinery, is bounded to two questions per turn, and is absent from the tool list where no user can answer. |
 | 51 | [51_external_reference_retrieval/](51_external_reference_retrieval/proposal.md) | **Done 2026-10-28** (planned and built 2026-10-28; Tasks 1–10 plus Task 11's review fixes on branch `spec-51-external-reference`; the full seven-check gate passed in CI on 2026-10-29, Quality run 40902516310). Roadmap Phase 3 WP8. `fetch_url` reads one URL the model names, under per-host approval in user scope, and returns bounded, redacted text that enters as the eleventh and lowest-priority context category. §5.3 is the feature: the egress guard refuses a URL carrying a secret or content from a file `read_file` returned before any dialog, no redirect is followed, the request carries no credential, non-public destinations are refused and pinned with curl `--resolve`, and the proxy environment is removed. Every later turn re-renders the page in the same data frame. The injection evidence is three deterministic scenarios with a scripted worst-case model — engine guards measured, real-model resistance not. Its §7 records the criterion-to-test table and two honest gaps: `Redaction:` counts only the post-conversion scan, and no manual browser walk was performed or live page fetched. `search_web` was deliberately not built (D2). |
 | 52 | [52_mcp_server_mode/](52_mcp_server_mode/proposal.md) | **In progress** (planned 2026-12-03 as a folder spec, started 2026-12-03; Tasks 1–6 of nine done in [tasks.md](52_mcp_server_mode/tasks.md)). Roadmap Phase 4 WP6. #06 and #33 are client-side only, so Damaian's indexed search, redaction and path policy are reachable only from its own window — the alternative being to give another tool raw filesystem access. `damaian mcp-serve --repository <path>` serves a read-only set over stdio, computed as read-only (`action_effect`) ∩ profile-permitted ∩ the new `allow_mcp_server` capability ∩ not hooked, so a tool added later is excluded until classified; it adds `repository_map` and `find_symbol`, reaches registered worktrees under #60's rules, records calls in a hidden `mcp_server` session plus audit, and the app bundles the CLI. [`context.md`](52_mcp_server_mode/context.md) records the code survey and decisions D1–D12; [`tasks.md`](52_mcp_server_mode/tasks.md) holds nine one-session tasks. The repository is fixed at launch and unreachable from the wire; a server has no user, therefore no approval, therefore nothing that writes. |

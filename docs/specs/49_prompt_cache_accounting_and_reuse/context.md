@@ -114,6 +114,10 @@ replaces the window.
 redesign" the flat spec calls it. Ordering is one edit; a stable conversation
 section is a design decision that belongs with #55 or #26.
 
+> **Superseded on 2026-12-04.** §3.2 and §3.3 describe the code as it was when
+> this spec was planned. #26 reversed the order and #55 replaced the window;
+> §3.5 checks the reuse slice against the code as it is now.
+
 ### 3.4 Measuring first is cheap and currently nobody knows the number
 
 §7 asks for the hit rate over a representative multi-round task, and no such
@@ -121,6 +125,98 @@ measurement exists. The accounting half produces it. Building the reuse half
 first would mean changing assembly with no before-number to compare against —
 the mistake [#47](../47_agent_working_capability/proposal.md) §7.2 was written
 to avoid repeating.
+
+### 3.5 The reuse slice reassessed (2026-12-04)
+
+Both things §5.8 was blocked on have shipped, so the reuse slice was planned
+again against today's code. The finding is that there is no reordering left to
+do, and what the cache still misses is small and owned by other specs.
+
+**The order is already §5.7's.** A request is `[system, user seed, rounds…]`,
+with the tool definitions in their own field ahead of the messages.
+
+1. The system prompt (`chat/prompt.rs`, `system_prompt_for_session`) is built
+   from the mode, the question route and the shell, with no clock, id or
+   counter in it. Task 8's guard still holds.
+2. The tool definitions are fixed for a turn, with two exceptions listed below.
+3. The user seed is rendered by `build_model_prompt_with_conversation`
+   (`chat/prompt.rs`) as `Repository context:` → `Recent conversation:`
+   (#55's summary, then the windowed messages) → `User request:` → an optional
+   `command_result`. This is #26 §5.10's stable-to-volatile order, built on
+   2026-10-25. It is the order §5.7 asks for, and requirement 4's first
+   acceptance criterion already holds.
+4. #55 replaced the eight-message window with a token budget
+   (`compaction::window_slice`) and an append-only summary, and compacts only
+   at a turn boundary, never between rounds (#55 §5.5).
+
+**What changes, and where.**
+
+- **Between rounds of one turn**, nothing ahead of the newest round changes in
+  the ordinary case. The seed is built once per turn and the rounds are
+  appended, so each request repeats the previous one as its prefix. This is
+  where almost all of a long turn's input tokens are, and it is already
+  cacheable without any change.
+- **Between turns**, the seed is rebuilt. The shared prefix runs through the
+  system prompt, the tools and the repository-context items that come out the
+  same. It stops at the first item that differs, and retrieval depends on the
+  new request, so an item usually does. A different order could not lengthen
+  it much: the only candidate is putting the conversation ahead of repository
+  context, which reverses #26's decision and gains, at most, one first call per
+  turn. A provider's cache may also have expired while the user was writing.
+- **Within a turn, the prefix breaks in four places**, none of them in
+  `build_model_prompt`:
+  - *The notes block.* With `agent_max_turn_notes_chars` on (8,000 by default),
+    `bounded_messages` puts #65's notes right after the seed, ahead of every
+    round. A round that changes the notes changes the next request from that
+    point on. This is #65's design.
+  - *Window-share compaction.* Past `conversation_window_share`, #103 Task 4
+    turns old results into manifests, which rewrites the middle of the
+    request. This is #103's design, and it runs only on requests that would
+    otherwise not fit.
+  - *The count cut, §5.9.* `bounded_messages` cuts by message count only when
+    the model's context window is unknown. `build_turn_request`
+    (`chat/turn_request.rs`) passes `usize::MAX` whenever a window is
+    configured or built in, which has been the case since spec 33 Task 1's
+    2026-11-10 change. So §5.9 now concerns only a model whose window is
+    unknown.
+  - *The tool list.* The forced-final call sends no tools
+    (`chat/agentic_turn.rs`, `force_final`), and naming a deferred MCP tool
+    adds one mid-turn (`chat/tool_offer.rs`, `offer_named_mcp_tools`). Because
+    tools come before the messages, either one costs a miss on one request.
+
+**What the accounting slice measured.** No eval number applies: the
+deterministic tier runs `MockModelAdapter`, so `cache_hit_rate` is
+`notApplicable (no-cache-report)` (#26's 2026-10-25 acceptance run against `evals/baseline.json`). Live figures from
+the owner's own use, read off this slice's per-task line, are recorded in
+other specs:
+
+| Where recorded | Turn | Measured |
+|---|---|---|
+| [#103](../103_bounded_worker_continuation.md), 2026-11-11 entry | An ordinary Code turn on this repository, 40 calls | 2.9M input tokens, **97% cached** |
+| [#68](../68_ui_chrome_and_command_activity/proposal.md) §1 | One turn, 11 calls | 817,439 tokens, **91% cached** |
+| [#19](../19_token_and_cost_accounting/proposal.md), OpenRouter, 2026-10-25 | DeepSeek, a turn's second call | 3,264–7,168 of about 7,265 input tokens cached |
+| [#59](../59_exploration_round_allowance/context.md) §1, before #26 | 9 calls, 67k → 141k input | The last call's hit fell to 256 tokens |
+
+The #59 figure is the one data point from before #26 and #55. It was taken with
+the old order and the old eight-message cut, and nothing in the record says
+which of them caused it. The two later figures were taken after both shipped.
+
+**What the headroom is.** At 91–97% cached, 3–9% of a long turn's input is
+uncached. That remainder includes the first call of each turn, plus the four
+in-turn breaks above. A reordering of the seed could only reach the first call,
+so it could save at most part of that remainder. At the cache-hit price, which
+is 1/10 to 1/50 of the miss price (§1, #19), that is a few percent of the
+turn's input cost, possibly less. The cost of finding out is a live A/B on a
+provider that caches automatically, and the slice's second acceptance criterion
+asks for exactly that. It would measure a change that has already been built.
+
+**Conclusion.** Requirement 4 is met by #26's order and #55's window. The rest
+of the reuse question sits in #65 (where the notes go), #103 (when to compact)
+and #33/#47 (the tool list on the final and discovery calls). Each of those
+specs owns its own trade-off between memory and cache, and §5.9 already showed
+that the cache does not win that trade on its own. On this evidence the owner
+closed the spec as Done on 2026-12-04, with requirement 4 withdrawn rather than
+planned as a slice; see [`proposal.md`](proposal.md) §5.8.
 
 ## 4. What this does not touch
 
@@ -132,5 +228,5 @@ to avoid repeating.
   as #19 left them.
 - **Context assembly's packing rules.** #26 owns them. This spec asks assembly
   for determinism and asserts it; it does not redesign it.
-- **The eight-message window itself.** Named here as the blocker it is, and left
-  to #55 or #26 to replace.
+- **The eight-message window itself.** Named here as the blocker it was, and
+  replaced by #55 on 2026-10-26.
