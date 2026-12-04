@@ -673,6 +673,7 @@ checksum = "6f55d7153ba3b507595872a3874803f07a8a81d1e888abed8e5db7da0597d6e2"
 name = "damaian-cli"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "workspace-engine",
 ]
 

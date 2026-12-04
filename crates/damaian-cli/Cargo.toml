@@ -11,3 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 workspace-engine = { path = "../workspace-engine" }
+
+[dev-dependencies]
+# The MCP server tests assert that every stdout line is a JSON-RPC message.
+serde_json = "1.0.150"

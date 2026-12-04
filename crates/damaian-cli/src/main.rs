@@ -1,3 +1,5 @@
+mod mcp_serve;
+
 use std::env;
 use std::io::IsTerminal;
 use std::path::Path;
@@ -57,12 +59,24 @@ fn usage() -> &'static str {
   damaian apply-patch <repo> <patch-id> [file...] [--hunk-selection <json>]
                       [--allow-generated-secrets]
   damaian reject-patch <patch-id>
+  damaian mcp-serve --repository <path>
 "
 }
 
 fn main() {
-    // Before any command touches the data directory: a directory written by a
-    // layout this build does not understand is refused, not written over.
+    // `mcp-serve` is a passive launch (spec 52 D9): it must not migrate the
+    // data directory or sweep orphans before serving, so it is recognised
+    // before either startup step. Its own schema check runs inside the module.
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    if mcp_serve::is_invoked(&args) {
+        if let Err(error) = mcp_serve::run(&args) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    // Before any other command touches the data directory: a directory written
+    // by a layout this build does not understand is refused, not written over.
     if let Err(error) = verify_data_dir_schema() {
         eprintln!("{error}");
         std::process::exit(1);
