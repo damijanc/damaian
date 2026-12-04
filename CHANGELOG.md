@@ -30,7 +30,7 @@ harness, and **Release** covers packaging, signing and distribution.
 | | |
 |---|---|
 | **Next** | - Push a branch and open a pull request from it, each with its own approval, through a GitHub MCP server or the GitHub CLI. |
-| **After that** | - Accept a pasted screenshot, and let the agent look at the screenshots its own browser diagnostics already capture. |
+| **After that** | - Test what a provider and model actually support (tool calls, reasoning, usage reporting, published limits), and warn when a model can't call tools.<br>- Accept a pasted screenshot, and let the agent look at the screenshots its own browser diagnostics already capture. |
 | **Later** | - Let another tool read your repository through Damaian, read-only, with the same redaction and path rules.<br>- Run several agents in parallel, only if measurement shows it beats a single agent. Abandoning it is a legitimate outcome. |
 
 ## Releases

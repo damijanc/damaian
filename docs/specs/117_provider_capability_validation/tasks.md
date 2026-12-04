@@ -1,0 +1,329 @@
+# Spec 117 tasks
+
+**Planned:** 2026-12-04; implementation not started.
+
+Implementation plan for [`proposal.md`](proposal.md). The code survey, the
+decisions taken while specifying (D1–D10) and the owner's decisions (O1–O6,
+all taken 2026-12-04) are in [`context.md`](context.md).
+
+## Global constraints
+
+- One task, one session (AGENTS.md).
+- **No real provider in automated tests.** Every probe test drives
+  `MockModelTransport` (extended where a step needs it). A test that calls a
+  real provider, or a local Ollama, is `#[ignore]` with a doc comment giving the
+  exact command, the environment variables it needs (provider, model, the
+  provider's key variable or a Keychain reference) and what it writes. Such
+  tests use a temporary `DAMAIAN_DATA_DIR`, never the user's.
+- **Security boundaries hold.**
+  - The probe's requests are built from constants. It takes no repository
+    argument, reads no file, assembles no context and runs no command.
+  - No API key, `Authorization` header or raw response header reaches the
+    profile, the audit log, stdout, stderr or the UI. Provider error text is
+    passed through `SecretScanner`, then truncated, before it becomes a
+    reason.
+  - The profile is a data-directory file, not a configuration key. No overlay
+    of any scope can write it, and every provider key stays refused from
+    repository scope (spec 34). Do not add a provider key in this spec.
+  - Observation never widens an explicit user setting (D5).
+  - **A probe never changes the tool mode (O1).** An observed `unsupported`
+    native-tools result only warns; the effective `supports_native_tools` is
+    whatever the user and the built-ins say, with no automatic switch and no
+    switch behind a flag. The `supports_native_tools: false` text-envelope path
+    keeps working unchanged and is selected only by the user.
+- **No profile, no change.** With no stored profile, every request body is
+  byte-identical to today's. Each task that changes a consumer adds the
+  assertion.
+- **Decisions.** O1–O6 were all decided on 2026-12-04 (context.md). Build
+  them as recorded there; a task that finds one unworkable stops and asks
+  rather than choosing another answer.
+- **Order (file overlap).** Tasks run in number order, one at a time, except
+  where stated.
+  - Tasks 1–3 touch only new engine modules plus `lib.rs` and `model.rs`'s
+    transport trait; they can run beside any other spec's task that does not
+    edit `model.rs`.
+  - Task 4 edits `config.rs`, `model.rs`, `edit.rs` and one line in
+    `chat/turn_request.rs`. It never runs beside a task of another spec that
+    edits `config.rs` or `chat/` (spec 37, spec 52 Task 1-class work); the
+    README's pairing rule applies.
+  - Task 5 edits `crates/damaian-cli/src/main.rs`: not beside spec 52 Task 6
+    (`damaian mcp-serve`), which edits the same file.
+  - Task 6 edits `app.js` and `style.css`: not beside spec 37 Task 6 or spec
+    52 Task 7, or any task holding those files.
+  - Task 7 touches only `crates/eval-harness`.
+  - Task 8 is the owner's live run and close-out; it needs credentials and runs
+    last.
+- **Checks:** scoped checks per task, listed in each task, plus
+  `scripts/quality-gate.sh fmt node lint typos deny` and
+  `npm run specs:check -- --strict`. The workspace clippy and test suite stay
+  with CI (AGENTS.md).
+- **UI changes** are checked in the running app with
+  `serves_the_ui_for_manual_inspection` on its own port
+  (`DAMAIAN_UI_INSPECTION_PORT`, never 4765) and its own data directory,
+  stopped by PID. Never write to the user's data directory.
+
+| Task | State | Durable result |
+|---|---|---|
+| 1 · Capability profile and store (req 3, 9; D2, D3, D9; O4) | Not started | |
+| 2 · The probe over `ModelTransport` (req 1, 6, 7; D1, D4) | Not started | |
+| 3 · Published limits and the Ollama check (req 1, 10; D6) | Not started | |
+| 4 · Use the profile: native-tools warning, effort, usage (req 4, 5, 8; D5; O1) | Not started | |
+| 5 · `damaian provider-check` and the audit event (req 2, 7) | Not started | |
+| 6 · Desktop test button and composer levels (req 2, 4; O2, O4) | Not started | |
+| 7 · Eval harness provider axis (req 11; D10) | Not started | |
+| 8 · Live runs, documentation and close-out (req 12; O5) | Not started | |
+
+## Task 1 · Capability profile and store (req 3, 9; D2, D3, D9; O4)
+
+- [ ] New module `crates/workspace-engine/src/provider_capabilities.rs`:
+      `Capability` (proposal §5.1, `#[non_exhaustive]` is **not** used: a new
+      variant must be handled everywhere), `Observation`
+      (`Observed`, `Unsupported { reason }`, `Inconclusive { reason }`,
+      `NotTested`), `ModelCapabilityProfile` and `PublishedLimits`, serde
+      camelCase.
+- [ ] A derived view: `CapabilityState::{Declared, Observed, Unsupported,
+      Unknown}` from a profile entry plus the configuration's declared value,
+      so callers never re-derive the four states.
+- [ ] Store: `<data_dir>/provider-capabilities.json`,
+      `{ "version": 1, "profiles": [...] }`, keyed by `(provider, model,
+      base_url)` with the base URL normalised the way `CurlModelTransport`
+      normalises it (trailing `/` and `/v1`). Atomic write (temp file and
+      rename). Load tolerates a missing file (no profiles) and refuses an
+      unknown `version` with a clear error rather than guessing.
+- [ ] Reasons are redacted with `SecretScanner` and truncated to 300 chars at
+      construction, so no caller can store an unredacted reason.
+- [ ] Staleness (O4): `is_stale(current_probe_version)`; a
+      profile for a different base URL is not returned by a lookup at all.
+- [ ] `Config` gains a field holding the loaded profiles, filled by the loader
+      from `data_dir`, absent from `ConfigOverlay`; a comment at the overlay
+      classification says why it has no entry. The existing exhaustive overlay
+      and repository-weakening tests still pass unchanged.
+- [ ] Tests: round trip; atomic write leaves the old file on a failed write;
+      lookup by all three key parts; a changed base URL misses; a newer probe
+      version marks stale; an unknown file version is refused; a reason
+      containing a seeded secret is stored redacted; the derived state for each
+      of the four cases.
+
+Files: `crates/workspace-engine/src/{provider_capabilities.rs,lib.rs,config.rs}`
+(the loader and the new field only),
+`crates/workspace-engine/tests/provider_capabilities.rs` (new).
+Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`;
+`cargo nextest run -p workspace-engine --test provider_capabilities --test repository_config_trust`.
+
+## Task 2 · The probe over `ModelTransport` (req 1, 6, 7; D1, D4)
+
+- [ ] New module `crates/workspace-engine/src/provider_probe.rs`:
+      `probe(provider, model, base_url, transport, &Config) -> ModelCapabilityProfile`,
+      driving `OpenAICompatibleAdapter` so request building, streaming,
+      textual-call recovery and spec 19's usage logic are the product's own.
+      `PROBE_VERSION: u32 = 1`.
+- [ ] The steps of proposal §5.2, in order, each a fixed prompt constant and a
+      fixed `max_tokens`. `probe_echo` is the only tool offered. A 401/403 at
+      Connect stops the run with `Unsupported("authentication failed")`; every
+      other failed step is recorded and the run continues.
+- [ ] D4: a tool call recovered from text is `NativeToolCall: Unsupported`
+      with the reason "answered with a textual tool call".
+- [ ] One `ProbeStep` enum lists the steps and maps each to its `Capability`,
+      so #54 adds its image step by adding a variant (proposal §5.8).
+- [ ] Tests, all on `MockModelTransport` sequences (one per step outcome):
+      every step observed; auth failure stops after Connect; a provider that
+      rejects `tools` gives `NativeToolCall: Unsupported` and
+      `ToolResultReplay: NotTested`; a textual call is `Unsupported`; one call
+      for two is `Inconclusive`; a 400 naming `reasoning_effort` is
+      `Unsupported`; reasoning returned and accepted on replay is `Observed`.
+- [ ] **No repository content (req 6):** a test opens a fixture repository
+      containing a sentinel string, runs the probe, and asserts no recorded
+      request body contains it and every body is one of the probe's fixed
+      bodies (snapshot).
+- [ ] **No credentials (req 7):** a test with a sentinel key asserts the key
+      is absent from the profile JSON and from every reason.
+- [ ] An `#[ignore]`d test `probe_runs_against_a_real_provider`, doc comment
+      giving the command (`DAMAIAN_PROBE_PROVIDER`, `DAMAIAN_PROBE_MODEL`, the
+      provider's key variable, a temporary `DAMAIAN_DATA_DIR`).
+
+Files: `crates/workspace-engine/src/{provider_probe.rs,lib.rs}`,
+`crates/workspace-engine/src/model.rs` (only if `MockModelTransport` needs a
+new response shape), `crates/workspace-engine/tests/provider_probe.rs` (new).
+Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`;
+`cargo nextest run -p workspace-engine --test provider_probe`.
+
+## Task 3 · Published limits and the Ollama check (req 1, 10; D6)
+
+- [ ] `ModelTransport` gains a default method for one metadata request (a GET
+      or Ollama's `POST /api/show`) returning `Option<String>`; the default is
+      `None`, so existing transports and tests are unaffected.
+      `CurlModelTransport` implements it with the same key handling as
+      `send`; `MockModelTransport` answers it from a configured body.
+- [ ] Parsers: OpenRouter `/api/v1/models` (`context_length`,
+      `top_provider.max_completion_tokens` for the model) and Ollama
+      `/api/show` (context length from `model_info`, `num_ctx` from
+      `parameters`). Unknown shapes leave the limits unknown, never zero.
+- [ ] The Ollama truncation check of proposal §5.5, only when the base URL is
+      loopback and `/api/show` answered. Records `Observed`, `Unsupported`
+      (truncates silently, with the limit), or `Inconclusive`.
+- [ ] Tests on the mock: each parser against a recorded body (bodies checked
+      into the test, trimmed to the fields read); an unparsable body leaves
+      limits unknown; the truncation check never runs against a non-loopback
+      URL; a clamped prompt-token count is reported as truncation.
+- [ ] An `#[ignore]`d test against a local Ollama (doc comment: install a
+      small model, the command, the expected output), and one against
+      OpenRouter's models endpoint.
+
+Files: `crates/workspace-engine/src/{model.rs,provider_probe.rs}`,
+`crates/workspace-engine/tests/provider_probe.rs`.
+Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`;
+`cargo nextest run -p workspace-engine --test provider_probe`;
+`cargo nextest run -p workspace-engine --lib model::`.
+
+## Task 4 · Use the profile: native-tools warning, effort, usage (req 4, 5, 8; D5; O1)
+
+- [ ] Native tools, warning only (O1). `Config::supports_native_tools()` is
+      **not changed** and does not read the profile; there is no automatic
+      switch and no switch behind a flag. A new `Config` method returns the
+      native-tools warning for the active provider and model when the profile
+      marks `NativeToolCall` unsupported: "This model can't make native tool
+      calls. Damaian works poorly without them.", plus the probe's date and
+      reason. Task 6 shows it; nothing in `chat/` reads it.
+- [ ] A `Config` resolver for the reasoning level to send: `None` when the
+      profile marks `ReasoningEffort` unsupported for the active model,
+      otherwise today's level. `chat/turn_request.rs` and `edit.rs` call it
+      instead of cloning `model_reasoning_level`.
+- [ ] A `Config` method for the levels to offer (the provider table, or only
+      `default` when the profile says unsupported), for Task 6 to serve.
+- [ ] `OpenAICompatibleAdapter` construction seeds `supports_usage` from the
+      profile where one exists; nothing writes back from a live call.
+- [ ] Tests: no profile → request bodies byte-identical to today's for a
+      native-tools turn, an envelope turn and an effort turn; **an
+      `Unsupported` native-tools profile leaves the effective
+      `supports_native_tools` unchanged** (both with the flag unset and with
+      an explicit user `true`), the turn's request body is byte-identical to
+      the no-profile body, and the warning method returns the warning; an
+      `Observed` profile returns no warning; an explicit user `false` with an
+      `Observed` profile stays `false`; an unsupported effort → no effort
+      field; a stored usage
+      observation of `false` → no `stream_options` on the first call and no
+      extra probe request; a repository overlay cannot change any of it.
+
+Files: `crates/workspace-engine/src/{config.rs,model.rs,edit.rs,chat/turn_request.rs}`,
+tests beside them or in `tests/provider_capabilities.rs`.
+Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`;
+`cargo nextest run -p workspace-engine --lib`;
+`cargo nextest run -p workspace-engine --test provider_capabilities --test repository_config_trust`;
+`cargo run -p eval-harness -- run --tier deterministic` (the deterministic
+tier's mock provider has no profile, so every scenario must be unchanged).
+
+## Task 5 · `damaian provider-check` and the audit event (req 2, 7)
+
+- [ ] `damaian provider-check [--provider <id>] [--model <name>]`: defaults to
+      the active provider and model, resolves the key the way the CLI's live
+      path does (a loopback endpoint may have none), runs the probe, stores the
+      profile, prints one line per capability (state and reason) and the
+      published limits, exits non-zero when Connect fails. `--help` says it
+      sends up to seven small billed requests and no repository content.
+- [ ] One `provider_probe_run` audit event per run, written by the engine (so
+      Task 6 gets it too): provider, model, base-URL host only, probe version,
+      each capability's state. No key, header, prompt or body.
+- [ ] Tests: the CLI over a mock transport (the existing CLI test seam, or
+      `DAMAIAN_MOCK_MODEL_RESPONSE` if it can express the sequence) prints the
+      table and stores the profile; the audit event carries the fields and a
+      sentinel key appears nowhere in stdout, stderr, the audit log or the
+      profile.
+
+Files: `crates/damaian-cli/src/main.rs` and its tests,
+`crates/workspace-engine/src/provider_probe.rs` (the audit call).
+Checks: `cargo clippy -p damaian-cli -p workspace-engine --all-targets --locked -- -D warnings`;
+`cargo nextest run -p damaian-cli`;
+`cargo nextest run -p workspace-engine --test provider_probe`.
+
+## Task 6 · Desktop test button and composer levels (req 2, 4; O2, O4)
+
+- [ ] `POST /api/provider-test` (`routes.rs`, `config_api.rs`), modelled on
+      `/api/mcp-test`: builds the provider from the form, resolves the key with
+      the editor's existing Keychain/environment path, runs the probe with no
+      session, stores the profile and returns it. Timeout per step; the whole
+      run is bounded.
+- [ ] Provider editor: a **Test** button and, before the first run, the cost
+      line from O2. One row per capability: state, reason, and where a
+      declaration disagrees with the observation, the native-tools warning or
+      what Damaian now does (proposal §5.6). No row offers to change the tool
+      mode. The profile's age, and *stale* per O4. Rerunnable. The published
+      limits shown beside the configured ones (display only, O3).
+- [ ] The composer's effort menu reads the offered levels from the server
+      (Task 4's method) instead of `providerReasoningLevels`; the table in
+      `app.js` is removed, so the two cannot disagree.
+- [ ] The native-tools warning (O1, Task 4's method) in the provider editor
+      and in the composer while the active model has one: this model can't
+      make native tool calls and Damaian works poorly without them, naming
+      the probe, its date and how to rerun it. It changes nothing about how
+      turns call tools.
+- [ ] Tests: the route over a mock transport returns the profile and stores
+      it; a sentinel key never appears in the response; the levels endpoint
+      returns only `default` for an unsupported model; the warning is served for
+      a model whose profile marks native tools unsupported. Manual check in the
+      running app (inspection harness, own port and data directory): the
+      button, the rows, rerun, a stale profile, the composer levels, the
+      native-tools warning in both places.
+
+Files: `crates/desktop-shell/src/{routes.rs,config_api.rs,tests.rs}`,
+`crates/desktop-shell/static/{app.js,index.html,style.css}`.
+Checks: `cargo clippy -p desktop-shell --all-targets --locked -- -D warnings`;
+`cargo nextest run -p desktop-shell`; `node --check crates/desktop-shell/static/app.js`;
+`npm run lint:web`.
+
+## Task 7 · Eval harness provider axis (req 11; D10)
+
+- [ ] `damaian-eval probe`: reads `DAMAIAN_EVAL_PROVIDER` and
+      `DAMAIAN_EVAL_MODEL`, refuses without them exactly as the live tier
+      does, runs the engine probe into the run's data directory and writes the
+      profile JSON beside the report.
+- [ ] `DAMAIAN_EVAL_CAPABILITIES=forced|profile` on the live tier. `forced`
+      (default) is today's `live_config`. `profile` builds the configuration
+      from the provider's declared entry, probes first, and resolves
+      capabilities through that profile. Anything else is refused.
+- [ ] `RunRecord` gains the capability set: mode, probe version, the effort
+      decision and any warnings it produced, beside `native_tools`;
+      the report prints it in the header.
+- [ ] Tests without credentials: `profile` mode with a stored mock profile
+      marking native tools unsupported keeps the provider's declared native
+      tools and records the warning; `forced` mode is byte-identical to
+      today's `live_config`; an unknown mode is refused; `probe` refuses without the variables. One
+      `#[ignore]`d test runs `probe` and one scenario in `profile` mode against
+      a real provider, doc comment giving the command.
+
+Files: `crates/eval-harness/src/{main.rs,runner.rs,record.rs,report.rs}`,
+`crates/eval-harness/tests/harness.rs`.
+Checks: `cargo clippy -p eval-harness --all-targets --locked -- -D warnings`;
+`cargo nextest run -p eval-harness`;
+`cargo run -p eval-harness -- run --tier deterministic`.
+
+## Task 8 · Live runs, documentation and close-out (req 12; O5)
+
+The owner runs the live parts; they need credentials and spend money.
+
+- [ ] Run `damaian provider-check` against: DeepSeek (`deepseek-v4-flash`,
+      `deepseek-v4-pro`); OpenRouter (at least one Anthropic, one OpenAI and
+      one DeepSeek upstream model); OpenAI's own API (`gpt-4.1`, `o4-mini`);
+      local Ollama with a model that supports tools. Record each table in
+      proposal §7.
+- [ ] Run one live-tier scenario in `profile` mode for each provider, and
+      record OpenAI's usage figures against spec 19's estimate (spec 19's
+      outstanding measurement; update its §7 and its README row).
+- [ ] Record whether Ollama truncates silently at `num_ctx`, and at what size.
+- [ ] Apply O5's answer to any built-in declaration the runs showed wrong,
+      with the evidence in proposal §7.
+- [ ] Docs: `docs/USER_GUIDE.md` (testing a provider, the rows, the cost),
+      `docs/TROUBLESHOOTING.md` (the profile file, rerunning, staleness, the
+      native-tools and Ollama warnings), `docs/CONFIGURATION.md` (a profile
+      can drop a rejected effort field and warn about native tools, never
+      changes the tool mode; no new key).
+- [ ] Close-out per AGENTS.md "When a spec becomes Done": this spec's status
+      lines, README row and **What to build next**, the `Depends on:` lines
+      naming this spec (#54), CHANGELOG `Unreleased`, and
+      `npm run specs:check -- --strict`.
+
+Files: `docs/specs/117_provider_capability_validation/`, `docs/specs/README.md`,
+`docs/specs/54_image_input.md`, `docs/specs/19_token_and_cost_accounting/`,
+`docs/{USER_GUIDE.md,TROUBLESHOOTING.md,CONFIGURATION.md}`, `CHANGELOG.md`,
+and `config.rs` only if O5 changes a built-in.
+Checks: the ignored live tests run by hand; `scripts/quality-gate.sh fmt node lint typos deny`;
+`npm run specs:check -- --strict`; the full gate on CI.

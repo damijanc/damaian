@@ -6,9 +6,11 @@ Plan: `docs/PLAN/03_phase_3_code_understanding.md`, Phase 3, Work
 Package 9 (Should). That directory is local-only and not committed, so the
 reference is a name rather than a link; this spec is self-contained.
 Depends on: [#26](26_context_assembly/proposal.md) (the budget an image counts against)
-— built (Done 2026-10-25); Phase 1 WP3 (provider capability validation) —
-**unspecified**. Everything else named below is a cross-reference, not a
-prerequisite.
+— built (Done 2026-10-25); [#117](117_provider_capability_validation/proposal.md)
+(provider capability validation, Phase 1 WP3: the per-model capability slot,
+the probe step list an image step joins, and the declared-or-observed rule of
+its §5.8) — **not built** (specified 2026-12-04; #54 needs only its Tasks 1
+and 2). Everything else named below is a cross-reference, not a prerequisite.
 Related spec sections: `ai_coding_assistant_specification.md` section 7.1 (chat
 interface), section 7.10 (secret detection).
 Related implementation specs:
