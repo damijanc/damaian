@@ -4,6 +4,9 @@ coverage/
 dist/
 build/
 target/
+# The DMG build copies the release `damaian` CLI here as a Tauri sidecar.
+# It is a build artifact, not source.
+crates/desktop-app/binaries/
 .damaian/
 *.log
 tmp/

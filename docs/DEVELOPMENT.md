@@ -294,6 +294,28 @@ reference (`keychain:model-api-key`) or the name of an environment variable.
 
 ## Build a macOS DMG
 
+The bundle ships the `damaian` CLI as a Tauri sidecar, so a DMG-only install can
+run `damaian mcp-serve` for [MCP server mode](specs/52_mcp_server_mode/proposal.md).
+Build and stage the Apple Silicon binary before the app:
+
+```sh
+cargo build -p damaian-cli --release --locked --target aarch64-apple-darwin
+mkdir -p crates/desktop-app/binaries
+cp target/aarch64-apple-darwin/release/damaian \
+  crates/desktop-app/binaries/damaian-aarch64-apple-darwin
+```
+
+The `externalBin` setting lives in
+`crates/desktop-app/tauri.bundle.conf.json`, which the `desktop:build*` scripts
+pass with `--config`; it is deliberately not in `tauri.conf.json`.
+`tauri-build` fails a plain `cargo build` or `cargo clippy` when a declared
+sidecar is missing, and CI must build the workspace without producing a release
+CLI. Tauri copies the staged binary to
+`Damaian.app/Contents/MacOS/damaian` under the bare name and signs it with the
+app. The staged path is git-ignored.
+
+Then build the DMG:
+
 ```sh
 npm run desktop:build:preview
 ```

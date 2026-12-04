@@ -178,6 +178,19 @@ jobs:
             cargo install tauri-cli --version 2.11.4 --locked
           fi
 
+      # The app bundle ships the CLI as a Tauri sidecar so a DMG-only install
+      # can launch `damaian mcp-serve`. The sidecar path carries the target
+      # triple; tauri-build copies it to Contents/MacOS/damaian under the bare
+      # name at bundle time. The externalBin setting lives in the bundle-only
+      # config so ordinary cargo builds never need this binary.
+      - name: Build bundled damaian CLI
+        run: |
+          set -euo pipefail
+          cargo build -p damaian-cli --release --locked --target aarch64-apple-darwin
+          mkdir -p crates/desktop-app/binaries
+          cp target/aarch64-apple-darwin/release/damaian \
+            crates/desktop-app/binaries/damaian-aarch64-apple-darwin
+
       # Written to the runner temp directory, never into the workspace, so it
       # cannot be picked up by a later glob and uploaded.
       - name: Write App Store Connect API key
@@ -273,11 +286,19 @@ jobs:
         run: |
           set -euo pipefail
           app=target/release/bundle/macos/Damaian.app
+          cli="${app}/Contents/MacOS/damaian"
           dmg="$(find target/release/bundle/dmg -name '*.dmg' -print -quit)"
           if [[ -z "${dmg}" ]]; then
             echo "No DMG was produced."
             exit 1
           fi
+
+          if [[ ! -x "${cli}" ]]; then
+            echo "The bundle is missing Contents/MacOS/damaian."
+            exit 1
+          fi
+          ls -l "${cli}"
+          codesign --verify --strict --verbose=4 "${cli}"
 
           codesign --verify --deep --strict --verbose=4 "${app}"
           hdiutil verify "${dmg}"
@@ -296,6 +317,19 @@ jobs:
           grep -q '^Authority=Developer ID Application' <<<"${signature}"
           # Notarization requires the hardened runtime; assert it was enabled.
           grep -q 'flags=.*runtime' <<<"${signature}"
+
+          # The sidecar must carry the app's signing identity, not merely be
+          # present: a helper signed ad hoc or by another identity fails
+          # notarization and would be blocked at launch.
+          cli_signature="$(codesign -dvvv "${cli}" 2>&1)"
+          app_authority="$(grep '^Authority=' <<<"${signature}" | head -n 1)"
+          cli_authority="$(grep '^Authority=' <<<"${cli_signature}" | head -n 1)"
+          if [[ -z "${app_authority}" || "${cli_authority}" != "${app_authority}" ]]; then
+            echo "Bundled CLI signature does not match the app's identity."
+            echo "App: ${app_authority:-none}; CLI: ${cli_authority:-none}"
+            exit 1
+          fi
+          echo "Bundled CLI is signed by the app's identity."
 
           xcrun stapler validate "${app}"
           xcrun stapler validate "${dmg}"

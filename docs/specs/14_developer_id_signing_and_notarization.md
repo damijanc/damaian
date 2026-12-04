@@ -193,8 +193,8 @@ the value is empty. It checks presence only; it never prints a value or a length
 Change `desktop:build` in `package.json` to stop defaulting the identity:
 
 ```json
-"desktop:build": "cd crates/desktop-app && cargo tauri build",
-"desktop:build:preview": "cd crates/desktop-app && APPLE_SIGNING_IDENTITY=- cargo tauri build"
+"desktop:build": "cd crates/desktop-app && cargo tauri build --config tauri.bundle.conf.json",
+"desktop:build:preview": "cd crates/desktop-app && APPLE_SIGNING_IDENTITY=- cargo tauri build --config tauri.bundle.conf.json"
 ```
 
 A local developer build with no `APPLE_SIGNING_IDENTITY` set is unsigned rather
