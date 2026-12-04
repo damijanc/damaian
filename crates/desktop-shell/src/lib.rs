@@ -64,6 +64,8 @@ mod browser_diagnostics;
 use browser_diagnostics::*;
 mod config_api;
 use config_api::*;
+mod delivery_api;
+use delivery_api::*;
 mod desktop_api;
 pub use desktop_api::*;
 mod edit_api;
@@ -555,6 +557,15 @@ fn dispatch(
         Route::BranchPrepare => handle_branch_prepare(stream, request),
         Route::BranchChange => handle_branch_change(stream, request),
         Route::MergePreparation => handle_merge_preparation(stream, request),
+        // Spec 37: the delivery status, the push and pull-request
+        // preparations, and their two typed approvals. `approval=push` and
+        // `approval=pull_request` are separate values on separate routes, and
+        // neither route accepts the other's.
+        Route::DeliveryStatus => handle_delivery_status(stream, request),
+        Route::PushPreparation => handle_push_preparation(stream, request),
+        Route::Push => handle_push(stream, request),
+        Route::PullRequestPreparation => handle_pull_request_preparation(stream, request),
+        Route::PullRequest => handle_pull_request(stream, request),
         Route::TerminalCwd => handle_terminal_cwd(stream, request),
         Route::TerminalRun => handle_terminal_run(stream, request),
         Route::Sessions => handle_sessions(stream, request),
@@ -736,3 +747,8 @@ mod memory_route_tests;
 /// `HEAD`, and status are unchanged byte for byte.
 #[cfg(test)]
 mod branch_route_tests;
+
+/// Spec 37 Task 5: the delivery routes and their two typed approvals, against
+/// a local bare remote and a fake `gh`.
+#[cfg(test)]
+mod delivery_route_tests;

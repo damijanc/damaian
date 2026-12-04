@@ -55,7 +55,7 @@ pub struct RemoteAccess<'a> {
 }
 
 impl<'a> RemoteAccess<'a> {
-    fn context(
+    pub(super) fn context(
         &self,
         root: &'a Path,
         session_id: &'a str,

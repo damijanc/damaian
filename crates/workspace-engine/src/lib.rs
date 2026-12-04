@@ -158,13 +158,14 @@ pub use data_schema::{
 };
 pub use delivery::{
     BaseEvidence, BaseResolution, ChangeArea, DeliveryEngine, DeliveryError, DeliveryRecord,
-    ExternalWrite, GIT_PUSH_ACTION, GhPullRequestTransport, MCP_CREATE_PULL_REQUEST_TOOL,
-    MCP_LIST_PULL_REQUESTS_TOOL, McpPullRequestTransport, McpTokenLookup, NO_CHECKS_RUN,
-    PULL_REQUEST_CREATE_ACTION, PullRequestDraft, PullRequestInputs, PullRequestInspection,
-    PullRequestOutcome, PullRequestPayload, PullRequestPreparation, PullRequestRequest,
-    PullRequestTransport, PullRequestTransportError, PullRequestTransportKind, PushInspection,
-    PushOutcome, PushPreparation, RemoteAccess, ReportedPullRequest, TransportContext,
-    TransportSelection, gh_create_args, gh_list_args, pull_request_link, push_args,
+    DeliveryStatus, ExternalWrite, GIT_PUSH_ACTION, GhPullRequestTransport,
+    MCP_CREATE_PULL_REQUEST_TOOL, MCP_LIST_PULL_REQUESTS_TOOL, McpPullRequestTransport,
+    McpTokenLookup, NO_CHECKS_RUN, PULL_REQUEST_CREATE_ACTION, PullRequestDraft, PullRequestInputs,
+    PullRequestInspection, PullRequestOutcome, PullRequestPayload, PullRequestPreparation,
+    PullRequestRequest, PullRequestTransport, PullRequestTransportError, PullRequestTransportKind,
+    PushInspection, PushOutcome, PushPreparation, RemoteAccess, ReportedPullRequest,
+    TransportContext, TransportSelection, gh_create_args, gh_list_args, pull_request_link,
+    push_args,
 };
 pub use diff::{DiffLine, Hunk, create_unified_diff, diff_file, reconstruct_content};
 pub use edit::{

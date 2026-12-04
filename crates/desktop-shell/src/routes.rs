@@ -35,6 +35,11 @@ pub(crate) enum Route {
     BranchSuggestion,
     BranchPrepare,
     BranchChange,
+    DeliveryStatus,
+    PushPreparation,
+    Push,
+    PullRequestPreparation,
+    PullRequest,
     MergePreparation,
     TerminalCwd,
     TerminalRun,
@@ -186,6 +191,15 @@ pub(crate) const ROUTES: &[(&str, &str, Route)] = &[
     ("POST", "/api/branch-suggestion", Route::BranchSuggestion),
     ("POST", "/api/branch-prepare", Route::BranchPrepare),
     ("POST", "/api/branch", Route::BranchChange),
+    ("GET", "/api/delivery-status", Route::DeliveryStatus),
+    ("POST", "/api/push-preparation", Route::PushPreparation),
+    ("POST", "/api/push", Route::Push),
+    (
+        "POST",
+        "/api/pull-request-preparation",
+        Route::PullRequestPreparation,
+    ),
+    ("POST", "/api/pull-request", Route::PullRequest),
     ("GET", "/api/merge-preparation", Route::MergePreparation),
     ("GET", "/api/terminal-cwd", Route::TerminalCwd),
     ("POST", "/api/terminal-run", Route::TerminalRun),
@@ -459,6 +473,13 @@ impl Route {
             | Route::BranchSuggestion
             | Route::BranchPrepare
             | Route::BranchChange
+            // Spec 37: UI routes, like the commit and branch routes. Each apply
+            // takes its own typed approval and the prepared record.
+            | Route::DeliveryStatus
+            | Route::PushPreparation
+            | Route::Push
+            | Route::PullRequestPreparation
+            | Route::PullRequest
             | Route::MergePreparation
             | Route::TerminalCwd
             | Route::TerminalRun

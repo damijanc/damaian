@@ -44,12 +44,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 mod pull_request;
+mod status;
 mod transport;
 
 pub use pull_request::{
     ChangeArea, NO_CHECKS_RUN, PullRequestDraft, PullRequestInputs, PullRequestInspection,
     PullRequestOutcome, PullRequestPreparation, PullRequestRequest, RemoteAccess,
 };
+
+pub use status::DeliveryStatus;
 
 pub use transport::{
     GhPullRequestTransport, MCP_CREATE_PULL_REQUEST_TOOL, MCP_LIST_PULL_REQUESTS_TOOL,

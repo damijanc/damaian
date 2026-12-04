@@ -58,6 +58,11 @@ struct Recovered {
     /// `commit`. Rendered by `Inspect`; the comparison is information, not an
     /// automatic resolution (spec 35 §5.7).
     commit: Option<CommitRecovery>,
+    /// The interrupted push's or pull-request creation's durable record, as
+    /// JSON, when the dangling action is `git_push` or `pull_request_create`
+    /// (spec 37 §5.5). Read from the local record only: the remote is asked
+    /// when the user chooses the inspection, never during the sweep.
+    delivery: Option<String>,
     /// What this task spent, as `task_usage_json` fields spliced into the
     /// entry — the same shape a turn's own response sends, so the frontend
     /// reads both with one piece of code. Empty when nothing was recorded,
@@ -268,6 +273,30 @@ fn apply_decision(
     {
         return Err(format!(
             "{task_id} was already resumed; its work was handed to a later turn"
+        ));
+    }
+
+    // Spec 37 §5.5: the inspections of an interrupted push or pull-request
+    // creation. The action and the record come from the re-classified task,
+    // never from the form, and the inspection only reads the remote (a pull
+    // request it finds is adopted into the record). The task stays open: the
+    // user settles it afterwards with `mark_failed` or `abandon`.
+    if let Some(action) = match decision.as_str() {
+        "inspect_push" => Some(workspace_engine::GIT_PUSH_ACTION),
+        "inspect_pull_request" => Some(workspace_engine::PULL_REQUEST_CREATE_ACTION),
+        _ => None,
+    } {
+        let dangling = task
+            .dangling
+            .as_ref()
+            .filter(|dangling| dangling.action == action)
+            .ok_or_else(|| format!("{task_id} was not interrupted during {action}"))?;
+        let inspection = crate::inspect_delivery(engine, action, &dangling.reference)?;
+        return Ok(format!(
+            "{{\"sessionId\":\"{}\",\"taskId\":\"{}\",\"decision\":\"{}\",\"inspection\":{inspection}}}",
+            escape_json(&session_id),
+            escape_json(&task_id),
+            escape_json(&decision),
         ));
     }
 
@@ -699,6 +728,9 @@ fn describe(
             }
         });
 
+    let delivery =
+        dangling.and_then(|action| delivery_json(engine, &action.action, &action.reference));
+
     let prompt = facts.tasks.get(&task.task_id).cloned().unwrap_or_default();
     // Two separate ways for `Resume` to be unavailable, each with its own
     // reason. §5.6 leaves the card with no primary action either way, so the
@@ -741,9 +773,43 @@ fn describe(
         },
         checkpoint_id,
         commit,
+        delivery,
         usage_fields,
         includes_lost_call,
     })
+}
+
+/// What the recovery card shows for an interrupted push or pull-request
+/// creation: the record's act, its state, and the inspection decision that
+/// resolves it. `None` for any other action, or when the record is gone.
+///
+/// The pull request's title is redacted for display: it is the text the user
+/// approved, which an override may have let a secret through.
+fn delivery_json(engine: &WorkspaceEngine, action: &str, reference: &str) -> Option<String> {
+    let inspect = match action {
+        workspace_engine::GIT_PUSH_ACTION => "inspect_push",
+        workspace_engine::PULL_REQUEST_CREATE_ACTION => "inspect_pull_request",
+        _ => return None,
+    };
+    let record = engine.delivery.load_record(reference).ok()?;
+    let mut write = serde_json::to_value(&record.write).ok()?;
+    if let Some(title) = write.get("title").and_then(|title| title.as_str()) {
+        write["title"] = serde_json::Value::String(engine.scanner.redact(title).text);
+    }
+    let value = serde_json::json!({
+        "action": action,
+        "prepareId": record.prepare_id,
+        "repositoryRoot": record.repository_root,
+        "repository": record.repository,
+        "state": record.state,
+        "write": write,
+        "base": record.base,
+        "dependsOn": record.depends_on,
+        "pullRequest": record.pull_request,
+        "failure": record.failure,
+        "inspectDecision": inspect,
+    });
+    Some(value.to_string())
 }
 
 fn describe_approval(
@@ -1009,7 +1075,7 @@ fn commit_json(commit: Option<&CommitRecovery>) -> String {
 
 fn recovered_json(task: &Recovered) -> String {
     format!(
-        "{{\"sessionId\":\"{}\",\"taskId\":\"{}\",\"headline\":\"{}\",\"classification\":\"{}\",\"previousStatus\":\"{}\",\"danglingAction\":{},\"danglingRef\":{},\"danglingSeq\":{},\"resumeAllowed\":{},\"resumeBlockedReason\":{},\"autoResumed\":{},\"prompt\":\"{}\",\"files\":[{}],\"checkpointId\":{},\"includesLostCall\":{},\"commit\":{}{}}}",
+        "{{\"sessionId\":\"{}\",\"taskId\":\"{}\",\"headline\":\"{}\",\"classification\":\"{}\",\"previousStatus\":\"{}\",\"danglingAction\":{},\"danglingRef\":{},\"danglingSeq\":{},\"resumeAllowed\":{},\"resumeBlockedReason\":{},\"autoResumed\":{},\"prompt\":\"{}\",\"files\":[{}],\"checkpointId\":{},\"includesLostCall\":{},\"commit\":{},\"delivery\":{}{}}}",
         escape_json(&task.session_id),
         escape_json(&task.task_id),
         escape_json(&task.headline),
@@ -1032,6 +1098,7 @@ fn recovered_json(task: &Recovered) -> String {
         json_optional(task.checkpoint_id.as_deref()),
         task.includes_lost_call,
         commit_json(task.commit.as_ref()),
+        task.delivery.as_deref().unwrap_or("null"),
         task.usage_fields
     )
 }
@@ -1201,6 +1268,178 @@ mod tests {
         assert!(payload.contains(r#""preparedCommit":null"#), "{payload}");
         assert!(payload.contains(r#""landed":false"#), "{payload}");
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    /// A repository on `feature` ahead of a local bare `origin`, an engine on
+    /// a data directory of its own and a Code-mode session.
+    fn delivery_fixture(
+        name: &str,
+    ) -> (
+        crate::delivery_route_tests::bare_remote::BareRemote,
+        WorkspaceEngine,
+        String,
+    ) {
+        let remote = crate::delivery_route_tests::bare_remote::BareRemote::new(name, true);
+        remote.git(&["switch", "-q", "-c", "feature"]);
+        remote.commit("src/cache.rs", "pub fn cache() {}\n", "Add the cache");
+        let engine = WorkspaceEngine::new(Config {
+            data_dir: remote.base.join("data"),
+            enable_index_watcher: false,
+            command_path_from_interactive_shell: false,
+            ..Config::default()
+        });
+        let session = engine
+            .session_store
+            .create_session("repo_1", "Delivery")
+            .unwrap();
+        (remote, engine, session.id)
+    }
+
+    /// Spec 37 §5.5: an interrupted push is described from its record and
+    /// offered an inspection, which reads the remote and settles nothing. A
+    /// pull-request inspection is refused for it: the action comes from the
+    /// re-classified task, not the form.
+    #[test]
+    fn an_interrupted_push_is_described_and_inspected_without_settling() {
+        let (remote, engine, session_id) = delivery_fixture("recovery-push");
+        let preparation = engine
+            .delivery
+            .prepare_push(&remote.repo, &session_id, None)
+            .unwrap();
+        let prepare_id = preparation.prepare_id.clone().unwrap();
+        let task = task_left_in(
+            &engine,
+            &session_id,
+            "",
+            TaskStatus::RunningTool,
+            Some(("git_push", &prepare_id, true)),
+        );
+
+        let (swept, payload) = sweep(&engine);
+        assert!(
+            payload.contains(r#""danglingAction":"git_push""#),
+            "{payload}"
+        );
+        assert!(payload.contains(r#""delivery":{"#), "{payload}");
+        assert!(
+            payload.contains(r#""inspectDecision":"inspect_push""#),
+            "{payload}"
+        );
+        assert!(payload.contains(&format!(r#""prepareId":"{prepare_id}""#)));
+        assert!(payload.contains(r#""resumeAllowed":false"#), "{payload}");
+
+        let wrong = apply_decision(
+            &engine,
+            &decision(&session_id, &task.id, "inspect_pull_request"),
+        );
+        assert!(wrong.is_err(), "{wrong:?}");
+
+        let inspected =
+            apply_decision(&engine, &decision(&session_id, &task.id, "inspect_push")).unwrap();
+        assert!(
+            inspected.contains(r#""outcome":"not_landed""#),
+            "{inspected}"
+        );
+        assert_eq!(remote.origin_branch("feature"), None, "nothing was pushed");
+        let again = sweep_payload(&engine, &swept).unwrap();
+        assert!(again.contains(&task.id), "still open: {again}");
+        let _ = fs::remove_dir_all(&remote.base);
+    }
+
+    /// An interrupted pull-request creation is described from its record and
+    /// its inspection searches the recorded transport, adopting the one pull
+    /// request it finds.
+    #[test]
+    fn an_interrupted_pull_request_is_described_and_adopted_by_inspection() {
+        use crate::delivery_route_tests::{gh_answers, write_fake_gh};
+        let (remote, engine, session_id) = delivery_fixture("recovery-pull-request");
+        let repo = remote.repo.to_string_lossy().to_string();
+        let gh_dir = remote.base.join("gh");
+        let gh = write_fake_gh(&gh_dir);
+        gh_answers(&gh_dir, "auth", "Logged in\n", 0);
+        gh_answers(&gh_dir, "list", "[]", 0);
+        gh_answers(&gh_dir, "api", "", 1);
+        crate::set_test_gh_program(&repo, &gh.to_string_lossy());
+        let delivery = engine
+            .delivery
+            .clone()
+            .with_gh_program(gh.to_string_lossy());
+        let cancel = workspace_engine::CancelToken::new();
+        let access = workspace_engine::RemoteAccess {
+            tokens: &|_| None,
+            cancel: &cancel,
+        };
+        let push = delivery
+            .prepare_push_checked(&repo, &session_id, None, access)
+            .unwrap();
+        let push_id = push.prepare_id.clone().unwrap();
+        delivery
+            .push(&push_id, push.write.as_ref().unwrap(), "test", &cancel)
+            .unwrap();
+        let preparation = delivery
+            .prepare_pull_request(
+                &repo,
+                &session_id,
+                &push_id,
+                &workspace_engine::PullRequestInputs {
+                    title: Some("Add the cache".to_string()),
+                    summary: Some("Caches lookups.".to_string()),
+                    ..Default::default()
+                },
+                None,
+                access,
+            )
+            .unwrap();
+        assert_eq!(preparation.status, "prepared", "{preparation:?}");
+        let prepare_id = preparation.prepare_id.clone().unwrap();
+        // As a crash after the marker leaves it: the record says `applying`.
+        let path = remote
+            .base
+            .join("data")
+            .join("delivery")
+            .join(format!("{prepare_id}.json"));
+        let record = fs::read_to_string(&path).unwrap();
+        fs::write(
+            &path,
+            record.replace(r#""state": "prepared""#, r#""state": "applying""#),
+        )
+        .unwrap();
+        let task = task_left_in(
+            &engine,
+            &session_id,
+            "",
+            TaskStatus::RunningTool,
+            Some(("pull_request_create", &prepare_id, true)),
+        );
+
+        let (_, payload) = sweep(&engine);
+        assert!(
+            payload.contains(r#""danglingAction":"pull_request_create""#),
+            "{payload}"
+        );
+        assert!(
+            payload.contains(r#""inspectDecision":"inspect_pull_request""#),
+            "{payload}"
+        );
+        assert!(payload.contains(r#""title":"Add the cache""#), "{payload}");
+        assert!(payload.contains(r#""state":"applying""#), "{payload}");
+
+        gh_answers(
+            &gh_dir,
+            "list",
+            r#"[{"isDraft":false,"number":9,"state":"OPEN","url":"https://github.com/acme/widget/pull/9"}]"#,
+            0,
+        );
+        let inspected = apply_decision(
+            &engine,
+            &decision(&session_id, &task.id, "inspect_pull_request"),
+        )
+        .unwrap();
+        assert!(inspected.contains(r#""outcome":"adopted""#), "{inspected}");
+        assert!(inspected.contains(r#""number":9"#), "{inspected}");
+        let record = engine.delivery.load_record(&prepare_id).unwrap();
+        assert_eq!(record.state, "created");
+        let _ = fs::remove_dir_all(&remote.base);
     }
 
     /// Requirements 1 and 2 as the card actually receives them: the specific
