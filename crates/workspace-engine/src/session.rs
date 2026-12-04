@@ -86,6 +86,43 @@ impl ArchivedFilter {
     }
 }
 
+/// The origin a session was opened from (spec 52 D5).
+pub const USER_ORIGIN: &str = "user";
+/// A session opened by an MCP server connection (spec 52 D5).
+pub const MCP_SERVER_ORIGIN: &str = "mcp_server";
+
+/// Which session origins [`SessionStore::list_sessions_filtered_by_origin`]
+/// returns.
+///
+/// The default is the user's own view: sessions an MCP server opened are
+/// hidden unless a caller asks for them explicitly (spec 52 requirement 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OriginFilter {
+    /// Only sessions with [`USER_ORIGIN`]: every existing caller's view.
+    #[default]
+    UserOnly,
+    /// Sessions of every origin, including [`MCP_SERVER_ORIGIN`].
+    All,
+}
+
+impl OriginFilter {
+    /// `"user"` or `"all"`; `None` for anything else.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "user" => Some(Self::UserOnly),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    fn admits(self, session: &Session) -> bool {
+        match self {
+            Self::UserOnly => session.origin == USER_ORIGIN,
+            Self::All => true,
+        }
+    }
+}
+
 /// The refusal when a session whose worker is still running is archived.
 pub const ARCHIVE_RUNNING_WORKER_REFUSAL: &str =
     "Stop the worker first: a session whose worker is running cannot be archived.";
@@ -966,6 +1003,17 @@ impl SessionStore {
     }
 
     pub fn create_session(&self, repository_id: &str, title: &str) -> Result<Session> {
+        self.create_session_with_origin(repository_id, title, USER_ORIGIN)
+    }
+
+    /// [`Self::create_session`] for a session opened by something other than
+    /// the user (spec 52 D5: an MCP server connection).
+    pub fn create_session_with_origin(
+        &self,
+        repository_id: &str,
+        title: &str,
+        origin: &str,
+    ) -> Result<Session> {
         let now = now_millis();
         let session = Session {
             id: create_id("session"),
@@ -974,7 +1022,7 @@ impl SessionStore {
             created_at_ms: now,
             updated_at_ms: now,
             summary: String::new(),
-            origin: "user".to_string(),
+            origin: origin.to_string(),
             archived: false,
         };
         self.append_session_event(&session.id, "session_created", &session_json(&session))?;
@@ -1408,10 +1456,25 @@ impl SessionStore {
 
     /// The sessions of `repository_id` (all repositories for `None`) that
     /// `archived` admits, most recently updated first.
+    ///
+    /// Origin defaults to the user's own sessions (spec 52 requirement 7); a
+    /// caller that wants an MCP server's sessions asks
+    /// [`Self::list_sessions_filtered_by_origin`] with
+    /// [`OriginFilter::All`].
     pub fn list_sessions_filtered(
         &self,
         repository_id: Option<&str>,
         archived: ArchivedFilter,
+    ) -> Result<Vec<Session>> {
+        self.list_sessions_filtered_by_origin(repository_id, archived, OriginFilter::default())
+    }
+
+    /// [`Self::list_sessions_filtered`] with an explicit origin filter.
+    pub fn list_sessions_filtered_by_origin(
+        &self,
+        repository_id: Option<&str>,
+        archived: ArchivedFilter,
+        origin: OriginFilter,
     ) -> Result<Vec<Session>> {
         let sessions_dir = self.data_dir.join("sessions");
         let Ok(entries) = fs::read_dir(sessions_dir) else {
@@ -1429,6 +1492,7 @@ impl SessionStore {
                     .map(|id| id == session.repository_id.as_str())
                     .unwrap_or(true)
                 && archived.admits(&session)
+                && origin.admits(&session)
             {
                 sessions.push(session);
             }

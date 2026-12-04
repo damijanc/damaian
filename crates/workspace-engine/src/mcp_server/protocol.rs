@@ -93,6 +93,12 @@ pub trait ToolHandler {
     /// a handler that records the connection overrides it.
     fn initialized(&mut self, _client_name: &str) {}
 
+    /// Called when the reader reaches end of input cleanly, after the last
+    /// response. The default does nothing; a handler that opened a session or
+    /// audited the connection closes it here. It is not called when a write
+    /// fails part-way, because the connection did not end cleanly.
+    fn finished(&mut self) {}
+
     /// Redacts client-supplied text before the protocol layer stores or
     /// forwards it. The default applies the built-in secret patterns; a
     /// handler built from configuration overrides it to add the repository's
@@ -116,7 +122,10 @@ pub fn serve<R: BufRead, W: Write, H: ToolHandler>(
 
     loop {
         let line = match read_line(&mut reader)? {
-            ReadLine::Eof => return Ok(()),
+            ReadLine::Eof => {
+                handler.finished();
+                return Ok(());
+            }
             ReadLine::TooLong => {
                 write_message(
                     writer,

@@ -468,7 +468,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use workspace_engine::mcp_server::ServerHandler;
 use workspace_engine::{
-    Config, HookConfig, HookEvent, HookMode, HookSource, WorkspaceEngine, repository_id_for_root,
+    ArchivedFilter, Config, HookConfig, HookEvent, HookMode, HookSource, OriginFilter,
+    SearchOptions, WorkspaceEngine, classify_all, repository_id_for_root,
 };
 
 static FIXTURE_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -553,15 +554,7 @@ impl Fixture {
 
     fn handler_with(&self, config: Config) -> (WorkspaceEngine, ServerHandler) {
         let engine = WorkspaceEngine::new(config);
-        let session = engine
-            .session_store
-            .create_session(&repository_id_for_root(&self.repo), "MCP test")
-            .unwrap();
-        let task = engine
-            .session_store
-            .create_task(&session.id, "MCP test", "test", "test")
-            .unwrap();
-        let handler = ServerHandler::new(&engine, &self.repo, session, task);
+        let handler = ServerHandler::new(&engine, &self.repo, Vec::new()).unwrap();
         (engine, handler)
     }
 }
@@ -990,4 +983,236 @@ fn the_real_handler_answers_list_and_call_over_the_protocol() {
         .as_str()
         .expect("a text result");
     assert!(text.contains("readme alpha"), "{text}");
+}
+
+// ---------------------------------------------------------------------------
+// Spec 52 Task 5: server sessions and audit.
+// ---------------------------------------------------------------------------
+
+fn all_sessions(engine: &WorkspaceEngine) -> Vec<workspace_engine::Session> {
+    engine
+        .session_store
+        .list_sessions_filtered_by_origin(None, ArchivedFilter::Include, OriginFilter::All)
+        .unwrap()
+}
+
+#[test]
+fn a_list_only_connection_creates_no_session() {
+    let fixture = fixture("session-list-only");
+    let (engine, mut handler) = fixture.handler();
+    let mut input = initialize(json!(1), Some(PROTOCOL_VERSION), Some("List Only Client"));
+    input.push_str(&request(json!(2), "tools/list", Some(json!({}))));
+    let mut output = Vec::new();
+
+    serve(Cursor::new(input.as_bytes()), &mut output, &mut handler).unwrap();
+
+    assert!(
+        all_sessions(&engine).is_empty(),
+        "a connection that only lists tools leaves no session behind"
+    );
+    assert!(
+        engine.audit_log.read_events("mcp_server_call").is_empty(),
+        "nothing was called, so there is no call to audit"
+    );
+}
+
+#[test]
+fn a_call_creates_a_hidden_server_session_and_records_it() {
+    let fixture = fixture("session-call");
+    let (engine, mut handler) = fixture.handler();
+    handler.initialized("Example Client");
+
+    let (is_error, text) = call(&mut handler, "read_file", json!({ "path": "README.md" }));
+    assert!(!is_error, "{text}");
+
+    let sessions = all_sessions(&engine);
+    assert_eq!(sessions.len(), 1, "one call creates one session");
+    let session = &sessions[0];
+    assert_eq!(session.origin, "mcp_server");
+    assert!(
+        session.title.contains("Example Client"),
+        "the session is titled for the client: {}",
+        session.title
+    );
+    assert!(
+        engine.session_store.list_sessions(None).unwrap().is_empty(),
+        "a server session is absent from the default list"
+    );
+
+    let messages = engine.session_store.read_messages(&session.id).unwrap();
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.role == "assistant" && message.content.contains("Read")),
+        "the call's summary is recorded: {messages:?}"
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.role == "tool" && message.content.contains("readme alpha")),
+        "the redacted result is recorded: {messages:?}"
+    );
+
+    let options = SearchOptions {
+        whole_word: false,
+        literal_phrase: true,
+        max_results: 10,
+    };
+    let search = engine
+        .session_store
+        .search_sessions(None, "readme alpha", options, &engine.scanner)
+        .unwrap();
+    assert!(
+        search.hits.is_empty(),
+        "a server session is absent from session search: {:?}",
+        search.hits
+    );
+}
+
+#[test]
+fn server_calls_are_audited_with_tags_and_redacted_arguments() {
+    let fixture = fixture("session-audit");
+    fixture.write("src/AKIAIOSFODNN7EXAMPLE.rs", "pub fn leaky() {}\n");
+    let (engine, mut handler) = fixture.handler();
+    handler.initialized("Audit Client");
+
+    let (is_error, text) = call(
+        &mut handler,
+        "read_file",
+        json!({ "path": "src/AKIAIOSFODNN7EXAMPLE.rs" }),
+    );
+    assert!(!is_error, "{text}");
+
+    let started = engine.audit_log.read_events("mcp_server_started");
+    assert_eq!(started.len(), 1);
+    let started = &started[0];
+    let repository_id = repository_id_for_root(&fixture.repo);
+    assert_eq!(started.get("repositoryId"), Some(&repository_id));
+    let pid = std::process::id().to_string();
+    assert_eq!(started.get("pid"), Some(&pid));
+    assert!(
+        started["tools"].contains("read_file"),
+        "the started event names the exposed tools: {started:?}"
+    );
+
+    let calls = engine.audit_log.read_events("mcp_server_call");
+    assert_eq!(calls.len(), 1);
+    let event = &calls[0];
+    assert_eq!(event.get("tool").map(String::as_str), Some("read_file"));
+    assert_eq!(event.get("outcome").map(String::as_str), Some("success"));
+    assert_eq!(event.get("transport").map(String::as_str), Some("stdio"));
+    assert_eq!(event.get("pid"), Some(&pid));
+    assert_eq!(
+        event.get("clientName").map(String::as_str),
+        Some("Audit Client")
+    );
+    assert!(
+        event
+            .get("sessionId")
+            .is_some_and(|value| !value.is_empty()),
+        "the call names its session: {event:?}"
+    );
+    assert!(
+        event.get("taskId").is_some_and(|value| !value.is_empty()),
+        "the call names its task: {event:?}"
+    );
+    let arguments = event.get("arguments").expect("arguments are recorded");
+    assert!(
+        !arguments.contains("AKIAIOSFODNN7EXAMPLE"),
+        "the audit redacts a secret in the arguments: {arguments}"
+    );
+    assert!(
+        arguments.contains("REDACTED"),
+        "the redaction is visible in place of the secret: {arguments}"
+    );
+}
+
+#[test]
+fn a_clean_end_finishes_the_server_task_and_audits_the_stop() {
+    let fixture = fixture("session-stop");
+    let (engine, mut handler) = fixture.handler();
+    let mut input = initialize(json!(1), Some(PROTOCOL_VERSION), Some("Stop Client"));
+    input.push_str(&request(
+        json!(2),
+        "tools/call",
+        Some(json!({ "name": "read_file", "arguments": { "path": "README.md" } })),
+    ));
+    let mut output = Vec::new();
+
+    serve(Cursor::new(input.as_bytes()), &mut output, &mut handler).unwrap();
+
+    let sessions = all_sessions(&engine);
+    assert_eq!(sessions.len(), 1);
+    let statuses = engine
+        .session_store
+        .read_task_statuses(&sessions[0].id)
+        .unwrap();
+    assert_eq!(statuses.len(), 1);
+    assert!(
+        statuses.values().all(|status| status == "complete"),
+        "a clean EOF finishes the connection's task: {statuses:?}"
+    );
+
+    let stopped = engine.audit_log.read_events("mcp_server_stopped");
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(stopped[0].get("sessionId"), Some(&sessions[0].id));
+    assert_eq!(
+        stopped[0].get("clientName").map(String::as_str),
+        Some("Stop Client")
+    );
+}
+
+#[test]
+fn a_killed_server_leaves_no_recovery_card() {
+    let fixture = fixture("session-killed");
+    let (engine, mut handler) = fixture.handler();
+    handler.initialized("Killed Client");
+
+    let (is_error, text) = call(&mut handler, "read_file", json!({ "path": "README.md" }));
+    assert!(!is_error, "{text}");
+
+    let sessions = all_sessions(&engine);
+    assert_eq!(sessions.len(), 1);
+    let server_session = &sessions[0];
+    assert!(
+        engine
+            .session_store
+            .dangling_actions(&server_session.id)
+            .unwrap()
+            .is_empty(),
+        "read tools leave no dangling action marker"
+    );
+    // No `finished` call, as after a SIGKILL: the connection's task stays open.
+    let statuses = engine
+        .session_store
+        .read_task_statuses(&server_session.id)
+        .unwrap();
+    assert!(
+        statuses.values().all(|status| status == "created"),
+        "the server task is left open: {statuses:?}"
+    );
+
+    // The launch sweep still classifies an interrupted user task, and the
+    // open server task is not among the cards it produces.
+    let user = engine
+        .session_store
+        .create_session("repo_user", "User work")
+        .unwrap();
+    engine
+        .session_store
+        .create_task(&user.id, "do something", "test", "test")
+        .unwrap();
+    let recovered = classify_all(&engine.session_store, &engine.audit_log).unwrap();
+    assert_eq!(
+        recovered.len(),
+        1,
+        "only the user's task is recovered: {recovered:?}"
+    );
+    assert_eq!(recovered[0].session_id, user.id);
+    assert!(
+        recovered
+            .iter()
+            .all(|task| task.session_id != server_session.id),
+        "a killed server leaves no recovery card: {recovered:?}"
+    );
 }

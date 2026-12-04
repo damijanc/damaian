@@ -307,10 +307,11 @@ pub use secret_scanner::{Redaction, SecretFinding, SecretScanner};
 pub use session::{
     ARCHIVE_RUNNING_WORKER_REFUSAL, ActionMarker, ArchivedFilter, CallModel, ChatMessage,
     CommandSessionApproval, ConsumedWorkerReturn, ContextPin, ContinuedTask, DanglingAction,
-    ExportFormat, HandedPlan, MAX_STORED_THINKING_CHARS, MessageThinking, PatchFileDecision,
-    PatchSuperseded, PendingApprovalRef, PlanApproval, SearchOptions, Session, SessionSearchHit,
-    SessionSearchResult, SessionStore, Task, TaskModel, TaskStatus, TaskTerminalSettlement,
-    TaskUsage, TurnNotes, TurnNotice, WorkerRecord, WorkerReturn, validate_plan_approval,
+    ExportFormat, HandedPlan, MAX_STORED_THINKING_CHARS, MCP_SERVER_ORIGIN, MessageThinking,
+    OriginFilter, PatchFileDecision, PatchSuperseded, PendingApprovalRef, PlanApproval,
+    SearchOptions, Session, SessionSearchHit, SessionSearchResult, SessionStore, Task, TaskModel,
+    TaskStatus, TaskTerminalSettlement, TaskUsage, TurnNotes, TurnNotice, USER_ORIGIN,
+    WorkerRecord, WorkerReturn, validate_plan_approval,
 };
 pub use stagnation::{
     RepairStall, RepairStallReason, detect_repair_stall, proposed_patch_digest, repair_state_entry,

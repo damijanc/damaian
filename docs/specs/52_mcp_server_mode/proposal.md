@@ -1,6 +1,6 @@
 # Feature Spec: MCP Server Mode
 
-Status: In progress (planned 2026-12-03 as a folder spec, started 2026-12-03; Tasks 1–4 of 9 done in [tasks.md](tasks.md))
+Status: In progress (planned 2026-12-03 as a folder spec, started 2026-12-03; Tasks 1–5 of 9 done in [tasks.md](tasks.md))
 Order: 52 of 53
 Plan: `docs/PLAN/04_phase_4_customization_and_extensibility.md`, Phase 4,
 Work Package 6 (Could). That directory is local-only and not committed, so the
@@ -380,4 +380,8 @@ To be completed during implementation. Record:
   any arm's class changes what another tool can read.
 - Whether semantic search's fallback (§5.2) fired in practice.
 - How server sessions render in the existing view, and any session event that
-  needed a new kind.
+  needed a new kind. As built (Task 5), **no new event kind was needed**: a
+  call is recorded with the existing `message_appended` events as an
+  `assistant` summary followed by a `tool` result, the same pair an agent tool
+  round writes. `origin: "mcp_server"` plus the default origin filter keep the
+  session out of the session list and search.
