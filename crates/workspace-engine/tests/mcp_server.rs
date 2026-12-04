@@ -579,7 +579,7 @@ fn call(handler: &mut ServerHandler, name: &str, arguments: Value) -> (bool, Str
     }
 }
 
-const PINNED_IN_APP_READS: [&str; 8] = [
+const PINNED_TOOLS: [&str; 10] = [
     "read_file",
     "list_directory",
     "search_content",
@@ -588,17 +588,17 @@ const PINNED_IN_APP_READS: [&str; 8] = [
     "read_git_diff",
     "list_worktrees",
     "read_git_log",
+    // Spec 52 Task 4: server-only tools, after the in-app reads.
+    "repository_map",
+    "find_symbol",
 ];
 
 #[test]
-fn the_exposed_set_equals_the_pinned_in_app_reads() {
+fn the_exposed_set_equals_the_pinned_tools() {
     let fixture = fixture("pinned");
     let (_engine, handler) = fixture.handler();
     let names: Vec<String> = handler.list().into_iter().map(|tool| tool.name).collect();
-    let pinned: Vec<String> = PINNED_IN_APP_READS
-        .iter()
-        .map(|name| name.to_string())
-        .collect();
+    let pinned: Vec<String> = PINNED_TOOLS.iter().map(|name| name.to_string()).collect();
 
     assert_eq!(
         names, pinned,
@@ -830,6 +830,119 @@ fn semantic_mode_without_an_on_disk_model_falls_back_without_downloading() {
         !fixture.data.join("models").exists(),
         "MCP server mode must not create or download an embedding model"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Spec 52 Task 4: repository_map and find_symbol.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn repository_map_and_find_symbol_serve_a_fixture_repository() {
+    let fixture = fixture("server-tools");
+    let (_engine, mut handler) = fixture.handler();
+
+    let (is_error, text) = call(&mut handler, "repository_map", json!({}));
+    assert!(!is_error, "{text}");
+    assert!(text.contains("roots"), "{text}");
+    assert!(text.contains("repository root"), "{text}");
+
+    let (is_error, text) = call(&mut handler, "find_symbol", json!({ "query": "alpha" }));
+    assert!(!is_error, "{text}");
+    assert!(text.contains("alpha"), "{text}");
+    assert!(text.contains("src/lib.rs:1"), "{text}");
+}
+
+#[test]
+fn find_symbol_output_goes_through_the_secret_scanner() {
+    let fixture = fixture("symbol-secret");
+    // The secret is on the symbol's own line, and again in the file name so it
+    // actually reaches the result: `find_symbols` returns declaration metadata
+    // (name, kind, path, line), not source text, so a path is the part of a
+    // result a seeded value can appear in.
+    fixture.write(
+        "src/AKIAIOSFODNN7EXAMPLE.rs",
+        "pub fn leaky_symbol() { let _ = \"AKIAIOSFODNN7EXAMPLE\"; }\n",
+    );
+    let (_engine, mut handler) = fixture.handler();
+
+    let (is_error, text) = call(
+        &mut handler,
+        "find_symbol",
+        json!({ "query": "leaky_symbol" }),
+    );
+    assert!(!is_error, "{text}");
+    assert!(
+        text.contains("leaky_symbol"),
+        "the symbol is still reported: {text}"
+    );
+    assert!(
+        !text.contains("AKIAIOSFODNN7EXAMPLE"),
+        "find_symbol redacts a secret on a symbol's source line and path: {text}"
+    );
+    assert!(
+        text.contains("REDACTED"),
+        "the redaction is visible in place of the secret: {text}"
+    );
+}
+
+#[test]
+fn server_only_tools_never_start_a_language_server() {
+    let fixture = fixture("no-language-server");
+    let marker = fixture.root.join("language-server-started");
+    let script = fixture.root.join("fake-language-server.sh");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut config = fixture.config();
+    config
+        .language_servers
+        .insert("rust".to_string(), script.display().to_string());
+    let (_engine, mut handler) = fixture.handler_with(config);
+
+    let (is_error, text) = call(&mut handler, "repository_map", json!({}));
+    assert!(!is_error, "{text}");
+    let (is_error, text) = call(&mut handler, "find_symbol", json!({ "query": "alpha" }));
+    assert!(!is_error, "{text}");
+    assert!(
+        !marker.exists(),
+        "neither server-only tool may start a configured language server"
+    );
+}
+
+#[test]
+fn a_restricted_files_symbols_are_not_returned() {
+    let fixture = fixture("symbol-restricted");
+    fixture.write("secrets/hidden.rs", "pub fn restricted_alpha() {}\n");
+    let (_engine, mut handler) = fixture.handler();
+
+    let (is_error, text) = call(
+        &mut handler,
+        "find_symbol",
+        json!({ "query": "restricted_alpha" }),
+    );
+    assert!(!is_error, "{text}");
+    assert!(text.contains("no matching symbols"), "{text}");
+    assert!(!text.contains("restricted_alpha"), "{text}");
+
+    // The same index still finds a symbol outside the restricted path.
+    let (is_error, text) = call(&mut handler, "find_symbol", json!({ "query": "alpha" }));
+    assert!(!is_error, "{text}");
+    assert!(text.contains("alpha"), "{text}");
+}
+
+#[test]
+fn find_symbol_requires_a_query() {
+    let fixture = fixture("symbol-args");
+    let (_engine, mut handler) = fixture.handler();
+
+    let (is_error, text) = call(&mut handler, "find_symbol", json!({}));
+    assert!(is_error, "{text}");
+    assert!(text.contains("non-empty"), "{text}");
 }
 
 #[test]

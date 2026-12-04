@@ -12,6 +12,7 @@
 
 pub mod catalogue;
 pub mod protocol;
+mod server_tools;
 
 pub use catalogue::{ServerHandler, ToolCatalogue};
 pub use protocol::{
