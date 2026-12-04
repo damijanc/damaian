@@ -1702,16 +1702,6 @@ impl CommitEngine {
         session_id: &str,
         candidates: &[CommitCandidate],
     ) -> Result<CommitVerification> {
-        let events = self
-            .session_store
-            .read_verification_events(session_id, &[])?;
-        if events.is_empty() {
-            return Ok(CommitVerification {
-                summary: "No check evidence was recorded for this session.".to_string(),
-                ..CommitVerification::default()
-            });
-        }
-        let state = fold_verification(events.iter());
         let plans = self.session_store.read_session_plans(session_id)?;
         let tasks = self.session_store.read_tasks(session_id)?;
         let latest = tasks.last().map(|task| task.id.clone()).unwrap_or_default();
@@ -1719,24 +1709,18 @@ impl CommitEngine {
             .get(&latest)
             .cloned()
             .unwrap_or_else(|| TaskPlan::new(latest, 0));
-        let mut current_hashes = BTreeMap::new();
-        let mut paths = candidates
-            .iter()
-            .map(|candidate| candidate.path.clone())
-            .collect::<BTreeSet<_>>();
-        for run in state.checks.values() {
-            paths.extend(run.file_hashes.keys().cloned());
-        }
-        for path in paths {
-            if let Ok(Some(hash)) = self.hash_current(root, &path) {
-                current_hashes.insert(path, hash);
-            }
-        }
         let files = candidates
             .iter()
             .map(|candidate| candidate.path.clone())
             .collect::<Vec<_>>();
-        let report = VerificationReport::build(&state, &plan, &files, &current_hashes);
+        let Some(report) =
+            session_verification_report(&self.session_store, session_id, root, &files, &plan)?
+        else {
+            return Ok(CommitVerification {
+                summary: "No check evidence was recorded for this session.".to_string(),
+                ..CommitVerification::default()
+            });
+        };
         Ok(CommitVerification {
             due: report.due,
             passed: report.passed.iter().map(|check| check.label()).collect(),
@@ -1753,14 +1737,6 @@ impl CommitEngine {
             stale: report.stale.iter().map(|check| check.label()).collect(),
             summary: verification_summary(&report),
         })
-    }
-
-    fn hash_current(&self, root: &Path, path: &str) -> Result<Option<String>> {
-        let full = root.join(path);
-        if !full.exists() {
-            return Ok(None);
-        }
-        Ok(Some(crate::hash::file_hash(full)?))
     }
 
     fn diff_for(&self, root: &Path, path: &str, status: &str, has_head: bool) -> Result<String> {
@@ -2515,6 +2491,44 @@ struct PendingAcceptance {
 /// depending on a Git version that reports `C` records.
 fn carries_rename_source(change: &GitFileStatus) -> bool {
     change.renamed_from.is_some() && change.copied_from.is_none()
+}
+
+/// The session's recorded check evidence, judged against `files` as they are
+/// on disk now, or `None` when the session recorded none. The reduction both a
+/// commit (spec 35) and a pull request's validation section (spec 37 §5.6)
+/// quote: a check whose files changed since it ran is `stale`, whatever its
+/// exit code was.
+pub(crate) fn session_verification_report(
+    store: &SessionStore,
+    session_id: &str,
+    root: &Path,
+    files: &[String],
+    plan: &TaskPlan,
+) -> Result<Option<VerificationReport>> {
+    let events = store.read_verification_events(session_id, &[])?;
+    if events.is_empty() {
+        return Ok(None);
+    }
+    let state = fold_verification(events.iter());
+    let mut paths = files.iter().cloned().collect::<BTreeSet<_>>();
+    for run in state.checks.values() {
+        paths.extend(run.file_hashes.keys().cloned());
+    }
+    let mut current_hashes = BTreeMap::new();
+    for path in paths {
+        let full = root.join(&path);
+        if full.exists()
+            && let Ok(hash) = crate::hash::file_hash(full)
+        {
+            current_hashes.insert(path, hash);
+        }
+    }
+    Ok(Some(VerificationReport::build(
+        &state,
+        plan,
+        files,
+        &current_hashes,
+    )))
 }
 
 fn verification_summary(report: &VerificationReport) -> String {

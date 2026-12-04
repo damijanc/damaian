@@ -43,7 +43,13 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod pull_request;
 mod transport;
+
+pub use pull_request::{
+    ChangeArea, NO_CHECKS_RUN, PullRequestDraft, PullRequestInputs, PullRequestInspection,
+    PullRequestOutcome, PullRequestPreparation, PullRequestRequest, RemoteAccess,
+};
 
 pub use transport::{
     GhPullRequestTransport, MCP_CREATE_PULL_REQUEST_TOOL, MCP_LIST_PULL_REQUESTS_TOOL,
@@ -214,9 +220,12 @@ pub struct DeliveryRecord {
     /// The remote branch's commit at preparation, `None` when it was absent.
     #[serde(default)]
     pub remote_oid_at_prepare: Option<String>,
-    /// `prepared`, `applying`, `pushed`, `already_pushed` or `failed`. Only
-    /// `prepared` can be applied; `applying` is written before Git runs, so a
-    /// repeated request cannot start a second push.
+    /// A push: `prepared`, `applying`, `pushed`, `already_pushed`, `refused`
+    /// (the transport reported its head protected) or `failed`. A pull
+    /// request: `prepared`, `applying`, `created`, `existing` (an open one
+    /// turned up before the apply), `not_created` (recovery found none) or
+    /// `failed`. Only `prepared` can be applied; `applying` is written before
+    /// the write starts, so a repeated request cannot start a second one.
     pub state: String,
     pub prepared_at_ms: u128,
     #[serde(default)]
@@ -227,6 +236,23 @@ pub struct DeliveryRecord {
     /// Why the apply failed, redacted.
     #[serde(default)]
     pub failure: Option<String>,
+    /// A pull request's push record: its apply refuses unless that push
+    /// finished and the remote head is still at `head_oid` (§5.1).
+    #[serde(default)]
+    pub depends_on: Option<String>,
+    /// A pull request's composed draft, as preparation wrote it. The apply
+    /// sends the text the user approved, which may differ.
+    #[serde(default)]
+    pub pull_request_draft: Option<PullRequestDraft>,
+    /// The pull requests from this head into this base that already existed
+    /// at preparation, by number. Recovery's duplicate search leaves them out,
+    /// so an old closed pull request is never adopted as this one.
+    #[serde(default)]
+    pub known_pull_requests: Vec<u64>,
+    /// The pull request the transport reported creating, or the one recovery
+    /// adopted. The transport's claim, redacted (requirement 10).
+    #[serde(default)]
+    pub pull_request: Option<ReportedPullRequest>,
 }
 
 /// A push that completed.
@@ -504,6 +530,10 @@ impl DeliveryEngine {
             applied_at_ms: None,
             git_commands: Vec::new(),
             failure: None,
+            depends_on: None,
+            pull_request_draft: None,
+            known_pull_requests: Vec::new(),
+            pull_request: None,
         };
         self.save_record(&record)?;
         self.audit_push(

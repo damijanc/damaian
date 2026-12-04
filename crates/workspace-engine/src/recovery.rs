@@ -1071,6 +1071,9 @@ fn action_subject(action: &str) -> &str {
         // Spec 37. A crash mid-push leaves this marker; the push may or may
         // not have reached the remote, which only `git ls-remote` can say.
         "git_push" => "A push to the remote",
+        // A crash mid-creation leaves this marker; the pull request may exist,
+        // which only the duplicate search can say.
+        "pull_request_create" => "A pull request creation",
         other => other,
     }
 }

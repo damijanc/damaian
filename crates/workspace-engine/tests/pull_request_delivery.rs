@@ -3,8 +3,10 @@
 //!
 //! Task 2 covers the push: preparation and its refusals, base resolution
 //! (§5.3), the apply, force push being inexpressible (§5.4), and recovery of
-//! an interrupted push (§5.5). Every push goes to a local bare repository
-//! behind a github.com URL (`support/bare_remote.rs`); no test contacts a real
+//! an interrupted push (§5.5). Task 3 covers the transports; Task 4 the pull
+//! request's draft, creation and recovery. Every push goes to a local bare
+//! repository behind a github.com URL (`support/bare_remote.rs`), every pull
+//! request to a fake `gh` or a mock MCP server; no test contacts a real
 //! remote.
 
 mod support;
@@ -1379,5 +1381,954 @@ fn an_mcp_token_is_resolved_but_never_shown_or_audited() {
 
     let unresolved = guidance(fixture.select_with_tokens(&|_| None));
     assert!(unresolved.contains("could not be read"), "{unresolved}");
+    fixture.remote.cleanup();
+}
+
+// ---------------------------------------------------------------------------
+// Task 4 · The pull request: draft, creation and recovery (req 1–3, 11–14, 17;
+// D4, D11, D13)
+//
+// Pushes go to the local bare remote; the pull request goes to the fake `gh`
+// or the mock MCP server. No test reaches GitHub.
+// ---------------------------------------------------------------------------
+
+use std::collections::BTreeMap;
+use workspace_engine::{
+    CheckId, CheckOutcome, MockModelAdapter, ModelAdapter, NO_CHECKS_RUN, PlanStep,
+    PullRequestInputs, PullRequestOutcome, PullRequestPreparation, PullRequestRequest,
+    RemoteAccess, SkipReason, StepStatus, TaskPlan, VerificationEvent,
+};
+
+const OPEN_7: &str = r#"[{"number":7,"url":"https://github.com/acme/widget/pull/7","state":"OPEN","isDraft":false}]"#;
+const CREATED_7: &str = "https://github.com/acme/widget/pull/7\n";
+
+struct PrFixture {
+    remote: BareRemote,
+    engine: WorkspaceEngine,
+    gh_dir: PathBuf,
+    mcp_dir: PathBuf,
+    session_id: String,
+}
+
+impl PrFixture {
+    /// A Code-mode session, a signed-in fake `gh` that finds nothing and
+    /// creates #7, and the remote's default branch known unless `origin_head`
+    /// is false.
+    fn new(name: &str, origin_head: bool, change: impl FnOnce(&mut Config, &Path)) -> Self {
+        let remote = BareRemote::new(name, origin_head);
+        let gh_dir = remote.base.join("fake-gh");
+        let mcp_dir = remote.base.join("mock-mcp");
+        let gh = write_fake_gh(&gh_dir);
+        gh_answers(&gh_dir, "auth", "Logged in to github.com account acme\n", 0);
+        gh_answers(&gh_dir, "list", "[]", 0);
+        gh_answers(&gh_dir, "create", CREATED_7, 0);
+        let mut engine = engine_for(&remote, |config| {
+            config.mcp_enabled = true;
+            change(config, &mcp_dir);
+        });
+        engine.delivery = engine
+            .delivery
+            .clone()
+            .with_gh_program(gh.to_string_lossy());
+        let session = engine
+            .session_store
+            .create_session(&repository_id_for_root(&remote.repo), "Pull request")
+            .unwrap();
+        engine
+            .session_store
+            .set_session_mode(&session.id, SessionMode::Code, "user")
+            .unwrap();
+        Self {
+            remote,
+            engine,
+            gh_dir,
+            mcp_dir,
+            session_id: session.id,
+        }
+    }
+
+    /// `feature` with one commit, pushed through the engine. Returns the push
+    /// record's id.
+    fn pushed(&self) -> String {
+        let push_id = self.prepared_push();
+        let record = self.engine.delivery.load_record(&push_id).unwrap();
+        self.engine
+            .delivery
+            .push(&push_id, &record.write, "local_user", &CancelToken::new())
+            .expect("push");
+        push_id
+    }
+
+    /// `feature` with one commit, its push prepared but not applied.
+    fn prepared_push(&self) -> String {
+        self.remote.git(&["checkout", "-q", "-b", "feature"]);
+        self.remote
+            .commit("feature.txt", "work\n", "Add the widget cache");
+        let preparation = self
+            .engine
+            .delivery
+            .prepare_push(&self.remote.repo, &self.session_id, None)
+            .unwrap();
+        preparation.prepare_id.expect("a push record")
+    }
+
+    fn prepare(&self, push_id: &str, inputs: &PullRequestInputs) -> PullRequestPreparation {
+        self.prepare_with_model(push_id, inputs, None)
+    }
+
+    fn prepare_with_model(
+        &self,
+        push_id: &str,
+        inputs: &PullRequestInputs,
+        model: Option<&mut dyn ModelAdapter>,
+    ) -> PullRequestPreparation {
+        let cancel = CancelToken::new();
+        self.engine
+            .delivery
+            .prepare_pull_request(
+                &self.remote.repo,
+                &self.session_id,
+                push_id,
+                inputs,
+                model,
+                RemoteAccess {
+                    tokens: &|_| None,
+                    cancel: &cancel,
+                },
+            )
+            .expect("preparation")
+    }
+
+    /// The prepared pull request, approved as composed.
+    fn request(&self, preparation: &PullRequestPreparation) -> PullRequestRequest {
+        let draft = preparation.draft.clone().expect("a draft");
+        PullRequestRequest {
+            prepare_id: preparation.prepare_id.clone().expect("a record"),
+            approved: preparation.write.clone().expect("a write"),
+            title: draft.title,
+            body: draft.body,
+            draft: draft.draft,
+            allow_secrets: false,
+            approved_by: "local_user".to_string(),
+        }
+    }
+
+    fn create(&self, request: &PullRequestRequest) -> Result<PullRequestOutcome, DeliveryError> {
+        let cancel = CancelToken::new();
+        self.engine.delivery.create_pull_request(
+            request,
+            RemoteAccess {
+                tokens: &|_| None,
+                cancel: &cancel,
+            },
+        )
+    }
+
+    fn inspect(&self, prepare_id: &str) -> workspace_engine::PullRequestInspection {
+        let cancel = CancelToken::new();
+        self.engine
+            .delivery
+            .inspect_pull_request(
+                prepare_id,
+                RemoteAccess {
+                    tokens: &|_| None,
+                    cancel: &cancel,
+                },
+            )
+            .expect("inspection")
+    }
+
+    fn creates_sent(&self) -> Vec<(Vec<String>, String)> {
+        gh_calls(&self.gh_dir)
+            .into_iter()
+            .filter(|(args, _)| args.get(1).map(String::as_str) == Some("create"))
+            .collect()
+    }
+
+    fn audit(&self) -> String {
+        let mut text = String::new();
+        if let Ok(entries) = fs::read_dir(self.remote.base.join("data").join("audit")) {
+            for entry in entries.flatten() {
+                text.push_str(&fs::read_to_string(entry.path()).unwrap_or_default());
+            }
+        }
+        text
+    }
+
+    /// What `create_pull_request` leaves behind when the process dies after
+    /// the marker and before the response: a dangling marker and an
+    /// `applying` record.
+    fn crash_mid_creation(&self, prepare_id: &str) -> String {
+        let store = &self.engine.session_store;
+        let task = store
+            .create_task(&self.session_id, "", "mock", "mock")
+            .unwrap();
+        let task = store
+            .update_task_status(&task, TaskStatus::RunningTool, None)
+            .unwrap();
+        let _marker = store
+            .start_action(&task, "pull_request_create", prepare_id, true)
+            .unwrap();
+        let path = self
+            .remote
+            .base
+            .join("data")
+            .join("delivery")
+            .join(format!("{prepare_id}.json"));
+        let record = fs::read_to_string(&path)
+            .unwrap()
+            .replace(r#""state": "prepared""#, r#""state": "applying""#);
+        assert!(record.contains(r#""state": "applying""#));
+        fs::write(&path, record).unwrap();
+        task.id
+    }
+}
+
+fn pr_refusal(preparation: &PullRequestPreparation) -> &str {
+    assert!(!preparation.can_apply, "{preparation:?}");
+    assert_eq!(preparation.status, "refused", "{preparation:?}");
+    preparation.refusal_code.as_deref().unwrap_or("none")
+}
+
+#[test]
+fn a_pull_request_is_prepared_created_and_recorded_as_reported() {
+    let fixture = PrFixture::new("pr-create", true, |_, _| {});
+    let push_id = fixture.pushed();
+    let preparation = fixture.prepare(&push_id, &PullRequestInputs::default());
+    assert_eq!(preparation.status, "prepared", "{preparation:?}");
+    assert!(preparation.can_apply);
+    assert_eq!(preparation.transport, Some(PullRequestTransportKind::Gh));
+    assert_eq!(
+        preparation.base.as_ref().and_then(|b| b.base()),
+        Some("main")
+    );
+    let draft = preparation.draft.clone().unwrap();
+    assert_eq!(draft.summary_source, "fallback", "no model was given");
+    assert!(draft.summary_note.is_some());
+    assert_eq!(draft.title, "Add the widget cache");
+    assert!(
+        draft
+            .body
+            .contains("## Changes by area\n\n- `(repository root)` — 1 file, +1 −0")
+    );
+    assert!(draft.body.contains(NO_CHECKS_RUN), "{}", draft.body);
+    let Some(ExternalWrite::CreatePullRequest {
+        head,
+        base,
+        head_oid,
+        body_bytes,
+        ..
+    }) = preparation.write.clone()
+    else {
+        panic!("a pull-request write");
+    };
+    assert_eq!((head.as_str(), base.as_str()), ("feature", "main"));
+    assert_eq!(Some(head_oid), fixture.remote.origin_branch("feature"));
+    assert_eq!(body_bytes, draft.body.len());
+
+    let mut request = fixture.request(&preparation);
+    request.body = "Edited by the user.\n".to_string();
+    request.title = "Cache widgets".to_string();
+    let outcome = fixture.create(&request).expect("created");
+    assert_eq!(outcome.pull_request.number, Some(7));
+    assert_eq!(
+        outcome.pull_request.link.as_deref(),
+        Some("https://github.com/acme/widget/pull/7")
+    );
+    assert_eq!(
+        outcome.pull_request.reported_by,
+        PullRequestTransportKind::Gh
+    );
+
+    // The edited text is what the transport received.
+    let creates = fixture.creates_sent();
+    assert_eq!(creates.len(), 1);
+    assert_eq!(creates[0].1, "Edited by the user.\n");
+    assert!(creates[0].0.contains(&"--title=Cache widgets".to_string()));
+    let record = fixture
+        .engine
+        .delivery
+        .load_record(&outcome.prepare_id)
+        .unwrap();
+    assert_eq!(record.state, "created");
+    assert_eq!(record.pull_request, Some(outcome.pull_request.clone()));
+    let ExternalWrite::CreatePullRequest {
+        body_sha256,
+        body_bytes,
+        title,
+        ..
+    } = &record.write
+    else {
+        panic!("a pull-request record");
+    };
+    // `printf 'Edited by the user.\n' | shasum -a 256`
+    assert_eq!(
+        body_sha256,
+        "c0ec423ad64eb242ad0e142b1a01c58882e6f4159bf1610791f8e34a86f52f5c"
+    );
+    assert_eq!(*body_bytes, "Edited by the user.\n".len());
+    assert_eq!(title, "Cache widgets");
+
+    let audit = fixture.audit();
+    for event in [
+        "pull_request_prepared",
+        "pull_request_search",
+        "pull_request_created",
+    ] {
+        assert!(audit.contains(event), "{event}: {audit}");
+    }
+    assert!(
+        !audit.contains("Edited by the user"),
+        "the body is never audited"
+    );
+    assert!(!audit.contains("## Summary"), "the body is never audited");
+
+    // Applied once.
+    let again = fixture.create(&request).unwrap_err();
+    assert_eq!(again.code(), "pull_request_not_prepared", "{again:?}");
+    assert_eq!(fixture.creates_sent().len(), 1);
+    fixture.remote.cleanup();
+}
+
+#[test]
+fn a_push_approval_and_a_pull_request_approval_are_not_interchangeable() {
+    let fixture = PrFixture::new("pr-approvals", true, |_, _| {});
+    let push_id = fixture.pushed();
+    let push_write = fixture.engine.delivery.load_record(&push_id).unwrap().write;
+    let preparation = fixture.prepare(&push_id, &PullRequestInputs::default());
+    let request = fixture.request(&preparation);
+
+    // A push approval on the pull-request record.
+    let mut wrong = request.clone();
+    wrong.approved = push_write.clone();
+    let error = fixture.create(&wrong).unwrap_err();
+    assert_eq!(error.code(), "pull_request_approval_mismatch", "{error:?}");
+
+    // The pull-request approval on the push record.
+    let mut wrong = request.clone();
+    wrong.prepare_id = push_id.clone();
+    let error = fixture.create(&wrong).unwrap_err();
+    assert_eq!(error.code(), "pull_request_approval_mismatch", "{error:?}");
+
+    // The push apply refuses the pull-request record and its approval.
+    let error = fixture
+        .engine
+        .delivery
+        .push(
+            &request.prepare_id,
+            &request.approved,
+            "local_user",
+            &CancelToken::new(),
+        )
+        .unwrap_err();
+    assert_eq!(error.code(), "push_approval_mismatch", "{error:?}");
+
+    // A different pull request (another base) is not this approval.
+    let mut wrong = request.clone();
+    if let ExternalWrite::CreatePullRequest { base, .. } = &mut wrong.approved {
+        *base = "develop".to_string();
+    }
+    let error = fixture.create(&wrong).unwrap_err();
+    assert_eq!(error.code(), "pull_request_approval_mismatch", "{error:?}");
+    assert!(fixture.creates_sent().is_empty(), "nothing was sent");
+    fixture.remote.cleanup();
+}
+
+#[test]
+fn a_pull_request_is_refused_before_its_push_finished() {
+    let fixture = PrFixture::new("pr-before-push", true, |_, _| {});
+    let push_id = fixture.prepared_push();
+    let preparation = fixture.prepare(&push_id, &PullRequestInputs::default());
+    assert_eq!(pr_refusal(&preparation), "pull_request_push_not_finished");
+    assert_eq!(
+        pr_refusal(&fixture.prepare("push_missing_1", &PullRequestInputs::default())),
+        "pull_request_push_missing"
+    );
+    assert!(fixture.audit().contains("pull_request_refused"));
+
+    // Pushed, then the remote moved on without us.
+    let record = fixture.engine.delivery.load_record(&push_id).unwrap();
+    fixture
+        .engine
+        .delivery
+        .push(&push_id, &record.write, "local_user", &CancelToken::new())
+        .unwrap();
+    fixture
+        .remote
+        .push_from_elsewhere("feature", "theirs.txt", "Theirs");
+    assert_eq!(
+        pr_refusal(&fixture.prepare(&push_id, &PullRequestInputs::default())),
+        "pull_request_remote_moved"
+    );
+    assert!(
+        gh_calls(&fixture.gh_dir).is_empty(),
+        "refused before any transport"
+    );
+    fixture.remote.cleanup();
+}
+
+#[test]
+fn an_already_pushed_branch_can_have_a_pull_request() {
+    let fixture = PrFixture::new("pr-already", true, |_, _| {});
+    fixture.remote.git(&["checkout", "-q", "-b", "feature"]);
+    fixture.remote.commit("feature.txt", "work\n", "Work");
+    fixture.remote.git(&["push", "-q", "origin", "feature"]);
+    let push = fixture
+        .engine
+        .delivery
+        .prepare_push(&fixture.remote.repo, &fixture.session_id, None)
+        .unwrap();
+    assert!(push.already_pushed);
+    let preparation = fixture.prepare(
+        push.prepare_id.as_deref().unwrap(),
+        &PullRequestInputs::default(),
+    );
+    assert_eq!(preparation.status, "prepared", "{preparation:?}");
+    fixture.remote.cleanup();
+}
+
+#[test]
+fn an_existing_open_pull_request_is_returned_instead_of_a_preparation() {
+    let fixture = PrFixture::new("pr-existing", true, |_, _| {});
+    let push_id = fixture.pushed();
+    gh_answers(&fixture.gh_dir, "list", OPEN_7, 0);
+    let preparation = fixture.prepare(&push_id, &PullRequestInputs::default());
+    assert_eq!(preparation.status, "existing", "{preparation:?}");
+    assert!(!preparation.can_apply);
+    assert!(preparation.prepare_id.is_none());
+    assert_eq!(preparation.existing.len(), 1);
+    assert_eq!(preparation.existing[0].number, Some(7));
+    assert_eq!(preparation.existing[0].state.as_deref(), Some("open"));
+
+    // A closed one is history: a new one can be prepared, and it is
+    // remembered so recovery never adopts it.
+    gh_answers(
+        &fixture.gh_dir,
+        "list",
+        r#"[{"number":3,"url":"https://github.com/acme/widget/pull/3","state":"CLOSED","isDraft":false}]"#,
+        0,
+    );
+    let preparation = fixture.prepare(&push_id, &PullRequestInputs::default());
+    assert_eq!(preparation.status, "prepared", "{preparation:?}");
+    let record = fixture
+        .engine
+        .delivery
+        .load_record(preparation.prepare_id.as_deref().unwrap())
+        .unwrap();
+    assert_eq!(record.known_pull_requests, [3]);
+
+    // Opened by someone else between preparation and approval.
+    gh_answers(&fixture.gh_dir, "list", OPEN_7, 0);
+    let error = fixture.create(&fixture.request(&preparation)).unwrap_err();
+    assert_eq!(error.code(), "pull_request_exists", "{error:?}");
+    assert!(fixture.creates_sent().is_empty());
+    fixture.remote.cleanup();
+}
+
+#[test]
+fn the_base_is_asked_for_and_a_stated_base_is_used() {
+    let fixture = PrFixture::new("pr-base", false, |_, _| {});
+    let push_id = fixture.pushed();
+    let preparation = fixture.prepare(&push_id, &PullRequestInputs::default());
+    assert_eq!(preparation.status, "needs_base", "{preparation:?}");
+    assert!(matches!(preparation.base, Some(BaseResolution::Ask { .. })));
+    assert!(preparation.prepare_id.is_none());
+
+    let stated = PullRequestInputs {
+        base: Some("main".to_string()),
+        ..PullRequestInputs::default()
+    };
+    let preparation = fixture.prepare(&push_id, &stated);
+    assert_eq!(preparation.status, "prepared", "{preparation:?}");
+    assert_eq!(
+        preparation.base,
+        Some(BaseResolution::Resolved {
+            base: "main".to_string(),
+            evidence: vec![BaseEvidence::UserStated],
+        })
+    );
+    let head = PullRequestInputs {
+        base: Some("feature".to_string()),
+        ..PullRequestInputs::default()
+    };
+    assert_eq!(
+        pr_refusal(&fixture.prepare(&push_id, &head)),
+        "pull_request_head_is_base"
+    );
+    fixture.remote.cleanup();
+}
+
+fn seed_checks(fixture: &PrFixture) {
+    let store = &fixture.engine.session_store;
+    let task = store
+        .create_task(&fixture.session_id, "Cache widgets", "mock", "mock")
+        .unwrap();
+    let step = |id: &str, title: &str, status: StepStatus| PlanStep {
+        id: id.to_string(),
+        title: title.to_string(),
+        detail: None,
+        status,
+        depends_on: Vec::new(),
+        started_at_ms: None,
+        completed_at_ms: None,
+        evidence: Vec::new(),
+        check: None,
+        build: None,
+    };
+    let plan = TaskPlan {
+        task_id: task.id.clone(),
+        created_at_ms: 0,
+        steps: vec![
+            step(
+                "s1",
+                "Wire the cache into the loader",
+                StepStatus::Completed,
+            ),
+            step("s2", "Document the cache", StepStatus::Pending),
+        ],
+    };
+    store.create_plan(&task, &plan).unwrap();
+    let passed = CheckId::new("", "cargo test");
+    let failed = CheckId::new("web", "npm test");
+    let declined = CheckId::new("", "cargo clippy");
+    let stale = CheckId::new("", "cargo fmt --check");
+    let event = |event: VerificationEvent| {
+        store
+            .append_verification_event(&fixture.session_id, &event)
+            .unwrap()
+    };
+    event(VerificationEvent::Started {
+        task_id: task.id.clone(),
+        attempt: 1,
+        checks: vec![
+            passed.clone(),
+            failed.clone(),
+            declined.clone(),
+            stale.clone(),
+        ],
+    });
+    let ran =
+        |check: &CheckId, exit: i32, hashes: BTreeMap<String, String>| VerificationEvent::Check {
+            task_id: task.id.clone(),
+            check: check.clone(),
+            outcome: CheckOutcome::Ran {
+                exit_code: Some(exit),
+                marker_id: "marker".to_string(),
+                termination: None,
+            },
+            file_hashes: hashes,
+            generation: 0,
+        };
+    event(ran(&passed, 0, BTreeMap::new()));
+    event(ran(&failed, 1, BTreeMap::new()));
+    event(VerificationEvent::Check {
+        task_id: task.id.clone(),
+        check: declined.clone(),
+        outcome: CheckOutcome::Skipped(SkipReason::DeclinedByUser),
+        file_hashes: BTreeMap::new(),
+        generation: 0,
+    });
+    // Ran against an earlier `feature.txt`.
+    event(ran(
+        &stale,
+        0,
+        BTreeMap::from([("feature.txt".to_string(), "sha256:earlier".to_string())]),
+    ));
+}
+
+#[test]
+fn the_validation_section_matches_the_recorded_results_exactly() {
+    let fixture = PrFixture::new("pr-validation", true, |_, _| {});
+    let push_id = fixture.pushed();
+    seed_checks(&fixture);
+    let preparation = fixture.prepare(&push_id, &PullRequestInputs::default());
+    let draft = preparation.draft.expect("a draft");
+    assert_eq!(
+        draft.validation,
+        [
+            "Passed: cargo test (repository root) — ran and exited zero.",
+            "Failed: npm test (web) — exit code 1.",
+            "Not run: cargo clippy (repository root) — declined by you.",
+            "Stale: cargo fmt --check (repository root) — ran before later changes; its result \
+             does not cover what is in this pull request.",
+        ]
+    );
+    for line in &draft.validation {
+        assert!(
+            draft.body.contains(&format!("- {line}\n")),
+            "{}",
+            draft.body
+        );
+    }
+    assert!(!draft.body.contains(NO_CHECKS_RUN));
+    assert_eq!(draft.known_limitations, ["Wire the cache into the loader"]);
+    let limitations = draft
+        .body
+        .find("## Known limitations")
+        .expect("the section");
+    assert!(
+        draft.body[limitations..].contains("- Not verified: Wire the cache into the loader"),
+        "{}",
+        draft.body
+    );
+    assert!(
+        !draft.body.contains("Document the cache"),
+        "a pending step is not a limitation"
+    );
+    fixture.remote.cleanup();
+}
+
+#[test]
+fn the_summary_comes_from_one_model_call_or_the_caller() {
+    let fixture = PrFixture::new("pr-model", true, |_, _| {});
+    let push_id = fixture.pushed();
+    let mut model = MockModelAdapter::new("Cache widgets\n\nAdds a cache in front of the loader.");
+    let preparation = fixture.prepare_with_model(
+        &push_id,
+        &PullRequestInputs {
+            issues: "Fixes #12".to_string(),
+            draft: true,
+            ..PullRequestInputs::default()
+        },
+        Some(&mut model),
+    );
+    let draft = preparation.draft.expect("a draft");
+    assert_eq!(model.requests.len(), 1, "one drafting call");
+    assert!(
+        model.requests[0].messages[0]
+            .content
+            .contains("Add the widget cache")
+    );
+    assert_eq!(draft.summary_source, "model");
+    assert_eq!(draft.title, "Cache widgets");
+    assert!(
+        draft
+            .body
+            .starts_with("## Summary\n\nAdds a cache in front of the loader.\n")
+    );
+    assert!(
+        draft.body.ends_with("## Issues\n\nFixes #12\n"),
+        "{}",
+        draft.body
+    );
+    assert!(draft.draft);
+
+    // An unusable reply falls back, and says so.
+    let mut model = MockModelAdapter::new("");
+    let draft = fixture
+        .prepare_with_model(&push_id, &PullRequestInputs::default(), Some(&mut model))
+        .draft
+        .unwrap();
+    assert_eq!(draft.summary_source, "fallback");
+    assert!(draft.summary_note.unwrap().contains("not usable"));
+
+    // The model's tool brings its own title and summary: no call.
+    let mut model = MockModelAdapter::new("Ignored\n\nIgnored.");
+    let draft = fixture
+        .prepare_with_model(
+            &push_id,
+            &PullRequestInputs {
+                title: Some("Tool title".to_string()),
+                summary: Some("Tool summary.".to_string()),
+                ..PullRequestInputs::default()
+            },
+            Some(&mut model),
+        )
+        .draft
+        .unwrap();
+    assert!(model.requests.is_empty());
+    assert_eq!(draft.summary_source, "caller");
+    assert_eq!(draft.title, "Tool title");
+    assert!(draft.body.starts_with("## Summary\n\nTool summary.\n"));
+    fixture.remote.cleanup();
+}
+
+#[test]
+fn a_secret_in_the_body_blocks_the_approval_until_an_audited_override() {
+    let fixture = PrFixture::new("pr-secret", true, |_, _| {});
+    let push_id = fixture.pushed();
+    let preparation = fixture.prepare(
+        &push_id,
+        &PullRequestInputs {
+            issues: format!("See AWS_ACCESS_KEY_ID={FAKE_SECRET}"),
+            ..PullRequestInputs::default()
+        },
+    );
+    let draft = preparation.draft.clone().unwrap();
+    assert!(draft.secrets_require_override, "{draft:?}");
+    assert!(!draft.secret_findings.is_empty());
+
+    let mut request = fixture.request(&preparation);
+    let error = fixture.create(&request).unwrap_err();
+    assert_eq!(error.code(), "pull_request_secrets_require_override");
+    assert!(fixture.creates_sent().is_empty(), "nothing was sent");
+
+    request.allow_secrets = true;
+    fixture.create(&request).expect("created with the override");
+    assert_eq!(fixture.creates_sent().len(), 1);
+    let audit = fixture.audit();
+    assert!(audit.contains("pull_request_secret_override"), "{audit}");
+    assert!(!audit.contains(FAKE_SECRET), "the secret is never audited");
+    fixture.remote.cleanup();
+}
+
+#[test]
+fn modes_and_the_capability_refuse_a_pull_request() {
+    let fixture = PrFixture::new("pr-modes", true, |_, _| {});
+    let push_id = fixture.pushed();
+    let preparation = fixture.prepare(&push_id, &PullRequestInputs::default());
+    let request = fixture.request(&preparation);
+    for mode in [SessionMode::Ask, SessionMode::Plan, SessionMode::Review] {
+        fixture
+            .engine
+            .session_store
+            .set_session_mode(&fixture.session_id, mode, "user")
+            .unwrap();
+        assert_eq!(
+            pr_refusal(&fixture.prepare(&push_id, &PullRequestInputs::default())),
+            "delivery_not_code_mode"
+        );
+        let error = fixture.create(&request).unwrap_err();
+        assert_eq!(error.code(), "delivery_not_code_mode");
+    }
+    assert!(fixture.creates_sent().is_empty());
+    fixture.remote.cleanup();
+
+    let fixture = PrFixture::new("pr-capability", true, |config, _| {
+        config.allow_remote_writes = false;
+    });
+    assert_eq!(
+        pr_refusal(&fixture.prepare("push_any_1", &PullRequestInputs::default())),
+        "delivery_remote_writes_off"
+    );
+    fixture.remote.cleanup();
+}
+
+#[test]
+fn a_protected_head_is_refused_before_a_card_and_unknown_is_not_a_refusal() {
+    let fixture = PrFixture::new("pr-protected", true, |_, _| {});
+    fixture.remote.git(&["checkout", "-q", "-b", "feature"]);
+    fixture.remote.commit("feature.txt", "work\n", "Work");
+    let cancel = CancelToken::new();
+    let access = RemoteAccess {
+        tokens: &|_| None,
+        cancel: &cancel,
+    };
+
+    // `gh api` cannot tell (empty answer): the push is offered.
+    let push = fixture
+        .engine
+        .delivery
+        .prepare_push_checked(&fixture.remote.repo, &fixture.session_id, None, access)
+        .unwrap();
+    assert!(push.can_apply, "{push:?}");
+
+    // `gh api` says protected: refused, and the record cannot be applied.
+    gh_answers(
+        &fixture.gh_dir,
+        "api",
+        r#"{"name":"feature","protected":true}"#,
+        0,
+    );
+    let refused = fixture
+        .engine
+        .delivery
+        .prepare_push_checked(&fixture.remote.repo, &fixture.session_id, None, access)
+        .unwrap();
+    assert_eq!(refusal_code(&refused), "push_head_protected");
+    assert!(refused.write.is_none());
+
+    // The pull request from a protected head is refused too.
+    gh_answers(&fixture.gh_dir, "api", "", 0);
+    let record = fixture
+        .engine
+        .delivery
+        .load_record(push.prepare_id.as_deref().unwrap())
+        .unwrap();
+    fixture
+        .engine
+        .delivery
+        .push(
+            push.prepare_id.as_deref().unwrap(),
+            &record.write,
+            "local_user",
+            &CancelToken::new(),
+        )
+        .unwrap();
+    gh_answers(&fixture.gh_dir, "api", r#"{"protected":true}"#, 0);
+    assert_eq!(
+        pr_refusal(&fixture.prepare(
+            push.prepare_id.as_deref().unwrap(),
+            &PullRequestInputs::default()
+        )),
+        "pull_request_head_protected"
+    );
+    fixture.remote.cleanup();
+}
+
+#[test]
+fn without_a_transport_the_pull_request_stops_and_the_push_stays() {
+    let fixture = PrFixture::new("pr-no-transport", true, |_, _| {});
+    let push_id = fixture.pushed();
+    gh_answers(
+        &fixture.gh_dir,
+        "auth",
+        "You are not logged into any GitHub hosts",
+        1,
+    );
+    let preparation = fixture.prepare(&push_id, &PullRequestInputs::default());
+    assert_eq!(pr_refusal(&preparation), "pull_request_no_transport");
+    assert!(preparation.refusal.unwrap().contains("gh auth login"));
+    assert!(
+        fixture.remote.origin_branch("feature").is_some(),
+        "the push stays"
+    );
+    fixture.remote.cleanup();
+}
+
+#[test]
+fn a_pull_request_goes_through_the_recorded_mcp_server_and_never_gh() {
+    let fixture = PrFixture::new("pr-mcp", true, |config, dir| {
+        TransportFixture::mcp_server(config, dir, BOTH_TOOLS);
+    });
+    mcp_answers(&fixture.mcp_dir, "list_pull_requests", "[]", false);
+    mcp_answers(
+        &fixture.mcp_dir,
+        "create_pull_request",
+        r#"{"id":"991","url":"https://github.com/acme/widget/pull/12"}"#,
+        false,
+    );
+    let push_id = fixture.pushed();
+    let preparation = fixture.prepare(&push_id, &PullRequestInputs::default());
+    assert_eq!(
+        preparation.transport,
+        Some(PullRequestTransportKind::Mcp {
+            server: "github".to_string()
+        })
+    );
+    let mut request = fixture.request(&preparation);
+    request.body = "Body as approved.".to_string();
+    let outcome = fixture.create(&request).expect("created");
+    assert_eq!(outcome.pull_request.number, Some(12));
+    let calls = mcp_calls(&fixture.mcp_dir);
+    let create = calls
+        .iter()
+        .find(|(tool, _)| tool == "create_pull_request")
+        .expect("a create call");
+    assert_eq!(create.1["body"], "Body as approved.");
+    assert_eq!(create.1["head"], "feature");
+    assert_eq!(create.1["base"], "main");
+    assert!(gh_calls(&fixture.gh_dir).is_empty(), "gh is never asked");
+    fixture.remote.cleanup();
+}
+
+#[test]
+fn a_failed_creation_is_not_retried() {
+    let fixture = PrFixture::new("pr-failed", true, |_, _| {});
+    let push_id = fixture.pushed();
+    let preparation = fixture.prepare(&push_id, &PullRequestInputs::default());
+    gh_answers(&fixture.gh_dir, "create", "", 1);
+    let request = fixture.request(&preparation);
+    let error = fixture.create(&request).unwrap_err();
+    assert_eq!(error.code(), "delivery_engine_error", "{error:?}");
+    assert_eq!(fixture.creates_sent().len(), 1, "one call, no retry");
+    let error = fixture.create(&request).unwrap_err();
+    assert_eq!(error.code(), "pull_request_not_prepared");
+    assert_eq!(fixture.creates_sent().len(), 1);
+    assert!(fixture.audit().contains("pull_request_create_failed"));
+    fixture.remote.cleanup();
+}
+
+#[test]
+fn an_interrupted_creation_is_unknown_and_resolved_only_by_searching() {
+    let fixture = PrFixture::new("pr-recovery", true, |_, _| {});
+    let push_id = fixture.pushed();
+    // #3 existed before; it is never this pull request.
+    gh_answers(
+        &fixture.gh_dir,
+        "list",
+        r#"[{"number":3,"url":"https://github.com/acme/widget/pull/3","state":"CLOSED","isDraft":false}]"#,
+        0,
+    );
+    let preparation = fixture.prepare(&push_id, &PullRequestInputs::default());
+    let prepare_id = preparation.prepare_id.clone().unwrap();
+    let task_id = fixture.crash_mid_creation(&prepare_id);
+
+    let store = &fixture.engine.session_store;
+    let recovered =
+        classify_session(store, &fixture.engine.audit_log, &fixture.session_id).unwrap();
+    let creation = recovered
+        .iter()
+        .find(|recovered| recovered.task_id == task_id)
+        .expect("the creation task is recovered");
+    assert_eq!(creation.classification, TaskStatus::UnknownExternalOutcome);
+    assert!(!resume_allowed(creation));
+
+    // The search cannot run: still unknown, with how to check by hand.
+    gh_answers(&fixture.gh_dir, "list", "", 1);
+    let inspection = fixture.inspect(&prepare_id);
+    assert_eq!(inspection.outcome, "search_failed", "{inspection:?}");
+    assert_eq!(inspection.state, "applying");
+    assert!(
+        inspection.message.contains("gh pr list"),
+        "{}",
+        inspection.message
+    );
+
+    // Several new ones: listed, nothing done.
+    gh_answers(
+        &fixture.gh_dir,
+        "list",
+        r#"[{"number":7,"url":"https://github.com/acme/widget/pull/7","state":"OPEN"},
+            {"number":8,"url":"https://github.com/acme/widget/pull/8","state":"OPEN"}]"#,
+        0,
+    );
+    let inspection = fixture.inspect(&prepare_id);
+    assert_eq!(inspection.outcome, "several", "{inspection:?}");
+    assert_eq!(inspection.found.len(), 2);
+    assert_eq!(inspection.state, "applying");
+
+    // Exactly one new one beside the old #3: adopted.
+    gh_answers(
+        &fixture.gh_dir,
+        "list",
+        r#"[{"number":3,"url":"https://github.com/acme/widget/pull/3","state":"CLOSED"},
+            {"number":7,"url":"https://github.com/acme/widget/pull/7","state":"OPEN"}]"#,
+        0,
+    );
+    let inspection = fixture.inspect(&prepare_id);
+    assert_eq!(inspection.outcome, "adopted", "{inspection:?}");
+    assert_eq!(inspection.state, "created");
+    let record = fixture.engine.delivery.load_record(&prepare_id).unwrap();
+    assert_eq!(record.pull_request.and_then(|pr| pr.number), Some(7));
+    assert!(
+        fixture.creates_sent().is_empty(),
+        "inspection never creates"
+    );
+    assert!(fixture.audit().contains("pull_request_search"));
+    fixture.remote.cleanup();
+}
+
+#[test]
+fn an_interrupted_creation_that_found_nothing_needs_a_fresh_approval() {
+    let fixture = PrFixture::new("pr-recovery-none", true, |_, _| {});
+    let push_id = fixture.pushed();
+    let preparation = fixture.prepare(&push_id, &PullRequestInputs::default());
+    let prepare_id = preparation.prepare_id.clone().unwrap();
+    fixture.crash_mid_creation(&prepare_id);
+
+    let inspection = fixture.inspect(&prepare_id);
+    assert_eq!(inspection.outcome, "none_found", "{inspection:?}");
+    assert_eq!(inspection.state, "not_created");
+    // The approval the dead attempt consumed is not reused.
+    let error = fixture.create(&fixture.request(&preparation)).unwrap_err();
+    assert_eq!(error.code(), "pull_request_not_prepared", "{error:?}");
+    assert!(fixture.creates_sent().is_empty());
+    // A fresh preparation can be approved.
+    let fresh = fixture.prepare(&push_id, &PullRequestInputs::default());
+    assert_eq!(fresh.status, "prepared");
+    assert_ne!(fresh.prepare_id.as_deref(), Some(prepare_id.as_str()));
+    fixture.create(&fixture.request(&fresh)).expect("created");
+    assert_eq!(fixture.creates_sent().len(), 1);
     fixture.remote.cleanup();
 }
