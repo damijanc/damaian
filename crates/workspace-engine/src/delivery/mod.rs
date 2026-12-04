@@ -1,4 +1,5 @@
-//! Push and pull-request delivery (spec 37).
+//! Push and pull-request delivery (spec 37). The pull-request transports are
+//! in [`transport`].
 //!
 //! Everything before this module is local and recoverable. A push writes to a
 //! shared remote and a pull request notifies people, so each is its own typed
@@ -41,6 +42,15 @@ use crate::session::{SessionStore, TaskStatus};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+mod transport;
+
+pub use transport::{
+    GhPullRequestTransport, MCP_CREATE_PULL_REQUEST_TOOL, MCP_LIST_PULL_REQUESTS_TOOL,
+    McpPullRequestTransport, McpTokenLookup, PullRequestPayload, PullRequestTransport,
+    PullRequestTransportError, ReportedPullRequest, TransportContext, TransportSelection,
+    gh_create_args, gh_list_args, pull_request_link,
+};
 
 /// The action marker a push is bracketed by (spec 17).
 pub const GIT_PUSH_ACTION: &str = "git_push";
@@ -317,6 +327,8 @@ pub struct DeliveryEngine {
     command_runner: CommandRunner,
     git: GitService,
     branch: BranchEngine,
+    /// The `gh` the pull-request transport runs ([`Self::with_gh_program`]).
+    gh_program: String,
 }
 
 impl DeliveryEngine {
@@ -337,7 +349,16 @@ impl DeliveryEngine {
             command_runner,
             git,
             branch,
+            gh_program: "gh".to_string(),
         }
+    }
+
+    /// Runs `program` instead of the `gh` on the shell's `PATH`. For tests: a
+    /// login shell's profile can put the real `gh` ahead of a test directory
+    /// on `PATH`, so a fake must be named, not found.
+    pub fn with_gh_program(mut self, program: impl Into<String>) -> Self {
+        self.gh_program = program.into();
+        self
     }
 
     /// Prepare pushing the current branch to its remote.

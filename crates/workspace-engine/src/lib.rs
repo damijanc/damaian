@@ -158,8 +158,12 @@ pub use data_schema::{
 };
 pub use delivery::{
     BaseEvidence, BaseResolution, DeliveryEngine, DeliveryError, DeliveryRecord, ExternalWrite,
-    GIT_PUSH_ACTION, PULL_REQUEST_CREATE_ACTION, PullRequestTransportKind, PushInspection,
-    PushOutcome, PushPreparation, push_args,
+    GIT_PUSH_ACTION, GhPullRequestTransport, MCP_CREATE_PULL_REQUEST_TOOL,
+    MCP_LIST_PULL_REQUESTS_TOOL, McpPullRequestTransport, McpTokenLookup,
+    PULL_REQUEST_CREATE_ACTION, PullRequestPayload, PullRequestTransport,
+    PullRequestTransportError, PullRequestTransportKind, PushInspection, PushOutcome,
+    PushPreparation, ReportedPullRequest, TransportContext, TransportSelection, gh_create_args,
+    gh_list_args, pull_request_link, push_args,
 };
 pub use diff::{DiffLine, Hunk, create_unified_diff, diff_file, reconstruct_content};
 pub use edit::{

@@ -259,6 +259,27 @@ impl CommandRunner {
         options: CommandRunOptions<'_>,
         env: &[(&str, String)],
     ) -> Result<CommandExecution> {
+        self.run_at_with_input(command, repository_root, cwd, reason, options, env, None)
+    }
+
+    /// [`Self::run_at_with_env`] with `stdin` written to the child and then
+    /// closed, so the child never reads the parent's input.
+    ///
+    /// Spec 37's `gh pr create --body-file -` takes the pull-request body
+    /// here: the body stays out of the command line, and therefore out of the
+    /// `command_proposed`/`command_executed` audit events and the process
+    /// table. `None` leaves stdin as every other caller has it.
+    #[allow(clippy::too_many_arguments)] // `run_at_with_env`'s seven plus the input; grouping them would change every caller
+    pub fn run_at_with_input(
+        &self,
+        command: &str,
+        repository_root: impl AsRef<Path>,
+        cwd: impl AsRef<Path>,
+        reason: &str,
+        options: CommandRunOptions<'_>,
+        env: &[(&str, String)],
+        stdin: Option<&str>,
+    ) -> Result<CommandExecution> {
         let classification =
             self.command_policy
                 .classify_at(command, repository_root.as_ref(), cwd.as_ref());
@@ -313,6 +334,9 @@ impl CommandRunner {
                 process.arg(command);
             }
         }
+        if stdin.is_some() {
+            process.stdin(Stdio::piped());
+        }
         let mut child = process
             .current_dir(cwd.as_ref())
             .envs(env.iter().map(|(key, value)| (*key, value.as_str())))
@@ -339,6 +363,18 @@ impl CommandRunner {
         // Drain both pipes on their own threads: a child that fills a pipe
         // buffer and blocks waiting for the reader is a hung command, and
         // `wait_with_output` was the only thing draining them before.
+        // Written on its own thread and dropped when done, so a child that
+        // reads slowly (or not at all) cannot block the poll loop, and EOF
+        // reaches it once the input is through.
+        let stdin_writer = match (stdin, child.stdin.take()) {
+            (Some(input), Some(mut pipe)) => {
+                let input = input.as_bytes().to_vec();
+                Some(std::thread::spawn(move || {
+                    let _ = std::io::Write::write_all(&mut pipe, &input);
+                }))
+            }
+            _ => None,
+        };
         let stdout_pipe = child.stdout.take().expect("stdout was piped");
         let stderr_pipe = child.stderr.take().expect("stderr was piped");
         let (sender, receiver) = mpsc::channel::<OutputChunk>();
@@ -384,6 +420,11 @@ impl CommandRunner {
 
         let _ = stdout_reader.join();
         let _ = stderr_reader.join();
+        if let Some(writer) = stdin_writer {
+            // The child has exited (or was killed), so the pipe is closed and
+            // a blocked write has returned with an error.
+            let _ = writer.join();
+        }
         drain_output(
             &receiver,
             &self.scanner,

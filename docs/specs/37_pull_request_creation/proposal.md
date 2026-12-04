@@ -1,6 +1,6 @@
 # Feature Spec: Pull-Request Creation
 
-Status: In progress (planned 2026-12-02 as a folder spec, started 2026-12-03; Tasks 1–2 of 8 done in [tasks.md](tasks.md))
+Status: In progress (planned 2026-12-02 as a folder spec, started 2026-12-03; Tasks 1–3 of 8 done in [tasks.md](tasks.md))
 Order: 37 of 37
 Plan: `docs/PLAN/05_phase_5_delivery_workflows.md`, Phase 5, Work
 Package 4 (Must). That directory is local-only and not committed, so the
@@ -460,3 +460,33 @@ To be completed during implementation. Record:
   If it asks on nearly every PR, add evidence sources; never add a default.
 - The rehearsal on a throwaway GitHub repository, through both transports,
   before the first real PR.
+
+### Task 3: the transports (2026-12-04)
+
+**GitHub's MCP server is enough for the duplicate search (context Q2).**
+Checked against `github/github-mcp-server`'s published README and source
+(`pkg/github/pullrequests.go`, `minimal_types.go`) on 2026-12-04, not against a
+running server:
+
+- `list_pull_requests` takes `owner`, `repo`, `state`, `head` ("user/org and
+  branch", i.e. `owner:branch`) and `base`, and returns a JSON array of
+  `MinimalPullRequest` with `number`, `state`, `draft` and `html_url`. With
+  `state: all`, `head: <owner>:<branch>` and `base` that is exactly §5.5's
+  search. It pages (`perPage` default 30, max 100); Damaian sends no paging
+  arguments, which is enough for one head and base.
+- `create_pull_request` takes `owner`, `repo`, `title`, `body`, `head`, `base`,
+  `draft` and answers `{"id": "<database id>", "url": "<html url>"}` — no
+  number and no state. The number is read from the URL, and only when the URL
+  is a pull URL of the recorded repository.
+- **No tool reports protection for one branch.** `list_branches` returns
+  `protected` per branch but pages through every branch of the repository, so
+  the MCP transport's `head_protected` answers "cannot tell" (`None`). Only
+  `gh` (`gh api repos/<o>/<r>/branches/<b>`) reports it.
+
+**`gh` is found through the shell, not looked up by Damaian.** It runs through
+`CommandRunner`, so it is found on the same `PATH` as any command (spec 69's
+interactive-shell `PATH` when that setting is on). `gh auth status
+--hostname=github.com` decides selection: exit 0 selects `gh`, the shell's 127
+means not installed, any other exit means signed out (`gh` exits 1 and says
+"You are not logged into any GitHub hosts"). Measured against a fake `gh`;
+the real one's signed-out behaviour is for the Task 8 rehearsal to confirm.
