@@ -616,30 +616,55 @@ impl ChatOrchestrator {
                     }
                 };
                 let allowed = |path: &str| !outside_restriction(Some(path));
-                let results = if *semantic {
-                    if self.config.enable_semantic_search {
+                let max_chunks = crate::vector_index::semantic_search_max_chunks(&self.config);
+                let (results, embedded) = if !*semantic {
+                    (index.keyword_search_allowed(query, *limit, &allowed), false)
+                } else if !self.config.enable_semantic_search {
+                    (
+                        index.semantic_search_allowed(query, *limit, &allowed),
+                        false,
+                    )
+                } else if self.mcp_server_mode {
+                    // Spec 52 D8: a client-launched server must not reach the
+                    // network, so this path only loads a model already on disk.
+                    VectorIndexCache::semantic_search_allowed_without_download(
+                        &self.config.data_dir,
+                        &index,
+                        query,
+                        *limit,
+                        max_chunks,
+                        &allowed,
+                    )
+                } else {
+                    (
                         VectorIndexCache::semantic_search_allowed(
                             &self.config.data_dir,
                             &index,
                             query,
                             *limit,
-                            crate::vector_index::semantic_search_max_chunks(&self.config),
+                            max_chunks,
                             &allowed,
-                        )
-                    } else {
-                        index.semantic_search_allowed(query, *limit, &allowed)
-                    }
-                } else {
-                    index.keyword_search_allowed(query, *limit, &allowed)
+                        ),
+                        true,
+                    )
                 };
                 let note = if context_restriction.is_some() {
                     "\n\n(Results are limited to this session's path restriction.)"
                 } else {
                     ""
                 };
+                // Only the server says this: the agent's own semantic search is
+                // allowed to download the model on first use.
+                let model_note = if self.mcp_server_mode && *semantic && !embedded {
+                    "\n\n(Semantic ranking was unavailable because the embedding model is not \
+                     on disk, and MCP server mode does not download it; these results are the \
+                     index's own ranking.)"
+                } else {
+                    ""
+                };
                 (
                     summary,
-                    format!("{}{note}", format_search_results(&results)),
+                    format!("{}{note}{model_note}", format_search_results(&results)),
                     // A search that matched nothing still ran. "No results"
                     // is an answer, not a failure.
                     ActionOutcome::Ok,
@@ -757,6 +782,30 @@ impl ChatOrchestrator {
             }
             other => unreachable!("not a read-only action: {other:?}"),
         }
+    }
+
+    /// The MCP server's dispatch entry (spec 52 §5.4).
+    ///
+    /// It is the same dispatcher an in-app read uses, so path policy, worktree
+    /// resolution, redaction and audit cannot diverge. The effect check is
+    /// defence in depth: the server's catalogue already computes the exposed
+    /// set from [`action_effect`], and this refuses to reach the read dispatcher
+    /// with anything else even if a caller forgets.
+    pub(crate) fn dispatch_mcp_read_only_action(
+        &self,
+        repository_root: &Path,
+        session: &Session,
+        task: &Task,
+        action: &ToolAction,
+    ) -> (String, String, ActionOutcome) {
+        if !matches!(action_effect(action), ActionEffect::ReadOnly) {
+            return (
+                String::new(),
+                "Refused: MCP server mode exposes read-only tools only.".to_string(),
+                ActionOutcome::Failed,
+            );
+        }
+        self.dispatch_read_only_action(repository_root, session, task, action)
     }
 
     /// Run an all-read-only round's calls concurrently, collecting results in

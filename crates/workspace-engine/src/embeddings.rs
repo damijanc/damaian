@@ -72,7 +72,33 @@ impl EmbeddingModel {
                 &model_file_sources(file.name),
             )?;
         }
+        Self::from_dir(&model_dir)
+    }
 
+    /// Loads the model only when every file is already on disk and matches its
+    /// pinned hash. Nothing is created, replaced or downloaded (spec 52 D8):
+    /// MCP server mode must not reach the network.
+    pub fn load_if_present(data_dir: &Path) -> Result<Self> {
+        let model_dir = data_dir.join("models").join("all-MiniLM-L6-v2");
+        for file in MODEL_FILES {
+            let path = model_dir.join(file.name);
+            if !path.exists() {
+                return Err(ClientError::Io(format!(
+                    "Embedding model file {} is not on disk",
+                    file.name
+                )));
+            }
+            if file_sha256(&path)? != file.sha256 {
+                return Err(ClientError::Io(format!(
+                    "Embedding model file {} does not match its pinned hash",
+                    file.name
+                )));
+            }
+        }
+        Self::from_dir(&model_dir)
+    }
+
+    fn from_dir(model_dir: &Path) -> Result<Self> {
         let config_json = std::fs::read_to_string(model_dir.join("config.json"))?;
         let config: BertConfig = serde_json::from_str(&config_json).map_err(|error| {
             ClientError::Io(format!("Invalid embedding model config.json: {error}"))
@@ -239,6 +265,21 @@ pub fn shared_model(data_dir: &Path) -> Option<&'static EmbeddingModel> {
                 eprintln!("Local semantic search disabled: {error}");
                 None
             }
+        })
+        .as_ref()
+}
+
+/// Like [`shared_model`], but never downloads a missing model (spec 52 D8).
+/// The separate cache keeps a server's load-only attempt from deciding whether
+/// an ordinary semantic search may download later.
+static SHARED_ON_DISK_MODEL: OnceLock<Option<EmbeddingModel>> = OnceLock::new();
+
+pub fn shared_model_if_present(data_dir: &Path) -> Option<&'static EmbeddingModel> {
+    let data_dir = data_dir.to_path_buf();
+    SHARED_ON_DISK_MODEL
+        .get_or_init(move || {
+            // Not `shared_model`: that would attempt a download on first use.
+            EmbeddingModel::load_if_present(&data_dir).ok()
         })
         .as_ref()
 }

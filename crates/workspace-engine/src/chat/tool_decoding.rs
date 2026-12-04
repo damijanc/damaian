@@ -407,6 +407,88 @@ pub(super) fn tool_action_from_call(call: &ToolCall) -> Result<Option<ToolAction
     }
 }
 
+/// Decodes a tool call exactly as the agent's tool loop does.
+///
+/// This is a visibility wrapper over [`tool_action_from_call`] for MCP server
+/// mode (spec 52 §5.4): the server must validate a client's call with the same
+/// decoder and bounds as an in-app call, not a second implementation.
+pub(crate) fn decode_tool_call(call: &ToolCall) -> Result<Option<ToolAction>> {
+    tool_action_from_call(call)
+}
+
+/// The action a tool definition decodes to, from arguments generated to
+/// satisfy its own schema.
+///
+/// Tool definitions carry no effect classification (spec 52 D2), so the server
+/// asks the decoder what each definition is rather than keeping a second list
+/// of names. A definition whose generated arguments do not decode has no
+/// action and is therefore not a candidate.
+pub(crate) fn decoded_action_for_definition(definition: &ToolDefinition) -> Option<ToolAction> {
+    let call = ToolCall {
+        id: String::new(),
+        name: definition.name.clone(),
+        arguments_json: example_arguments(&definition.parameters_json).to_string(),
+    };
+    tool_action_from_call(&call).ok().flatten()
+}
+
+/// A smallest value satisfying a tool definition's JSON schema, used only to
+/// decode the definition's kind. Every property the schema marks required is
+/// present; optional properties are omitted because the decoders do not need
+/// them.
+fn example_arguments(parameters_json: &str) -> serde_json::Value {
+    serde_json::from_str(parameters_json)
+        .map(|schema| example_for_schema(&schema))
+        .unwrap_or_else(|_| serde_json::json!({}))
+}
+
+fn example_for_schema(schema: &serde_json::Value) -> serde_json::Value {
+    if let Some(value) = schema
+        .get("enum")
+        .and_then(|values| values.as_array())
+        .and_then(|values| values.first())
+    {
+        return value.clone();
+    }
+    match schema.get("type").and_then(|kind| kind.as_str()) {
+        Some("object") => {
+            let mut object = serde_json::Map::new();
+            let properties = schema.get("properties").and_then(|value| value.as_object());
+            if let Some(properties) = properties {
+                let required = schema
+                    .get("required")
+                    .and_then(|value| value.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|name| name.as_str());
+                for name in required {
+                    if let Some(property) = properties.get(name) {
+                        object.insert(name.to_string(), example_for_schema(property));
+                    }
+                }
+            }
+            serde_json::Value::Object(object)
+        }
+        Some("array") => {
+            let count = schema
+                .get("minItems")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(1)
+                .max(1);
+            let item = schema
+                .get("items")
+                .map(example_for_schema)
+                .unwrap_or_else(|| serde_json::json!("x"));
+            serde_json::Value::Array((0..count).map(|_| item.clone()).collect())
+        }
+        Some("string") => serde_json::json!("x"),
+        Some("integer") => serde_json::json!(1),
+        Some("number") => serde_json::json!(1.0),
+        Some("boolean") => serde_json::json!(false),
+        _ => serde_json::json!("x"),
+    }
+}
+
 /// A trimmed, non-empty string argument, or `None`.
 fn string_argument(arguments: &serde_json::Value, key: &str) -> Option<String> {
     arguments

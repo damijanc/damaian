@@ -178,7 +178,7 @@ pub(crate) enum ToolAction {
 /// match, so a new tool cannot become batchable, side-effecting or exploration
 /// by omission, and there is no second list to keep in sync with spec 17.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ActionEffect {
+pub(crate) enum ActionEffect {
     /// Reads repository or session state and returns it. No write, no turn
     /// control, so it is safe to run beside another read.
     ReadOnly,
@@ -198,7 +198,15 @@ pub(super) enum ActionEffect {
     Notes,
 }
 
-pub(super) fn action_effect(action: &ToolAction) -> ActionEffect {
+/// What dispatching this action can change.
+///
+/// Besides batching, crash recovery, round classification and the approval
+/// step, this now decides what MCP server mode exposes (spec 52 §5.2, D2): a
+/// tool is a server candidate only when its decoded action is
+/// [`ActionEffect::ReadOnly`]. Keep the match exhaustive — a new variant must
+/// be classified before it can compile, and changing an arm's class changes
+/// what another tool can read.
+pub(crate) fn action_effect(action: &ToolAction) -> ActionEffect {
     match action {
         ToolAction::Command(_)
         | ToolAction::WebDiagnostic(_)

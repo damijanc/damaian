@@ -11,7 +11,7 @@ type McpTokenResolverFn = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 /// guessing. See
 /// `docs/specs/21_task_plan_progress_and_budget/context.md` §3.4.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ActionOutcome {
+pub(crate) enum ActionOutcome {
     /// Dispatch succeeded and the tool reported nothing to the contrary.
     Ok,
     /// A command ran. The code is whatever the process reported, and `None`

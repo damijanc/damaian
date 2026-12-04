@@ -10,8 +10,10 @@
 //! resources, prompts, sampling, roots or elicitation, no HTTP listener, and
 //! the server never sends a request to the client.
 
+pub mod catalogue;
 pub mod protocol;
 
+pub use catalogue::{ServerHandler, ToolCatalogue};
 pub use protocol::{
     CallOutcome, MAX_LINE_BYTES, PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, ServedTool,
     ToolHandler, serve,

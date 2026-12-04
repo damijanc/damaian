@@ -408,8 +408,54 @@ impl VectorIndexCache {
         max_chunks: usize,
         allowed: &dyn Fn(&str) -> bool,
     ) -> Vec<SearchResult> {
-        let fallback = || index.semantic_search_allowed(query, limit, allowed);
-        let Some(model) = shared_model(data_dir) else {
+        Self::semantic_search_with(
+            shared_model(data_dir),
+            data_dir,
+            index,
+            query,
+            limit,
+            max_chunks,
+            allowed,
+        )
+        .0
+    }
+
+    /// [`Self::semantic_search_allowed`] for MCP server mode (spec 52 D8):
+    /// only a model already on disk is used, and nothing is downloaded.
+    ///
+    /// The flag says whether the embedding path actually ranked the results.
+    /// When it is false, the results are the index's own ranking and the
+    /// caller adds the one-line note the spec requires.
+    pub fn semantic_search_allowed_without_download(
+        data_dir: &Path,
+        index: &RepositoryIndex,
+        query: &str,
+        limit: usize,
+        max_chunks: usize,
+        allowed: &dyn Fn(&str) -> bool,
+    ) -> (Vec<SearchResult>, bool) {
+        Self::semantic_search_with(
+            crate::embeddings::shared_model_if_present(data_dir),
+            data_dir,
+            index,
+            query,
+            limit,
+            max_chunks,
+            allowed,
+        )
+    }
+
+    fn semantic_search_with(
+        model: Option<&'static EmbeddingModel>,
+        data_dir: &Path,
+        index: &RepositoryIndex,
+        query: &str,
+        limit: usize,
+        max_chunks: usize,
+        allowed: &dyn Fn(&str) -> bool,
+    ) -> (Vec<SearchResult>, bool) {
+        let fallback = || (index.semantic_search_allowed(query, limit, allowed), false);
+        let Some(model) = model else {
             return fallback();
         };
         let Ok(query_vector) = model.embed(query) else {
@@ -432,12 +478,15 @@ impl VectorIndexCache {
         } = &mut *cached;
         let mut save = |vectors: &VectorIndex| vectors.save(path);
         match vectors.sync(index, model, max_chunks, SYNC_BUDGET, &mut save) {
-            SyncState::Complete => vectors.search(
-                &query_vector,
-                index,
-                limit,
-                allowed,
-                !crate::indexer::query_mentions_tests(&crate::indexer::search_terms(query)),
+            SyncState::Complete => (
+                vectors.search(
+                    &query_vector,
+                    index,
+                    limit,
+                    allowed,
+                    !crate::indexer::query_mentions_tests(&crate::indexer::search_terms(query)),
+                ),
+                true,
             ),
             SyncState::Partial => {
                 drop(cached);

@@ -149,7 +149,9 @@ mod segments;
 mod task_flow;
 mod tool_decoding;
 use tool_decoding::*;
+pub(crate) use tool_decoding::{decode_tool_call, decoded_action_for_definition};
 mod tool_definitions;
+pub(crate) use tool_definitions::read_only_tool_definitions;
 use tool_definitions::*;
 mod tool_offer;
 use tool_offer::*;
@@ -195,6 +197,9 @@ pub struct ChatOrchestrator {
     web_diagnostics_runner: Option<WebDiagnosticsRunnerHandle>,
     /// See [`Self::allow_loopback_fetch_for_tests`]. False in the product.
     allow_loopback_fetch: bool,
+    /// Set only for the MCP server's clone (spec 52 D8): semantic search must
+    /// use an embedding model already on disk and never download one.
+    mcp_server_mode: bool,
 }
 
 impl ChatOrchestrator {
@@ -246,7 +251,15 @@ impl ChatOrchestrator {
             mcp_token_resolver: None,
             web_diagnostics_runner: None,
             allow_loopback_fetch: false,
+            mcp_server_mode: false,
         }
+    }
+
+    /// Marks this orchestrator as the MCP server's (spec 52 D8): semantic
+    /// search may use a model already on disk, but a client-launched process
+    /// must never download one. Agent turns use an unmarked orchestrator.
+    pub(crate) fn enable_mcp_server_mode(&mut self) {
+        self.mcp_server_mode = true;
     }
 
     /// Lets the eval harness and integration tests fetch the `127.0.0.1` stub

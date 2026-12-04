@@ -456,3 +456,425 @@ fn eof_on_an_empty_stream_or_mid_message_exits_cleanly() {
     assert!(truncated.responses[0].get("result").is_some());
     assert_eq!(error_code(&truncated.responses[1]), -32700);
 }
+
+// ---------------------------------------------------------------------------
+// Spec 52 Task 3: the computed read set and its dispatch.
+// ---------------------------------------------------------------------------
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+use workspace_engine::mcp_server::ServerHandler;
+use workspace_engine::{
+    Config, HookConfig, HookEvent, HookMode, HookSource, WorkspaceEngine, repository_id_for_root,
+};
+
+static FIXTURE_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+struct Fixture {
+    root: PathBuf,
+    repo: PathBuf,
+    data: PathBuf,
+}
+
+fn fixture(name: &str) -> Fixture {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should work")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "damaian-mcp-server-{name}-{now}-{}",
+        FIXTURE_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let repo = root.join("repo");
+    let data = root.join("data");
+    fs::create_dir_all(&repo).unwrap();
+    fs::write(root.join("outside.txt"), "outside the repository\n").unwrap();
+    let fixture = Fixture { root, repo, data };
+
+    fixture.git(&["init", "-q", "--initial-branch=main"]);
+    fixture.git(&["config", "user.name", "Damaian Test"]);
+    fixture.git(&["config", "user.email", "test@example.invalid"]);
+    fixture.git(&["config", "commit.gpgsign", "false"]);
+    fixture.write("README.md", "readme alpha\n");
+    fixture.write("src/lib.rs", "pub fn alpha() {}\n");
+    fixture.write(
+        "src/secret.rs",
+        "pub const KEY: &str = \"AKIAIOSFODNN7EXAMPLE\";\n",
+    );
+    fixture.write(".env", "TOKEN=not-a-real-token\n");
+    fixture.write(".gitignore", ".claude/\n");
+    fixture.git(&["add", "."]);
+    fixture.git(&["commit", "-q", "-m", "initial"]);
+    fixture.git(&["worktree", "add", "-q", ".claude/worktrees/a", "-b", "wt-a"]);
+    fixture
+}
+
+impl Fixture {
+    fn git(&self, args: &[&str]) {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&self.repo)
+            .args(args)
+            .output()
+            .expect("git should run");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn write(&self, relative_path: &str, content: &str) {
+        write_file(&self.repo, relative_path, content);
+    }
+
+    fn write_in(&self, worktree: &str, relative_path: &str, content: &str) {
+        write_file(
+            &self.repo.join(".claude/worktrees").join(worktree),
+            relative_path,
+            content,
+        );
+    }
+
+    fn config(&self) -> Config {
+        Config {
+            data_dir: self.data.clone(),
+            enable_index_watcher: false,
+            ..Config::default()
+        }
+    }
+
+    fn handler(&self) -> (WorkspaceEngine, ServerHandler) {
+        self.handler_with(self.config())
+    }
+
+    fn handler_with(&self, config: Config) -> (WorkspaceEngine, ServerHandler) {
+        let engine = WorkspaceEngine::new(config);
+        let session = engine
+            .session_store
+            .create_session(&repository_id_for_root(&self.repo), "MCP test")
+            .unwrap();
+        let task = engine
+            .session_store
+            .create_task(&session.id, "MCP test", "test", "test")
+            .unwrap();
+        let handler = ServerHandler::new(&engine, &self.repo, session, task);
+        (engine, handler)
+    }
+}
+
+fn write_file(root: &Path, relative_path: &str, content: &str) {
+    let path = root.join(relative_path);
+    fs::create_dir_all(path.parent().expect("a fixture path has a parent")).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+fn call(handler: &mut ServerHandler, name: &str, arguments: Value) -> (bool, String) {
+    match handler.call(name, arguments) {
+        CallOutcome::Success(text) => (false, text),
+        CallOutcome::Error(text) => (true, text),
+    }
+}
+
+const PINNED_IN_APP_READS: [&str; 8] = [
+    "read_file",
+    "list_directory",
+    "search_content",
+    "search_codebase",
+    "read_git_status",
+    "read_git_diff",
+    "list_worktrees",
+    "read_git_log",
+];
+
+#[test]
+fn the_exposed_set_equals_the_pinned_in_app_reads() {
+    let fixture = fixture("pinned");
+    let (_engine, handler) = fixture.handler();
+    let names: Vec<String> = handler.list().into_iter().map(|tool| tool.name).collect();
+    let pinned: Vec<String> = PINNED_IN_APP_READS
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+
+    assert_eq!(
+        names, pinned,
+        "The MCP server read set changed. Review any newly read-only tool for server exposure \
+         before adding it to this pinned list; a tool added later stays excluded until it is \
+         deliberately classified."
+    );
+}
+
+/// `#[test]` names are part of the durable record; this one lists every tool
+/// class the server must never expose.
+#[test]
+fn write_turn_notes_fetch_web_and_mcp_tools_are_absent_and_refused() {
+    let fixture = fixture("absent");
+    let (_engine, mut handler) = fixture.handler();
+    let advertised: Vec<String> = handler.list().into_iter().map(|tool| tool.name).collect();
+
+    for name in [
+        "run_command",
+        "propose_patch",
+        "propose_plan",
+        "complete_step",
+        "ask_user",
+        "fetch_url",
+        "propose_memory",
+        "turn_notes",
+        "mcp_tool_search",
+        "edit_file",
+        "inspect_web_page",
+        "run_web_scenario",
+        "mcp__example__read_file",
+        "not_a_real_tool",
+    ] {
+        assert!(
+            !advertised.iter().any(|tool| tool == name),
+            "`{name}` must not be advertised in MCP server mode: {advertised:?}"
+        );
+        let (is_error, text) = call(&mut handler, name, json!({}));
+        assert!(is_error, "calling `{name}` must be refused: {text}");
+    }
+
+    // A well-formed write call decodes to a real action and is still refused by
+    // the computed set, not by a name check.
+    let (is_error, text) = call(&mut handler, "run_command", json!({ "command": "pwd" }));
+    assert!(is_error, "a well-formed write call is refused: {text}");
+    assert!(
+        text.contains("read-only tools only"),
+        "the refusal names the boundary: {text}"
+    );
+}
+
+#[test]
+fn a_path_outside_the_repository_is_refused_with_the_in_app_text() {
+    let fixture = fixture("outside");
+    let (_engine, mut handler) = fixture.handler();
+
+    for path in [
+        "../outside.txt".to_string(),
+        fixture
+            .root
+            .join("outside.txt")
+            .to_string_lossy()
+            .to_string(),
+    ] {
+        let (is_error, text) = call(&mut handler, "read_file", json!({ "path": path }));
+        assert!(is_error, "a path outside the repository is refused: {text}");
+        assert!(
+            text.contains("Path resolves outside the selected repository"),
+            "the in-app PathPolicy refusal text is returned: {text}"
+        );
+    }
+}
+
+#[test]
+fn an_absolute_path_inside_the_repository_reads() {
+    let fixture = fixture("absolute-inside");
+    let (_engine, mut handler) = fixture.handler();
+
+    let (is_error, text) = call(
+        &mut handler,
+        "read_file",
+        json!({ "path": fixture.repo.join("README.md").to_string_lossy() }),
+    );
+
+    assert!(
+        !is_error,
+        "an absolute path inside the repository reads: {text}"
+    );
+    assert!(text.contains("readme alpha"), "{text}");
+}
+
+#[test]
+fn a_restricted_path_is_refused() {
+    let fixture = fixture("restricted");
+    let (_engine, mut handler) = fixture.handler();
+
+    let (is_error, text) = call(&mut handler, "read_file", json!({ "path": ".env" }));
+
+    assert!(is_error, "a restricted path is refused: {text}");
+    assert!(text.contains("restricted by policy"), "{text}");
+}
+
+#[test]
+fn worktrees_follow_spec_60_rules() {
+    let fixture = fixture("worktrees");
+    fixture.write_in("a", "only-in-a.txt", "alpha marker\n");
+    let (_engine, mut handler) = fixture.handler();
+
+    let (is_error, text) = call(
+        &mut handler,
+        "read_file",
+        json!({ "path": "only-in-a.txt", "worktree": ".claude/worktrees/a" }),
+    );
+    assert!(!is_error, "a registered worktree is readable: {text}");
+    assert!(text.contains("alpha marker"), "{text}");
+
+    let (is_error, text) = call(
+        &mut handler,
+        "read_file",
+        json!({ "path": "README.md", "worktree": ".claude/worktrees/missing" }),
+    );
+    assert!(is_error, "an unregistered worktree is refused: {text}");
+    assert!(text.contains("reachable worktrees"), "{text}");
+    assert!(text.contains(".claude/worktrees/a"), "{text}");
+}
+
+#[test]
+fn seeded_secrets_are_redacted_on_every_read_path() {
+    let fixture = fixture("secrets");
+    fixture.write(
+        "src/secret.rs",
+        "pub const KEY: &str = \"AKIAIOSFODNN7EXAMPLE\";\n// rotated: AKIAIOSFODNN7EXAMPLE\n",
+    );
+    let (_engine, mut handler) = fixture.handler();
+
+    let (is_error, text) = call(
+        &mut handler,
+        "read_file",
+        json!({ "path": "src/secret.rs" }),
+    );
+    assert!(!is_error, "{text}");
+    assert!(
+        !text.contains("AKIAIOSFODNN7EXAMPLE"),
+        "read_file redacts: {text}"
+    );
+
+    let (is_error, text) = call(
+        &mut handler,
+        "search_content",
+        json!({ "pattern": "AKIAIOSFODNN7EXAMPLE" }),
+    );
+    assert!(!is_error, "{text}");
+    assert!(
+        !text.contains("AKIAIOSFODNN7EXAMPLE"),
+        "search_content redacts: {text}"
+    );
+
+    let (is_error, text) = call(&mut handler, "read_git_diff", json!({}));
+    assert!(!is_error, "{text}");
+    assert!(
+        !text.contains("AKIAIOSFODNN7EXAMPLE"),
+        "read_git_diff redacts: {text}"
+    );
+    assert!(
+        text.contains("REDACTED"),
+        "the diff still reports the match: {text}"
+    );
+}
+
+#[test]
+fn an_active_before_tool_hook_leaves_no_exposed_tool() {
+    let fixture = fixture("hook");
+    let mut config = fixture.config();
+    config.hooks.push(HookConfig {
+        id: "guard".to_string(),
+        command: "true".to_string(),
+        args: Vec::new(),
+        events: vec![HookEvent::BeforeTool],
+        mode: HookMode::Optional,
+        order: 0,
+        timeout_ms: None,
+        enabled: true,
+        source: HookSource::User,
+    });
+    let (_engine, mut handler) = fixture.handler_with(config);
+
+    // Hooks have no declarative matcher: every enabled before_tool hook sees
+    // every tool. The server cannot run it, so it exposes nothing rather than
+    // serve an unhooked call (spec 52 D7).
+    assert!(
+        handler.list().is_empty(),
+        "an enabled before_tool hook removes the read tools it would have seen"
+    );
+    let (is_error, text) = call(&mut handler, "read_file", json!({ "path": "README.md" }));
+    assert!(is_error, "{text}");
+}
+
+#[test]
+fn allow_mcp_server_false_yields_an_empty_set() {
+    let fixture = fixture("allow-off");
+    let mut config = fixture.config();
+    config.allow_mcp_server = false;
+    let (_engine, mut handler) = fixture.handler_with(config);
+
+    assert!(handler.list().is_empty());
+    let (is_error, text) = call(&mut handler, "read_file", json!({ "path": "README.md" }));
+    assert!(is_error, "{text}");
+}
+
+#[test]
+fn semantic_mode_without_an_on_disk_model_falls_back_without_downloading() {
+    let fixture = fixture("semantic");
+    let mut config = fixture.config();
+    config.enable_semantic_search = true;
+    let (_engine, mut handler) = fixture.handler_with(config);
+
+    let (is_error, text) = call(
+        &mut handler,
+        "search_codebase",
+        json!({ "query": "alpha", "mode": "semantic" }),
+    );
+
+    assert!(!is_error, "{text}");
+    assert!(
+        text.contains("does not download it"),
+        "the fallback says why semantic ranking was unavailable: {text}"
+    );
+    assert!(
+        !fixture.data.join("models").exists(),
+        "MCP server mode must not create or download an embedding model"
+    );
+}
+
+#[test]
+fn the_real_handler_answers_list_and_call_over_the_protocol() {
+    let fixture = fixture("protocol");
+    let (_engine, mut handler) = fixture.handler();
+    let mut input = initialize(json!(1), Some(PROTOCOL_VERSION), Some("Example Client"));
+    input.push_str(&request(json!(2), "tools/list", Some(json!({}))));
+    input.push_str(&request(
+        json!(3),
+        "tools/call",
+        Some(json!({ "name": "read_file", "arguments": { "path": "README.md" } })),
+    ));
+    let mut output = Vec::new();
+
+    workspace_engine::mcp_server::serve(Cursor::new(input.as_bytes()), &mut output, &mut handler)
+        .expect("the real handler serves cleanly");
+
+    let responses: Vec<Value> = String::from_utf8(output)
+        .expect("responses are UTF-8")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("one JSON object per line"))
+        .collect();
+    assert_eq!(responses.len(), 3);
+
+    let tools = responses[1]["result"]["tools"]
+        .as_array()
+        .expect("tools/list returns tools");
+    assert!(
+        tools
+            .iter()
+            .all(|tool| tool["annotations"]["readOnlyHint"] == true)
+    );
+    let read_file = tools
+        .iter()
+        .find(|tool| tool["name"] == "read_file")
+        .expect("read_file is served");
+    assert_eq!(
+        read_file["inputSchema"]["properties"]["worktree"]["type"], "string",
+        "the in-app schema, including worktree, is served unchanged"
+    );
+
+    assert_eq!(responses[2]["result"]["isError"], false);
+    let text = responses[2]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("a text result");
+    assert!(text.contains("readme alpha"), "{text}");
+}

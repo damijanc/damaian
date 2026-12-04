@@ -187,6 +187,52 @@ pub(super) fn inspect_web_page_tool_definition() -> ToolDefinition {
     }
 }
 
+/// The in-app tool definitions whose decoded action is
+/// [`ActionEffect::ReadOnly`] (spec 52 §5.2, D2).
+///
+/// The filter is derived by decoding each definition's own schema into an
+/// action and asking [`action_effect`]; there is no list of read-only names to
+/// drift. [`in_app_tool_definitions`] is the universe, so a definition added
+/// there is excluded from server mode until it decodes to a read-only action
+/// *and* the pinned-set test is deliberately updated.
+pub(crate) fn read_only_tool_definitions(shell: &str) -> Vec<ToolDefinition> {
+    in_app_tool_definitions(shell)
+        .into_iter()
+        .filter(|definition| {
+            decoded_action_for_definition(definition)
+                .is_some_and(|action| matches!(action_effect(&action), ActionEffect::ReadOnly))
+        })
+        .collect()
+}
+
+/// Every in-app tool definition, before mode, profile or configuration
+/// narrowing. Kept here beside the definitions themselves so the read-only
+/// filter above sees a new definition without a second name list.
+fn in_app_tool_definitions(shell: &str) -> Vec<ToolDefinition> {
+    vec![
+        run_command_tool_definition(shell),
+        propose_patch_tool_definition(),
+        propose_plan_tool_definition(),
+        complete_step_tool_definition(),
+        ask_user_tool_definition(),
+        fetch_url_tool_definition(),
+        read_file_tool_definition(),
+        list_directory_tool_definition(),
+        search_content_tool_definition(),
+        edit_file_tool_definition(),
+        search_codebase_tool_definition(),
+        read_git_status_tool_definition(),
+        read_git_diff_tool_definition(),
+        list_worktrees_tool_definition(),
+        read_git_log_tool_definition(),
+        turn_notes_tool_definition(),
+        propose_memory_tool_definition(),
+        inspect_web_page_tool_definition(),
+        run_web_scenario_tool_definition(),
+        mcp_tool_search_tool_definition(),
+    ]
+}
+
 pub(super) fn run_web_scenario_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "run_web_scenario".to_string(),
