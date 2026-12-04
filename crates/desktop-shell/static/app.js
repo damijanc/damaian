@@ -1375,6 +1375,11 @@ let repoBarStatus = { repoPath: "", payload: null };
 // Spec 35: whether the open session has anything to commit, and whether it may.
 // `null` until the first answer, or when no session is open.
 let repoBarCommitStatus = null;
+// Spec 37: the branch's delivery state. Fetched separately from the bar's
+// commit and git status because it may run a transport check (`gh auth status`,
+// an MCP connect, a duplicate search); the bar draws without waiting for it.
+let repoBarDeliveryStatus = { repoPath: "", sessionId: "", payload: null };
+let repoBarDeliverySeq = 0;
 let repoBarRefreshSeq = 0;
 let repoBarRefreshedAt = 0;
 // Focus refreshes are at least this far apart (§1 req 15). There is no timer:
@@ -1407,6 +1412,7 @@ async function refreshRepoBar() {
   // A later refresh, or a folder switch, owns the bar now.
   if (seq !== repoBarRefreshSeq || repoPath !== repo()) return;
   applyRepoBarStatus(repoPath, payload, commitStatus);
+  void refreshRepoBarDelivery(repoPath, sessionId);
 }
 
 function applyRepoBarStatus(repoPath, payload, commitStatus = null) {
@@ -1417,6 +1423,34 @@ function applyRepoBarStatus(repoPath, payload, commitStatus = null) {
   repoBarStatus = { repoPath, payload };
   repoBarCommitStatus = commitStatus;
   renderRepoBar();
+}
+
+// The delivery read behind *Create PR* / *Open PR #N*. It is deliberately not
+// awaited by the bar: a transport check can outlast the bar it describes, and
+// a stale answer is dropped by both the sequence and the repository/session
+// check.
+async function refreshRepoBarDelivery(repoPath = repo(), sessionId = currentSessionId) {
+  const seq = ++repoBarDeliverySeq;
+  if (!repoPath || !sessionId) {
+    repoBarDeliveryStatus = { repoPath: "", sessionId: "", payload: null };
+    renderRepoAction();
+    return;
+  }
+  let payload = null;
+  try {
+    payload = await api(
+      `/api/delivery-status?repo=${encodeURIComponent(repoPath)}&session=${encodeURIComponent(
+        sessionId,
+      )}`,
+    );
+  } catch {
+    // No delivery action. The bar still works for commits and branches.
+  }
+  if (seq !== repoBarDeliverySeq || repoPath !== repo() || sessionId !== currentSessionId) {
+    return;
+  }
+  repoBarDeliveryStatus = { repoPath, sessionId, payload };
+  renderRepoAction();
 }
 
 function renderRepoBar() {
@@ -1558,7 +1592,8 @@ async function copyRepoPath(repoPath) {
 const repoActionProviders = [
   // #35: uncommitted accepted changes → Commit…
   commitAction,
-  // #37: branch ahead of its base → Create PR
+  // #37: branch ahead of its base → Create PR; an open one → Open PR #N
+  createPrAction,
 ];
 
 // What the repo bar's Commit… entry shows, per spec 35 §5.1. It is offered
@@ -1574,6 +1609,32 @@ function commitAction() {
     label: commitPreparing ? "Preparing…" : "Commit…",
     tone: "",
     run: () => void openCommitDialog(),
+  };
+}
+
+// Spec 37: the branch is ahead of its base and no pull request is open, so
+// *Create PR* is offered. An open pull request replaces it with its number;
+// there is nothing to create then. A missing transport does not hide the
+// action — the push still works and the dialog says how to set one up.
+function createPrAction() {
+  if (!currentSessionId) return null;
+  const { repoPath, sessionId, payload } = repoBarDeliveryStatus;
+  if (!payload || repoPath !== repo() || sessionId !== currentSessionId) return null;
+  const open = (payload.existing || [])[0];
+  if (open) {
+    return {
+      key: "pull-request",
+      label: open.number ? `Open PR #${open.number}` : "Open PR",
+      tone: "",
+      run: () => openReportedPullRequest(open),
+    };
+  }
+  if (!payload.canStart) return null;
+  return {
+    key: "pull-request",
+    label: deliveryPreparing ? "Preparing…" : "Create PR…",
+    tone: "",
+    run: () => void openCreatePrDialog(),
   };
 }
 
@@ -1605,7 +1666,8 @@ function renderRepoAction() {
   slot.dataset.tone = action.tone || "";
   const main = $("repo-action-main");
   main.textContent = action.label;
-  main.disabled = sessionSubmitting() || findingsRepairPending || commitPreparing;
+  main.disabled =
+    sessionSubmitting() || findingsRepairPending || commitPreparing || deliveryPreparing;
   const more = $("repo-action-more");
   more.hidden = !action.more;
   if (action.more) {
@@ -2522,8 +2584,655 @@ function showBranchDialog(info, suggestion, repoPath, sessionId) {
   nameInput.focus();
 }
 
-function closeApprovalMenu() {
-  approvalMenu.close();
+// ---------------------------------------------------------------------------
+// Pull request delivery (spec 37). Two acts, two approvals: a push is applied
+// with `approval=push` and publishing with `approval=pull_request`. Neither
+// card here offers "Allow always" or a session grant, and neither approval is
+// ever sent to the other route. The prepared records go back unchanged; only
+// the text the user edits in the payload editor is new.
+
+let deliveryPreparing = false;
+
+function deliveryTransportName(kind) {
+  if (!kind) return "No transport";
+  if (kind.kind === "mcp") return `MCP server ${kind.server}`;
+  if (kind.kind === "gh") return "GitHub CLI (gh)";
+  return "A transport Damaian does not recognise";
+}
+
+function deliveryBaseEvidence(evidence) {
+  return (evidence || []).map((item) => {
+    if (item.kind === "userStated") return "you chose it";
+    if (item.kind === "branchRecord") {
+      return `branch \`${item.startPoint}\` was created from it`;
+    }
+    if (item.kind === "remoteDefault") return `\`${item.remote}/HEAD\` points at it`;
+    return "recorded evidence";
+  });
+}
+
+function deliveryBaseText(base) {
+  if (!base) return "not resolved";
+  if (base.kind === "resolved") return `\`${base.base}\``;
+  return "to be chosen";
+}
+
+// A reported pull request is the transport's claim, not a checked fact. Only
+// `link` may be rendered as a link; `url` is redacted display text.
+function reportedPullRequestNode(reported) {
+  const row = document.createElement("p");
+  row.className = "delivery-report-line";
+  const number = reported.number ? `#${reported.number}` : "A pull request";
+  const state = reported.state ? ` (${reported.state}${reported.draft ? ", draft" : ""})` : "";
+  const label = `${number}${state}`;
+  if (reported.link) {
+    const anchor = document.createElement("a");
+    anchor.href = reported.link;
+    anchor.target = "_blank";
+    anchor.rel = "noopener noreferrer";
+    anchor.textContent = label;
+    row.append(anchor);
+  } else {
+    row.textContent = label;
+    if (reported.url) row.title = reported.url;
+    row.append(
+      document.createTextNode(
+        reported.url
+          ? ` — ${reported.url} (not a link: it is not a pull URL of this repository)`
+          : "",
+      ),
+    );
+  }
+  return row;
+}
+
+function openReportedPullRequest(reported) {
+  if (reported.link) {
+    const anchor = document.createElement("a");
+    anchor.href = reported.link;
+    anchor.target = "_blank";
+    anchor.rel = "noopener noreferrer";
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    return;
+  }
+  toast("Damaian cannot link to that pull request; check it on GitHub.");
+}
+
+function deliveryPushLines(write) {
+  return [
+    `Remote: ${write.remote}`,
+    `Refs: ${write.localRef} → ${write.remoteRef}`,
+    `Upstream: ${write.setUpstream ? "will be set to this remote" : "already configured"}`,
+    `Commits (${(write.commits || []).length}):`,
+    ...(write.commits || []).map((commit) => `  ${commit}`),
+  ];
+}
+
+async function openCreatePrDialog() {
+  const repoPath = repo();
+  const sessionId = currentSessionId;
+  if (!repoPath || !sessionId || deliveryPreparing) return;
+  if (document.querySelector(".app-dialog-delivery")) return;
+  deliveryPreparing = true;
+  renderRepoAction();
+  let status;
+  try {
+    status = await api(
+      `/api/delivery-status?repo=${encodeURIComponent(repoPath)}&session=${encodeURIComponent(sessionId)}`,
+    );
+  } catch (error) {
+    toast(error.message);
+    return;
+  } finally {
+    deliveryPreparing = false;
+    renderRepoAction();
+  }
+  showCreatePrDialog(status, repoPath, sessionId);
+}
+
+function showCreatePrDialog(status, repoPath, sessionId) {
+  const backdrop = document.createElement("div");
+  backdrop.className = "app-dialog-backdrop";
+  backdrop.innerHTML = `
+    <div class="app-dialog app-dialog-delivery" role="dialog" aria-modal="true"
+      aria-label="Create a pull request">
+      <div class="delivery-panel-header">
+        <div>
+          <p class="app-dialog-title">Create pull request</p>
+          <p class="app-dialog-message delivery-summary"></p>
+        </div>
+        <button type="button" class="commit-panel-close app-dialog-cancel" aria-label="Cancel">
+          &times;
+        </button>
+      </div>
+      <div class="delivery-panel-body">
+        <section class="delivery-step" data-step="target">
+          <p class="delivery-step-title">1 · Target</p>
+          <div class="delivery-state"></div>
+          <div class="delivery-base-picker" hidden>
+            <label class="branch-label" for="delivery-base-select">Base branch</label>
+            <select id="delivery-base-select" class="app-dialog-input"></select>
+          </div>
+          <label class="field delivery-base-field" hidden>
+            <span>Base branch</span>
+            <input class="app-dialog-input delivery-base-input" type="text" spellcheck="false" />
+          </label>
+          <p class="delivery-base-evidence" hidden></p>
+          <label class="field">
+            <span>Issues (optional, one reference per line)</span>
+            <textarea class="app-dialog-input delivery-issues" rows="2" spellcheck="false"></textarea>
+          </label>
+          <label class="app-dialog-checkitem">
+            <input type="checkbox" class="delivery-draft-flag" checked />
+            <span>Create as a draft pull request</span>
+          </label>
+          <p class="delivery-target-note"></p>
+        </section>
+        <section class="delivery-step" data-step="push" hidden>
+          <p class="delivery-step-title">2 · Push the branch</p>
+          <div class="branch-card delivery-push-card" hidden>
+            <p class="branch-card-title delivery-push-title"></p>
+            <ul class="branch-card-list delivery-push-lines"></ul>
+            <p class="delivery-push-result" hidden></p>
+            <div class="branch-actions">
+              <button type="button" class="app-dialog-btn delivery-push-submit">Push</button>
+            </div>
+          </div>
+        </section>
+        <section class="delivery-step" data-step="payload" hidden>
+          <p class="delivery-step-title">3 · Pull request</p>
+          <div class="delivery-payload" hidden>
+            <p class="delivery-draft-note" hidden></p>
+            <div class="delivery-areas" hidden>
+              <p class="branch-card-title">Changes by area</p>
+              <ul class="branch-card-list delivery-area-list"></ul>
+            </div>
+            <label class="field">
+              <span>Title</span>
+              <input class="app-dialog-input delivery-title" type="text" spellcheck="false" />
+            </label>
+            <label class="field">
+              <span>Body</span>
+              <textarea class="app-dialog-input delivery-body" rows="14" spellcheck="false"></textarea>
+            </label>
+            <label class="field">
+              <span>Issues (recomposing replaces the body below, including edits)</span>
+              <textarea class="app-dialog-input delivery-editor-issues" rows="2"></textarea>
+            </label>
+            <div class="inline-actions">
+              <button type="button" class="btn-sm btn-quiet delivery-recompose" disabled>
+                Recompose draft with these issues
+              </button>
+            </div>
+            <label class="app-dialog-checkitem">
+              <input type="checkbox" class="delivery-editor-draft" />
+              <span>Create as a draft pull request</span>
+            </label>
+            <p class="delivery-secret-warning" hidden></p>
+            <label class="app-dialog-checkitem delivery-secret-override" hidden>
+              <input type="checkbox" />
+              <span>I understand the scanner flagged the text above and want to publish it.</span>
+            </label>
+            <div class="branch-card delivery-publish-card">
+              <p class="branch-card-title">Create the pull request?</p>
+              <p class="branch-card-message delivery-publish-message"></p>
+              <div class="branch-actions">
+                <button type="button" class="app-dialog-btn app-dialog-confirm delivery-create-submit">
+                  Create pull request
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="delivery-existing" hidden></div>
+          <p class="delivery-payload-refusal branch-refusal" hidden></p>
+        </section>
+        <section class="delivery-step" data-step="result" hidden>
+          <p class="delivery-step-title">4 · Result</p>
+          <div class="delivery-result"></div>
+        </section>
+        <p class="delivery-error" hidden></p>
+      </div>
+      <div class="delivery-panel-footer branch-actions">
+        <button type="button" class="app-dialog-btn app-dialog-cancel">Cancel</button>
+        <button type="button" class="app-dialog-btn delivery-prepare-push">Review push…</button>
+      </div>
+    </div>
+  `;
+  document.body.append(backdrop);
+
+  const summary = backdrop.querySelector(".delivery-summary");
+  const stateEl = backdrop.querySelector(".delivery-state");
+  const basePicker = backdrop.querySelector(".delivery-base-picker");
+  const baseSelect = backdrop.querySelector("#delivery-base-select");
+  const baseField = backdrop.querySelector(".delivery-base-field");
+  const baseInput = backdrop.querySelector(".delivery-base-input");
+  const baseEvidence = backdrop.querySelector(".delivery-base-evidence");
+  const issuesInput = backdrop.querySelector(".delivery-issues");
+  const draftFlag = backdrop.querySelector(".delivery-draft-flag");
+  const targetNote = backdrop.querySelector(".delivery-target-note");
+  const pushStep = backdrop.querySelector('[data-step="push"]');
+  const pushCard = backdrop.querySelector(".delivery-push-card");
+  const pushTitle = backdrop.querySelector(".delivery-push-title");
+  const pushLines = backdrop.querySelector(".delivery-push-lines");
+  const pushResult = backdrop.querySelector(".delivery-push-result");
+  const pushSubmit = backdrop.querySelector(".delivery-push-submit");
+  const payloadStep = backdrop.querySelector('[data-step="payload"]');
+  const payload = backdrop.querySelector(".delivery-payload");
+  const draftNote = backdrop.querySelector(".delivery-draft-note");
+  const areasEl = backdrop.querySelector(".delivery-areas");
+  const areaList = backdrop.querySelector(".delivery-area-list");
+  const titleInput = backdrop.querySelector(".delivery-title");
+  const bodyInput = backdrop.querySelector(".delivery-body");
+  const editorIssues = backdrop.querySelector(".delivery-editor-issues");
+  const recomposeButton = backdrop.querySelector(".delivery-recompose");
+  const editorDraft = backdrop.querySelector(".delivery-editor-draft");
+  const secretWarning = backdrop.querySelector(".delivery-secret-warning");
+  const secretOverride = backdrop.querySelector(".delivery-secret-override");
+  const secretOverrideInput = secretOverride.querySelector('input[type="checkbox"]');
+  const publishMessage = backdrop.querySelector(".delivery-publish-message");
+  const createSubmit = backdrop.querySelector(".delivery-create-submit");
+  const existingEl = backdrop.querySelector(".delivery-existing");
+  const payloadRefusal = backdrop.querySelector(".delivery-payload-refusal");
+  const resultStep = backdrop.querySelector('[data-step="result"]');
+  const resultEl = backdrop.querySelector(".delivery-result");
+  const errorLine = backdrop.querySelector(".delivery-error");
+  const prepareButton = backdrop.querySelector(".delivery-prepare-push");
+
+  let pushId = null;
+  let pushWrite = null;
+  let prPreparation = null;
+  let allowSecrets = false;
+  let busy = false;
+
+  const cleanup = () => {
+    document.removeEventListener("keydown", onKeydown, true);
+    backdrop.remove();
+  };
+  const onKeydown = (event) => {
+    if (event.key === "Escape" && !busy) cleanup();
+  };
+  backdrop.querySelectorAll(".app-dialog-cancel").forEach((button) => {
+    button.addEventListener("click", cleanup);
+  });
+  document.addEventListener("keydown", onKeydown, true);
+
+  const showError = (text) => {
+    errorLine.textContent = text || "";
+    errorLine.hidden = !text;
+  };
+  const showPayloadRefusal = (text) => {
+    payloadRefusal.textContent = text || "";
+    payloadRefusal.hidden = !text;
+  };
+  const setBusy = (value) => {
+    busy = value;
+    prepareButton.disabled = value;
+    pushSubmit.disabled = value;
+    recomposeButton.disabled =
+      value || editorIssues.value.trim() === (prPreparation?.draft?.issues || "").trim();
+    createSubmit.disabled =
+      value ||
+      !titleInput.value.trim() ||
+      (prPreparation?.draft?.secretsRequireOverride === true && !allowSecrets);
+  };
+
+  const currentBase = () => {
+    if (!basePicker.hidden) return baseSelect.value.trim();
+    return baseInput.value.trim();
+  };
+
+  const refreshSummary = () => {
+    const base = currentBase();
+    summary.textContent = [
+      status.branch || "This branch",
+      base ? `into ${base}` : "into a base you choose",
+      status.transport
+        ? `via ${deliveryTransportName(status.transport)}`
+        : "with no pull-request transport",
+    ].join(" ");
+  };
+
+  const applyBase = (base) => {
+    basePicker.hidden = true;
+    baseField.hidden = true;
+    baseEvidence.hidden = true;
+    if (!base) {
+      targetNote.textContent = "Choose the base branch before preparing the push.";
+      return;
+    }
+    if (base.kind === "ask") {
+      const candidates = Array.isArray(base.candidates) ? base.candidates : [];
+      if (candidates.length) {
+        basePicker.hidden = false;
+        baseSelect.replaceChildren(
+          ...candidates.map((candidate) => {
+            const option = document.createElement("option");
+            option.value = candidate;
+            option.textContent = candidate;
+            return option;
+          }),
+        );
+        baseSelect.value = candidates[0];
+        targetNote.textContent =
+          "There is no unambiguous base. Damaian asks instead of guessing; pick the branch this pull request targets.";
+      } else {
+        baseField.hidden = false;
+        baseInput.value = "";
+        targetNote.textContent =
+          "There is no unambiguous base. Type the branch this pull request targets.";
+      }
+      refreshSummary();
+      return;
+    }
+    baseField.hidden = false;
+    baseInput.value = base.base || "";
+    const evidence = deliveryBaseEvidence(base.evidence);
+    if (evidence.length) {
+      baseEvidence.hidden = false;
+      baseEvidence.textContent = `Pre-selected from: ${evidence.join("; ")}. Change it if it is wrong.`;
+    }
+    targetNote.textContent = "The base is pre-selected from evidence, not guessed.";
+    refreshSummary();
+  };
+
+  const fillState = () => {
+    stateEl.replaceChildren();
+    const addLine = (label, value) => {
+      const line = document.createElement("p");
+      line.className = "branch-state-line";
+      const name = document.createElement("span");
+      name.className = "branch-state-label";
+      name.textContent = `${label}: `;
+      const text = document.createElement("span");
+      text.textContent = value;
+      line.append(name, text);
+      stateEl.append(line);
+    };
+    const ahead = Number.isFinite(status.aheadOfBase)
+      ? `${status.aheadOfBase} commit${status.aheadOfBase === 1 ? "" : "s"}`
+      : "unknown";
+    addLine("Branch", status.branch || "detached HEAD");
+    addLine("Remote", status.remote || "none");
+    addLine(
+      "Repository",
+      status.repository ? `${status.repository.owner}/${status.repository.name}` : "unknown",
+    );
+    addLine("Base", deliveryBaseText(status.base));
+    addLine("Ahead of base", ahead);
+    addLine("Transport", deliveryTransportName(status.transport));
+    refreshSummary();
+    if (!status.transport && status.transportReason) {
+      const note = document.createElement("p");
+      note.className = "delivery-transport-note";
+      note.textContent = `No pull-request transport: ${status.transportReason} The push below still works.`;
+      stateEl.append(note);
+    }
+  };
+
+  fillState();
+  applyBase(status.base);
+  baseSelect.addEventListener("change", refreshSummary);
+  baseInput.addEventListener("input", refreshSummary);
+  issuesInput.value = "";
+  draftFlag.checked = true;
+
+  if (!status.canStart && !(status.existing || []).length) {
+    prepareButton.hidden = true;
+    showError(status.unavailable || "This branch cannot start a pull request right now.");
+  }
+  if ((status.existing || []).length) {
+    prepareButton.hidden = true;
+    payloadStep.hidden = false;
+    payload.hidden = true;
+    existingEl.hidden = false;
+    existingEl.append(reportedPullRequestNode(status.existing[0]));
+    showError("A pull request from this branch is already open. Nothing new can be created.");
+  }
+
+  prepareButton.addEventListener("click", async () => {
+    const base = currentBase();
+    if (!base) {
+      showError("Choose or type the base branch first.");
+      return;
+    }
+    showError("");
+    setBusy(true);
+    try {
+      const preparation = await api(
+        "/api/push-preparation",
+        form({ repo: repoPath, session_id: sessionId, base }),
+      );
+      pushId = preparation.prepareId;
+      pushWrite = preparation.write;
+      pushStep.hidden = false;
+      pushCard.hidden = false;
+      prepareButton.hidden = true;
+      pushLines.replaceChildren(
+        ...deliveryPushLines(preparation.write || {}).map((line) => {
+          const item = document.createElement("li");
+          item.textContent = line;
+          return item;
+        }),
+      );
+      if (preparation.alreadyPushed) {
+        pushTitle.textContent = "The remote already has this commit.";
+        pushLines.replaceChildren(
+          ...(preparation.write?.commits || []).map((commit) => {
+            const item = document.createElement("li");
+            item.textContent = commit;
+            return item;
+          }),
+        );
+        pushSubmit.hidden = true;
+        pushResult.hidden = false;
+        pushResult.textContent = "Nothing to push. The pull request will use this branch as it is.";
+        await preparePullRequest();
+      } else {
+        pushTitle.textContent = "Push this branch?";
+        pushSubmit.hidden = false;
+        pushResult.hidden = true;
+        payloadStep.hidden = true;
+      }
+    } catch (error) {
+      const preparation = error.payload?.preparation;
+      if (preparation?.base) applyBase(preparation.base);
+      showError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  const preparePullRequest = async (requestedIssues = issuesInput.value) => {
+    if (!pushId) return;
+    showError("");
+    showPayloadRefusal("");
+    setBusy(true);
+    try {
+      const preparation = await api(
+        "/api/pull-request-preparation",
+        form({
+          repo: repoPath,
+          session_id: sessionId,
+          push_id: pushId,
+          base: currentBase(),
+          issues: requestedIssues,
+          draft: (payloadStep.hidden ? draftFlag.checked : editorDraft.checked) ? "true" : "false",
+          ...chatModelFormFields(),
+        }),
+      );
+      payloadStep.hidden = false;
+      if (preparation.status === "existing") {
+        payload.hidden = true;
+        existingEl.hidden = false;
+        existingEl.replaceChildren(
+          ...(preparation.existing || []).map((reported) => reportedPullRequestNode(reported)),
+        );
+        showPayloadRefusal("A pull request from this branch is already open. Nothing was created.");
+        return;
+      }
+      if (preparation.status === "needs_base") {
+        payload.hidden = true;
+        applyBase(preparation.base);
+        prepareButton.hidden = false;
+        prepareButton.textContent = "Review push…";
+        showPayloadRefusal(
+          preparation.refusal ||
+            "The base branch is still needed. Choose it above, then prepare the push again.",
+        );
+        return;
+      }
+      if (preparation.status !== "prepared") {
+        payload.hidden = true;
+        showPayloadRefusal(preparation.refusal || "The pull request was refused.");
+        return;
+      }
+      prPreparation = preparation;
+      payload.hidden = false;
+      existingEl.hidden = true;
+      titleInput.value = preparation.draft?.title || "";
+      bodyInput.value = preparation.draft?.body || "";
+      editorIssues.value = preparation.draft?.issues || "";
+      editorDraft.checked = preparation.draft?.draft === true;
+      draftFlag.checked = editorDraft.checked;
+      draftNote.hidden = false;
+      draftNote.textContent = preparation.draft?.summaryNote
+        ? `${preparation.draft.summaryNote} The body below is what will be sent; it is not a redacted preview.`
+        : "The summary was written from the commit messages and a redacted diff stat. The body below is what will be sent; it is not a redacted preview.";
+      const areas = preparation.draft?.areas || [];
+      areasEl.hidden = areas.length === 0;
+      areaList.replaceChildren(
+        ...areas.map((area) => {
+          const item = document.createElement("li");
+          const binary = area.binaryFiles
+            ? `, ${area.binaryFiles} binary file${area.binaryFiles === 1 ? "" : "s"}`
+            : "";
+          item.textContent = `${area.area} — ${area.files} file${
+            area.files === 1 ? "" : "s"
+          }, +${area.additions} −${area.deletions}${binary}`;
+          return item;
+        }),
+      );
+      const findings = preparation.draft?.secretFindings || [];
+      allowSecrets = false;
+      secretOverrideInput.checked = false;
+      secretWarning.hidden = findings.length === 0;
+      secretOverride.hidden = !preparation.draft?.secretsRequireOverride;
+      if (findings.length) {
+        secretWarning.textContent = `The scanner flags the composed text: ${findings.join(
+          ", ",
+        )}. Tick the override to publish it; that decision is audited.`;
+      }
+      publishMessage.textContent = `${deliveryTransportName(preparation.transport)} will create the pull request from \`${
+        preparation.head || status.branch
+      }\` into \`${preparation.base?.base || currentBase()}\`${
+        preparation.baseProtected ? " (the base is protected)" : ""
+      }.`;
+      setBusy(false);
+    } catch (error) {
+      payloadStep.hidden = false;
+      payload.hidden = true;
+      showPayloadRefusal(error.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  pushSubmit.addEventListener("click", async () => {
+    if (!pushId) return;
+    showError("");
+    setBusy(true);
+    try {
+      const outcome = await api(
+        "/api/push",
+        form({
+          repo: repoPath,
+          session_id: sessionId,
+          prepare_id: pushId,
+          approval: "push",
+          write: JSON.stringify(pushWrite),
+        }),
+      );
+      pushResult.hidden = false;
+      pushResult.textContent = outcome.report ? `Pushed. ${outcome.report}` : "Pushed.";
+      pushSubmit.hidden = true;
+      pushId = outcome.prepareId || pushId;
+      await preparePullRequest();
+    } catch (error) {
+      showError(
+        `${error.message} If nothing says the push completed, the recovery card can check whether it landed before anything is retried.`,
+      );
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  recomposeButton.addEventListener("click", async () => {
+    if (!prPreparation) return;
+    const confirmed = await confirmDialog(
+      "Recompose the draft?",
+      "The title and body below, including your edits, will be replaced with a fresh composition " +
+        "from the current commits and these issues.",
+      { confirmLabel: "Recompose" },
+    );
+    if (!confirmed) return;
+    await preparePullRequest(editorIssues.value);
+  });
+
+  editorIssues.addEventListener("input", () => {
+    recomposeButton.disabled =
+      busy || editorIssues.value.trim() === (prPreparation?.draft?.issues || "").trim();
+  });
+  titleInput.addEventListener("input", () => setBusy(busy));
+  secretOverrideInput.addEventListener("change", () => {
+    allowSecrets = secretOverrideInput.checked;
+    setBusy(busy);
+  });
+
+  createSubmit.addEventListener("click", async () => {
+    if (!prPreparation?.prepareId) return;
+    showError("");
+    setBusy(true);
+    try {
+      const outcome = await api(
+        "/api/pull-request",
+        form({
+          repo: repoPath,
+          session_id: sessionId,
+          prepare_id: prPreparation.prepareId,
+          approval: "pull_request",
+          write: JSON.stringify(prPreparation.write),
+          title: titleInput.value,
+          body: bodyInput.value,
+          draft: editorDraft.checked ? "true" : "false",
+          allow_secrets: allowSecrets ? "true" : "false",
+        }),
+      );
+      payloadStep.hidden = true;
+      pushStep.hidden = true;
+      resultStep.hidden = false;
+      resultEl.replaceChildren(reportedPullRequestNode(outcome.pullRequest));
+      const reported = document.createElement("p");
+      reported.className = "delivery-report-line";
+      reported.textContent = `Reported by ${deliveryTransportName(outcome.pullRequest.reportedBy)}.${
+        outcome.pullRequest.link
+          ? ""
+          : " The reported URL is not a pull URL of this repository, so it is shown as text only."
+      }`;
+      resultEl.append(reported);
+      createSubmit.disabled = true;
+      await refreshRepoBar();
+    } catch (error) {
+      showError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  setBusy(false);
+  if (!baseField.hidden) baseInput.focus();
+  else if (!basePicker.hidden) baseSelect.focus();
 }
 
 function setProjectsCollapsed(collapsed, persist = true) {
@@ -4696,6 +5405,39 @@ async function loadEffectivePolicy() {
   const params = new URLSearchParams({ repo: repo() });
   if (repo() && currentSessionId) params.set("session", currentSessionId);
   renderEffectivePolicy(await api(`/api/effective-policy?${params}`));
+  void refreshDeliveryTransportNote();
+}
+
+// Spec 37: the settings view names the transport a pull request would use now,
+// beside the effective policy's `allow_remote_writes` row. It reads the same
+// status route the header does; with no session there is no branch to ask
+// about.
+async function refreshDeliveryTransportNote() {
+  const note = $("delivery-transport");
+  if (!note) return;
+  const repoPath = repo();
+  const sessionId = currentSessionId;
+  if (!repoPath) {
+    note.textContent = "";
+    return;
+  }
+  if (!sessionId) {
+    note.textContent = "Pull requests: open a session to see the transport this branch would use.";
+    return;
+  }
+  try {
+    const status = await api(
+      `/api/delivery-status?repo=${encodeURIComponent(repoPath)}&session=${encodeURIComponent(
+        sessionId,
+      )}`,
+    );
+    const reason = status.transportReason ? ` — ${status.transportReason}` : "";
+    note.textContent = status.transport
+      ? `Pull requests: ${deliveryTransportName(status.transport)}${reason}`
+      : `Pull requests: no transport. ${status.transportReason || ""}`.trim();
+  } catch {
+    note.textContent = "Pull requests: the transport could not be read.";
+  }
 }
 
 function renderEffectivePolicyError(message) {
@@ -8829,6 +9571,13 @@ function createRecoveryCard(task) {
   const actions = document.createElement("div");
   actions.className = "inline-actions";
 
+  // Spec 37 §5.5: an interrupted push or pull-request creation is resolved by a
+  // read — `git ls-remote`, or the recorded transport's duplicate search — never
+  // by retrying. The read does not settle the task; the user settles it below.
+  const inspection = document.createElement("div");
+  inspection.className = "recovery-card-note delivery-inspection";
+  inspection.hidden = true;
+
   const close = async (decision, label) => {
     try {
       await decideRecovery(task, decision);
@@ -8858,6 +9607,30 @@ function createRecoveryCard(task) {
     );
     if (confirmed) await close("abandon", "Turn abandoned");
   };
+
+  if (task.delivery?.inspectDecision) {
+    const inspect = document.createElement("button");
+    inspect.type = "button";
+    inspect.className = "btn-sm btn-quiet";
+    inspect.textContent =
+      task.delivery.action === "git_push"
+        ? "Check whether it landed"
+        : "Check whether the pull request exists";
+    inspect.addEventListener("click", async () => {
+      inspect.disabled = true;
+      inspection.hidden = false;
+      inspection.replaceChildren(document.createTextNode("Checking the remote…"));
+      try {
+        const payload = await inspectRecovery(task, task.delivery.inspectDecision);
+        renderDeliveryInspection(inspection, payload.inspection);
+      } catch (error) {
+        inspection.replaceChildren(document.createTextNode(error.message));
+      } finally {
+        inspect.disabled = false;
+      }
+    });
+    actions.append(inspect);
+  }
 
   if (task.resumeAllowed) {
     const resume = document.createElement("button");
@@ -8923,8 +9696,20 @@ function createRecoveryCard(task) {
   wrapper.append(eyebrow, headline);
   if (note.textContent) wrapper.append(note);
   if (spend) wrapper.append(spend);
-  wrapper.append(detail, footer);
+  wrapper.append(inspection, detail, footer);
   return wrapper;
+}
+
+// The two delivery inspections share a result surface. A push reports whether
+// the ref landed; a pull-request search reports its outcome and any matches.
+function renderDeliveryInspection(container, inspection) {
+  const message = document.createElement("p");
+  message.className = "delivery-report-line";
+  message.textContent = inspection?.message || "The check returned no message.";
+  container.replaceChildren(message);
+  (inspection?.found || []).forEach((reported) => {
+    container.append(reportedPullRequestNode(reported));
+  });
 }
 
 // What the interrupted turn had already spent, per
@@ -9008,6 +9793,36 @@ function createRecoveryDetail(task) {
       `Prepared ${short(task.commit.preparedCommit)} on top of ${short(task.commit.expectedOld)}. ` +
         `HEAD is now ${short(task.commit.headNow)}. ${outcome}`,
     );
+  }
+
+  // A push or pull-request creation that was in flight is a remote-write
+  // question: the record says exactly what was prepared, and recovery offers a
+  // read that compares it with the remote (spec 37 §5.5).
+  if (task.delivery) {
+    const delivery = task.delivery;
+    const write = delivery.write || {};
+    if (delivery.action === "git_push") {
+      const lines = [
+        `Prepared to push ${write.localRef || "the branch"} to ${write.remote || "the remote"} ` +
+          `as ${write.remoteRef || "the same ref"}. State: ${delivery.state}.`,
+      ];
+      if ((write.commits || []).length) lines.push(`Commits: ${write.commits.join(" · ")}`);
+      row("Push in flight", lines.join(" "));
+    } else if (delivery.action === "pull_request_create") {
+      row(
+        "Pull request in flight",
+        `"${write.title || "Untitled"}" from ${write.head || "the head branch"} into ` +
+          `${write.base || "the base"} via ${deliveryTransportName(write.transport)}. ` +
+          `State: ${delivery.state}.`,
+      );
+      if (delivery.dependsOn) row("Depends on", `Push preparation ${delivery.dependsOn}.`);
+    } else {
+      row("Remote write in flight", `${delivery.action || "unknown"}. State: ${delivery.state}.`);
+    }
+    if (delivery.failure) row("Recorded failure", delivery.failure);
+    if (delivery.pullRequest) {
+      row("Reported pull request", reportedPullRequestNode(delivery.pullRequest));
+    }
   }
 
   const files = Array.isArray(task.files) ? task.files : [];
@@ -9250,6 +10065,15 @@ async function decideRecovery(task, decision) {
     (entry) => entry.sessionId !== task.sessionId || entry.taskId !== task.taskId,
   );
   return payload;
+}
+
+// Spec 37 §5.5: an inspection never settles the task, so it must not remove the
+// card. `mark_failed`/`abandon` remain the routes that settle it.
+async function inspectRecovery(task, decision) {
+  return api(
+    "/api/recovery-decision",
+    form({ session_id: task.sessionId, task_id: task.taskId, decision }),
+  );
 }
 
 /// Every checkpoint for the open repository, newest first: when it was taken,
@@ -13838,6 +14662,7 @@ async function appendGitStatusAfterChange(repoPath) {
     }
   }
   applyRepoBarStatus(repoPath, payload, commitStatus);
+  void refreshRepoBarDelivery(repoPath);
   appendChatMessage("system", renderGitStatusText(payload));
 }
 

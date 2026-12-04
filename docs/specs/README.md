@@ -244,7 +244,10 @@ gate that proves the sequence works as one system (Done, 2026-11-09).
   the `allow_remote_writes` capability, `pull_request_mcp_server`, and `gh` as
   a network command; Task 2: the push engine — prepare, apply, recover;
   Task 3: the pull-request transports, MCP and `gh`; Task 4: the pull
-  request's draft, creation and duplicate-search recovery).
+  request's draft, creation and duplicate-search recovery; Task 5: the shell
+  delivery routes and recovery inspection; Task 6: *Create PR* in the desktop
+  app). Tasks 7 and 8 (the model's `propose_pull_request` tool, then
+  documentation, rehearsal and close-out) remain.
   Every dependency is built and #116, whose files its
   Tasks 6 and 7 share, is Done.
 - **Ready:** [#117](117_provider_capability_validation/proposal.md)

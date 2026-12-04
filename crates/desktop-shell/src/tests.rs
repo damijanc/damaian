@@ -5048,6 +5048,125 @@ fn checkpoint_routes_list_and_rewind_over_http() {
     let _ = fs::remove_dir_all(&repo);
 }
 
+// Spec 37 Task 6: two harness repositories for the delivery dialog and card.
+// The first has no `origin/HEAD` and no branch record, so the dialog asks for
+// the base; its fake `gh` creates and lists pull requests only under the local
+// bare remote. The second holds a creation whose record says `applying` and
+// whose dangling marker the recovery card can inspect and adopt.
+fn delivery_harness_fixture(
+    data_dir: &Path,
+    name: &str,
+    origin_head: bool,
+    list: &str,
+) -> (String, String, PathBuf) {
+    use crate::delivery_route_tests::bare_remote::BareRemote;
+    use crate::delivery_route_tests::{gh_answers, write_fake_gh};
+
+    let remote = BareRemote::new(name, origin_head);
+    remote.git(&["switch", "-q", "-c", "feature"]);
+    remote.commit("app/retry.rs", "pub fn retry() {}\n", "Retry uploads");
+    let gh_dir = remote.base.join("gh");
+    let gh = write_fake_gh(&gh_dir);
+    gh_answers(&gh_dir, "auth", "Logged in to github.com account acme\n", 0);
+    gh_answers(&gh_dir, "list", list, 0);
+    gh_answers(&gh_dir, "api", "", 1);
+    gh_answers(
+        &gh_dir,
+        "create",
+        "https://github.com/acme/widget/pull/42\n",
+        0,
+    );
+    let repo = remote.repo.to_string_lossy().to_string();
+    crate::set_test_gh_program(&repo, &gh.to_string_lossy());
+    let session = workspace_engine::SessionStore::new(data_dir)
+        .create_session(
+            &workspace_engine::repository_id_for_root(&remote.repo),
+            "Delivery",
+        )
+        .unwrap()
+        .id;
+    // The server outlives this function; the fixture's temp tree must too.
+    std::mem::forget(remote);
+    (repo, session, gh_dir)
+}
+
+fn delivery_harness_repositories(data_dir: &Path) -> (String, String, String, String) {
+    let (ask_repo, ask_session, _) =
+        delivery_harness_fixture(data_dir, "ui-delivery-ask", false, "[]");
+    let (recovery_repo, recovery_session, recovery_gh) =
+        delivery_harness_fixture(data_dir, "ui-delivery-recovery", true, "[]");
+
+    let engine = engine_for_repo(&recovery_repo).expect("recovery engine");
+    let delivery = engine
+        .delivery
+        .clone()
+        .with_gh_program(recovery_gh.join("gh").to_string_lossy());
+    let cancel = CancelToken::new();
+    let tokens = |_: &str| None;
+    let access = workspace_engine::RemoteAccess {
+        tokens: &tokens,
+        cancel: &cancel,
+    };
+    let push = delivery
+        .prepare_push_checked(&recovery_repo, &recovery_session, Some("main"), access)
+        .expect("prepare push");
+    let push_id = push.prepare_id.clone().expect("push record");
+    delivery
+        .push(
+            &push_id,
+            push.write.as_ref().expect("push write"),
+            "harness",
+            &cancel,
+        )
+        .expect("push");
+    let preparation = delivery
+        .prepare_pull_request(
+            &recovery_repo,
+            &recovery_session,
+            &push_id,
+            &workspace_engine::PullRequestInputs {
+                base: Some("main".to_string()),
+                title: Some("Retry uploads".to_string()),
+                summary: Some("A retry helper for uploads.".to_string()),
+                issues: String::new(),
+                draft: true,
+            },
+            None,
+            access,
+        )
+        .expect("prepare pull request");
+    assert_eq!(preparation.status, "prepared", "{preparation:?}");
+    let prepare_id = preparation.prepare_id.clone().expect("pull request record");
+    // As a crash after the create marker leaves it: the record says `applying`.
+    let record_path = data_dir.join("delivery").join(format!("{prepare_id}.json"));
+    let record = fs::read_to_string(&record_path).expect("delivery record");
+    fs::write(
+        &record_path,
+        record.replace(r#""state": "prepared""#, r#""state": "applying""#),
+    )
+    .unwrap();
+    let store = workspace_engine::SessionStore::new(data_dir);
+    let task = store
+        .create_task(&recovery_session, "create the pull request", "mock", "mock")
+        .unwrap();
+    store
+        .start_action(
+            &task,
+            workspace_engine::PULL_REQUEST_CREATE_ACTION,
+            &prepare_id,
+            true,
+        )
+        .unwrap();
+    // The inspection will find the pull request the interrupted attempt opened.
+    crate::delivery_route_tests::gh_answers(
+        &recovery_gh,
+        "list",
+        r#"[{"isDraft":true,"number":42,"state":"OPEN","url":"https://github.com/acme/widget/pull/42"}]"#,
+        0,
+    );
+    (ask_repo, ask_session, recovery_repo, recovery_session)
+}
+
 /// Serves the real UI with a known API token, seeded with a session whose
 /// turn can be rewound and with three tasks left mid-flight, so the
 /// checkpoint controls and both shapes of the crash recovery card can
@@ -5290,6 +5409,8 @@ fn serves_the_ui_for_manual_inspection() {
     let question_session = pending_question_session(&engine, &repository_id);
     let thinking_session = thinking_session(&engine, &repository_id);
     let status_session = status_rows_session(&engine, &repository_id, &repo_arg);
+    let (delivery_repo, delivery_session, recovery_repo, recovery_session) =
+        delivery_harness_repositories(&data_dir);
 
     // 4899 unless overridden, so two checkouts can be inspected at once
     // without stopping each other's server.
@@ -5328,6 +5449,10 @@ fn serves_the_ui_for_manual_inspection() {
     println!(
         "  status rows session (spec 116: all eight tagged kinds as quiet rows) = {status_session}"
     );
+    println!("  delivery repo (spec 37: asks for the base; fake gh) = {delivery_repo}");
+    println!("  delivery session = {delivery_session}");
+    println!("  recovery repo (spec 37: interrupted pull-request creation) = {recovery_repo}");
+    println!("  recovery session = {recovery_session}");
     println!("  data_dir = {}", data_dir.display());
     run_server(options).expect("serve the UI");
 }
@@ -10407,6 +10532,170 @@ fn the_reloaded_stall_card_renders_engine_strings_without_classifying() {
             "the stall card must not infer or offer {forbidden}: {card}"
         );
     }
+}
+
+/// Spec 37 Task 6: the header's *Create PR* entry comes from the delivery
+/// status, never from the branch name or a guess. The read is separate from
+/// the bar's git and commit reads because it may run a transport check.
+#[test]
+fn the_create_pr_action_follows_the_delivery_status() {
+    let app = include_str!("../static/app.js");
+    let providers = app
+        .split("const repoActionProviders = [")
+        .nth(1)
+        .and_then(|rest| rest.split("];").next())
+        .expect("the repo action providers");
+    assert!(providers.contains("createPrAction"), "{providers}");
+    let action = app
+        .split("function createPrAction()")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("the Create PR action");
+    for required in [
+        "repoBarDeliveryStatus",
+        "payload.canStart",
+        "payload.existing",
+        "Open PR #",
+        "openReportedPullRequest",
+        "openCreatePrDialog",
+    ] {
+        assert!(action.contains(required), "{required} in {action}");
+    }
+    assert!(
+        action.find("payload.existing").unwrap() < action.find("payload.canStart").unwrap(),
+        "an open pull request is shown instead of a new one"
+    );
+    let read = app
+        .split("async function refreshRepoBarDelivery")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("the delivery status read");
+    assert!(read.contains("/api/delivery-status"), "{read}");
+    assert!(
+        read.contains("sessionId !== currentSessionId"),
+        "a stale read must not describe the next session's branch"
+    );
+}
+
+/// Spec 37 Task 6: the push and publication approvals are different typed
+/// values on different routes. A question answer, a command approval or a
+/// session grant never reaches either one.
+#[test]
+fn the_delivery_dialog_keeps_push_and_publication_approvals_separate() {
+    let app = include_str!("../static/app.js");
+    let dialog = app
+        .split("function showCreatePrDialog(")
+        .nth(1)
+        .and_then(|rest| rest.split("\nfunction ").next())
+        .expect("the Create PR dialog");
+    assert!(dialog.contains("/api/push\""), "{dialog}");
+    assert!(dialog.contains("approval: \"push\""), "{dialog}");
+    assert!(dialog.contains("/api/pull-request\""), "{dialog}");
+    assert!(dialog.contains("approval: \"pull_request\""), "{dialog}");
+    assert!(
+        dialog.contains("write: JSON.stringify(pushWrite)"),
+        "the exact prepared push must go back: {dialog}"
+    );
+    assert!(
+        dialog.contains("write: JSON.stringify(prPreparation.write)"),
+        "the exact prepared pull request must go back: {dialog}"
+    );
+    assert!(
+        dialog.contains("allow_secrets: allowSecrets ? \"true\" : \"false\""),
+        "{dialog}"
+    );
+    // The base picker's id and the query that fills it must agree; a selector
+    // for a class the markup never sets threw before any handler was attached.
+    assert!(dialog.contains("id=\"delivery-base-select\""), "{dialog}");
+    assert!(
+        dialog.contains("querySelector(\"#delivery-base-select\")"),
+        "{dialog}"
+    );
+    // The diff stat the draft was composed from is visible beside the editor,
+    // not only inside the body text.
+    assert!(dialog.contains("delivery-area-list"), "{dialog}");
+    assert!(dialog.contains("draft?.areas"), "{dialog}");
+    for forbidden in [
+        "Allow always",
+        "Approve for this session",
+        "allow_always",
+        "approve_for_session",
+        "session_approval",
+        "approval: \"commit\"",
+        "approval: \"question\"",
+        "--force",
+        "force-with-lease",
+    ] {
+        assert!(
+            !dialog.contains(forbidden),
+            "the delivery dialog must not offer or send {forbidden}: {dialog}"
+        );
+    }
+}
+
+/// Spec 37 Task 6: an interrupted remote write offers its read first, and the
+/// inspection never settles the task — `mark_failed` or `abandon` still do.
+#[test]
+fn the_recovery_card_inspects_a_delivery_without_settling_it() {
+    let app = include_str!("../static/app.js");
+    let card = app
+        .split("function createRecoveryCard(")
+        .nth(1)
+        .and_then(|rest| rest.split("\nfunction renderDeliveryInspection").next())
+        .expect("the recovery card");
+    assert!(card.contains("task.delivery?.inspectDecision"), "{card}");
+    assert!(
+        card.contains("inspectRecovery(task, task.delivery.inspectDecision)"),
+        "{card}"
+    );
+    assert!(card.contains("Check whether it landed"), "{card}");
+    assert!(
+        card.contains("Check whether the pull request exists"),
+        "{card}"
+    );
+    let detail = app
+        .split("function createRecoveryDetail(")
+        .nth(1)
+        .and_then(|rest| rest.split("\nfunction ").next())
+        .expect("the recovery detail");
+    for required in [
+        "task.delivery",
+        "delivery.action === \"git_push\"",
+        "delivery.action === \"pull_request_create\"",
+        "delivery.pullRequest",
+        "reportedPullRequestNode",
+    ] {
+        assert!(detail.contains(required), "{required} in {detail}");
+    }
+    let inspect = app
+        .split("async function inspectRecovery")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("the inspection route");
+    assert!(inspect.contains("/api/recovery-decision"), "{inspect}");
+    assert!(
+        !inspect.contains("recoveredTasks ="),
+        "an inspection is a read, so it must not remove the card: {inspect}"
+    );
+}
+
+/// Spec 37 Task 6: Settings names the transport beside the effective policy
+/// that already reports `allow_remote_writes`.
+#[test]
+fn the_settings_view_names_the_delivery_transport() {
+    let app = include_str!("../static/app.js");
+    let note = app
+        .split("async function refreshDeliveryTransportNote")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("the delivery transport note");
+    assert!(note.contains("/api/delivery-status"), "{note}");
+    assert!(note.contains("deliveryTransportName"), "{note}");
+    let html = include_str!("../static/index.html");
+    assert!(
+        html.contains("id=\"delivery-transport\""),
+        "Settings needs a place for the note"
+    );
 }
 
 #[test]

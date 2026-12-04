@@ -874,6 +874,93 @@
     </section>
 
     <section class="sg-section">
+      <h2>Pull request delivery</h2>
+      <p class="sg-hint">
+        Two acts, two approvals. The push card names the remote, refs and commits and offers only
+        <em>Push</em>; the publication card shows the editable title and body and offers only
+        <em>Create pull request</em>. Neither card offers <em>Allow always</em> or a session grant,
+        and a push approval never stands in for publishing. An interrupted creation is resolved
+        by a read — Git's remote ref, or the recorded transport's duplicate search — and then the
+        user settles the turn with <em>Mark failed</em> or <em>Abandon</em>.
+      </p>
+      <div class="sg-pair">
+        <div class="sg-card">
+          <p class="sg-rowlabel">Push card</p>
+          <div class="branch-card">
+            <p class="branch-card-title">Push this branch?</p>
+            <ul class="branch-card-list">
+              <li>Remote: origin</li>
+              <li>Refs: refs/heads/damaian/fix-retry → refs/heads/damaian/fix-retry</li>
+              <li>Upstream: already configured</li>
+              <li>Commits (2): 4f2a1c9 Retry uploads · 8b1d0e2 Add a retry helper</li>
+            </ul>
+            <div class="branch-actions">
+              <button type="button" class="app-dialog-btn">Push</button>
+            </div>
+          </div>
+        </div>
+        <div class="sg-card">
+          <p class="sg-rowlabel">Publication card</p>
+          <div class="branch-card">
+            <p class="branch-card-title">Create the pull request?</p>
+            <p class="branch-card-message">
+              GitHub CLI (gh) will create the pull request from `damaian/fix-retry` into `main`.
+            </p>
+            <div class="branch-actions">
+              <button type="button" class="app-dialog-btn app-dialog-confirm">
+                Create pull request
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="sg-card">
+        <p class="sg-rowlabel">Recovery card for an unknown pull-request creation</p>
+        <section class="recovery-card">
+          <p class="recovery-card-eyebrow">After a crash</p>
+          <p class="recovery-card-headline">
+            Creating a pull request was interrupted, so whether it exists is unknown
+          </p>
+          <p class="recovery-card-note">
+            The transport request was sent when Damaian stopped. Creating it again could open a
+            duplicate, so Damaian searches before any retry.
+          </p>
+          <p class="recovery-card-note delivery-inspection">
+            <span class="delivery-report-line"
+              >The pull request exists: #42 is the one this record created.</span
+            >
+          </p>
+          <dl class="recovery-card-detail">
+            <dt>Pull request in flight</dt>
+            <dd>
+              "Retry uploads" from damaian/fix-retry into main via GitHub CLI (gh). State:
+              applying.
+            </dd>
+          </dl>
+          <div class="recovery-card-footer">
+            <button type="button" class="disclosure" aria-expanded="true">
+              <span class="disclosure-caret" aria-hidden="true"></span> Inspect
+            </button>
+            <div class="inline-actions">
+              <button type="button" class="btn-sm btn-quiet">
+                Check whether the pull request exists
+              </button>
+              <button type="button" class="btn-sm btn-quiet">Mark failed</button>
+              <button type="button" class="btn-icon" aria-label="More recovery options">
+                <span class="dots-icon" aria-hidden="true"></span>
+              </button>
+            </div>
+          </div>
+        </section>
+        <p class="sg-note">
+          The inspection is a read: it adopts the one pull request it finds, offers a fresh
+          approval when it finds none, lists several and stops, or leaves the turn unknown when
+          the search cannot run.
+        </p>
+      </div>
+    </section>
+
+    <section class="sg-section">
       <h2>Browser diagnostic card</h2>
       <p class="sg-hint">
         One card per browser diagnostic that ran, under the assistant's answer. The header is the

@@ -4899,7 +4899,8 @@ body.worker-view #chat-model-menu {
   max-height: min(420px, 48vh);
 }
 
-.commit-secret-warning {
+.commit-secret-warning,
+.delivery-secret-warning {
   margin: 0;
   border-left: 3px solid var(--danger);
   padding: 6px 10px;
@@ -4909,7 +4910,8 @@ body.worker-view #chat-model-menu {
   font-size: 12px;
 }
 
-.commit-secret-override {
+.commit-secret-override,
+.delivery-secret-override {
   display: flex;
   align-items: flex-start;
   gap: 8px;
@@ -4917,11 +4919,19 @@ body.worker-view #chat-model-menu {
   font-size: 12px;
 }
 
-.commit-secret-override input[type="checkbox"] {
+.commit-secret-override input[type="checkbox"],
+.delivery-secret-override input[type="checkbox"] {
   width: 14px;
   height: 14px;
   flex: 0 0 auto;
   margin-top: 2px;
+}
+
+/* The flex display above outranks the UA `[hidden]` rule; without this an
+   untriggered override stays visible and looks conditional when it is not. */
+.commit-secret-override[hidden],
+.delivery-secret-override[hidden] {
+  display: none;
 }
 
 .commit-message-label {
@@ -4999,7 +5009,8 @@ body.worker-view #chat-model-menu {
   color: var(--ink);
 }
 
-.commit-error {
+.commit-error,
+.delivery-error {
   margin: 0;
   color: var(--danger);
   font-size: 12px;
@@ -5014,7 +5025,8 @@ body.worker-view #chat-model-menu {
   overflow-y: auto;
 }
 
-.branch-state {
+.branch-state,
+.delivery-state {
   display: grid;
   gap: 3px;
   border: 1px solid var(--line);
@@ -5145,6 +5157,143 @@ body.worker-view #chat-model-menu {
 
 .branch-report {
   font-size: 11px;
+}
+
+/* Spec 37: the Create PR panel. The commit panel's shape — header and footer
+   fixed, one scrolling body — so the commits, push card and payload are read
+   in place rather than inside a dialog-within-a-dialog. */
+.app-dialog-delivery {
+  position: fixed;
+  inset: 0;
+  width: auto;
+  max-height: none;
+  overflow-y: visible;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 0;
+  border-radius: 0;
+}
+
+.delivery-panel-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.delivery-panel-body {
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  padding: 14px 20px;
+}
+
+.delivery-panel-footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.delivery-step {
+  display: grid;
+  gap: 8px;
+}
+
+.delivery-step[hidden] {
+  display: none;
+}
+
+.delivery-step-title {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.delivery-base-picker,
+.delivery-base-field,
+.delivery-payload,
+.delivery-existing,
+.delivery-result {
+  display: grid;
+  gap: 8px;
+}
+
+.delivery-base-picker[hidden],
+.delivery-base-field[hidden],
+.delivery-payload[hidden],
+.delivery-existing[hidden],
+.delivery-result[hidden] {
+  display: none;
+}
+
+.delivery-base-evidence,
+.delivery-target-note,
+.delivery-draft-note,
+.delivery-transport-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.delivery-transport-note {
+  border-left: 3px solid var(--warn);
+  border-radius: 0 6px 6px 0;
+  background: var(--surface-soft);
+  padding: 6px 10px;
+  color: var(--ink);
+}
+
+.delivery-report-line {
+  margin: 0;
+  color: var(--ink);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.delivery-areas {
+  display: grid;
+  gap: 4px;
+  border-left: 3px solid var(--line-strong);
+  padding-left: 10px;
+}
+
+.delivery-areas[hidden] {
+  display: none;
+}
+
+.delivery-push-lines {
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.delivery-push-result {
+  margin: 0;
+  color: var(--ok);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.delivery-error[hidden],
+.delivery-push-result[hidden] {
+  display: none;
+}
+
+.delivery-publish-card {
+  margin-top: 4px;
+}
+
+.delivery-create-submit {
+  justify-self: end;
 }
 
 .app-dialog-checklist {
