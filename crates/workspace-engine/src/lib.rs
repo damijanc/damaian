@@ -65,6 +65,7 @@ pub mod session;
 pub mod session_approval;
 pub mod shared_file;
 pub mod shell_path;
+pub mod skills;
 pub mod stagnation;
 pub mod steering;
 pub mod symbol_index;
@@ -320,6 +321,10 @@ pub use session::{
     SearchOptions, Session, SessionSearchHit, SessionSearchResult, SessionStore, Task, TaskModel,
     TaskStatus, TaskTerminalSettlement, TaskUsage, TurnNotes, TurnNotice, USER_ORIGIN,
     WorkerRecord, WorkerReturn, validate_plan_approval,
+};
+pub use skills::{
+    ALLOWED_TOOLS_NOTE, DeclaredNeeds, InvalidSkill, MemoryNeed, NetworkNeed, SkillManifest,
+    SkillPackage, SkillSource, load_package, rehash, resolve_package_file, skill_package_hash,
 };
 pub use stagnation::{
     RepairStall, RepairStallReason, detect_repair_stall, proposed_patch_digest, repair_state_entry,

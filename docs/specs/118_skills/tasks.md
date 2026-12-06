@@ -1,6 +1,6 @@
 # Spec 118 tasks
 
-**Planned:** 2026-12-04; implementation not started.
+**Started:** 2026-12-04 (planned 2026-12-04)
 
 Implementation plan for [`proposal.md`](proposal.md). The code survey, the
 decisions taken while specifying (D1–D15) and the owner's decisions (O1–O7,
@@ -57,7 +57,7 @@ accepted as recommended on 2026-12-04) are in [`context.md`](context.md).
 
 | Task | State | Durable result |
 |---|---|---|
-| 1 · Package format, validation and hash (req 2, 3, 4; D1, D4, D10) | Not started | |
+| 1 · Package format, validation and hash (req 2, 3, 4; D1, D4, D10) | Done 2026-12-04 | New `crates/workspace-engine/src/skills.rs` with `SkillManifest`, `DeclaredNeeds` (`modes` as `Option<Vec<SessionMode>>` so "absent = all" is distinct from an explicit empty list, plus `NetworkNeed`/`MemoryNeed`), `SkillSource`, `SkillPackage` and `InvalidSkill`. The front-matter parser covers `---` fences, scalars (including quoted values), inline and `- item` lists, `|`/`>` blocks, keeps unknown keys as ignored, and exposes `ALLOWED_TOOLS_NOTE`/`SkillManifest::ignored_key_note`. Validation enforces the name pattern and folder equality, the 2,000-character description, the 32-character version, `SessionMode::parse` for modes, and proposal §5.1's limits exactly: 64 KiB `SKILL.md`, 1,000 files, 16 MiB, and no symlink or non-regular entry anywhere (the package root included). `resolve_package_file` refuses absolute paths and `..` before resolving through `PathPolicy`; `skill_package_hash` is SHA-256 over sorted relative paths and length-prefixed contents; listing uses a per-process cache keyed by relative path, size, modification time and inode, while `rehash` re-walks and ignores it. `SkillPackage.root` is canonical, `files` is sorted, and `load_package` re-reads `SKILL.md` on every call but takes only the hash from the cache. Tests: `crates/workspace-engine/tests/skills_package.rs`, 21 passed, covering every invalid case, a 300-reference-file third-party-shaped package and an 800-character `\|` description, absolute/`..`/symlink escapes, script-inclusive hash changes, a cache-missed change seen by `rehash`, unknown keys, unsupported YAML syntax, and a sentinel script that is never executed. Deviations: `completion` lives on the manifest (it is part of the package format, outside `DeclaredNeeds`); `rehash` takes a loaded package and returns the fresh hash after re-walking, so a later selection can combine it with `load_package`; the version-length rule from proposal §5.1 is enforced although the task's validation bullet does not name it. Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings` clean; `cargo nextest run -p workspace-engine --test skills_package` 21 passed; `scripts/quality-gate.sh fmt node lint typos deny` ok; `npm run specs:check -- --strict` passed. Workspace clippy and tests are left to CI. |
 | 2 · Discovery, review and enable state (req 1, 5, 6, 15; D2, D3, D9; O2, O4, O7) | Not started | |
 | 3 · Loading into a turn (req 7, 8, 13, 14; D5, D8, D11; O3) | Not started | |
 | 4 · The `use_skill` tool and declared needs (req 7, 9, 10, 11, 16; D5, D6, D7; O1, O5) | Not started | |
@@ -68,28 +68,28 @@ accepted as recommended on 2026-12-04) are in [`context.md`](context.md).
 
 ## Task 1 · Package format, validation and hash (req 2, 3, 4; D1, D4, D10)
 
-- [ ] New module `crates/workspace-engine/src/skills.rs` with the package
+- [x] New module `crates/workspace-engine/src/skills.rs` with the package
       types: `SkillManifest` (name, description, version, declared needs,
       ignored keys), `DeclaredNeeds`, `SkillSource`.
-- [ ] The front matter parser (D1): `---` fences, `key: value`, `[a, b]` and
+- [x] The front matter parser (D1): `---` fences, `key: value`, `[a, b]` and
       `- item` lists, `|` and `>` block scalars. Anything else is an error
       naming the line. Unknown keys
       are kept as ignored; `allowed-tools` carries the note from proposal §5.1.
-- [ ] Validation (proposal §5.1, req 3): name pattern and equal to the folder
+- [x] Validation (proposal §5.1, req 3): name pattern and equal to the folder
       name; description required, at most 2,000 characters, block scalars
       allowed; mode names parsed with `SessionMode::parse`; the limits table of
       proposal §5.1 (`SKILL.md` 64 KiB, 1,000 files, 16 MiB); every entry a
       regular file or directory, no symlink (D10).
-- [ ] `resolve_package_file(package, file)` for `use_skill { file }`: refuses
+- [x] `resolve_package_file(package, file)` for `use_skill { file }`: refuses
       an absolute path, a `..` component, or a path that does not resolve
       inside the package root through `PathPolicy`.
-- [ ] `skill_package_hash` (proposal §5.2): SHA-256 over sorted relative paths
+- [x] `skill_package_hash` (proposal §5.2): SHA-256 over sorted relative paths
       and contents, reusing `hash::sha256`.
-- [ ] `load_package(dir) -> Result<SkillPackage, InvalidSkill>`. It reads
+- [x] `load_package(dir) -> Result<SkillPackage, InvalidSkill>`. It reads
       front matter and the file list; it reads file bytes only to hash them.
       A per-process hash cache keyed by path, size, modification time and
       inode serves listing; a `rehash` entry point ignores the cache (D13).
-- [ ] Tests (`crates/workspace-engine/tests/skills_package.rs`, new): a valid
+- [x] Tests (`crates/workspace-engine/tests/skills_package.rs`, new): a valid
       package; each invalid case (symlink inside and outside the package,
       oversize `SKILL.md`, too many files, malformed front matter, name
       mismatch, unknown mode); `resolve_package_file` refuses an absolute path,
