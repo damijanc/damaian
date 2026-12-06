@@ -659,6 +659,32 @@ fn weakening_cases() -> Vec<WeakeningCase> {
             "hook_review.repo_0123456789abcdef.lint=sha256:abc\n",
             Reported("hook_review.repo_0123456789abcdef.lint"),
         ),
+        // Spec 118 §5.3: a repository may not approve its own skill, enable a
+        // user skill, or turn one back on in a checkout.
+        case(
+            "skill_reviews_by_repository",
+            "",
+            "skill_review.repo_0123456789abcdef.code-review=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+            Reported("skill_review.repo_0123456789abcdef.code-review"),
+        ),
+        case(
+            "skill_enabled_user",
+            "",
+            "skill_enabled.user.code-review=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+            Reported("skill_enabled.user.code-review"),
+        ),
+        case(
+            "skill_enabled_by_repository",
+            "",
+            "skill_enabled.repo_0123456789abcdef.code-review=off\n",
+            Reported("skill_enabled.repo_0123456789abcdef.code-review"),
+        ),
+        case(
+            "skills_enabled",
+            "",
+            "skills_enabled=true\n",
+            Reported("skills_enabled"),
+        ),
         // Spec 109 D9: a check the user did not configure would make Damaian
         // run a command of the clone's choosing at every task's end, so a
         // repository may only narrow the user's list.

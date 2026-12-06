@@ -187,6 +187,7 @@ pub fn rule_label(key: &str) -> Option<String> {
         "enable_semantic_search" => "Semantic search",
         "semantic_search_max_chunks" => "Most chunks semantic search embeds",
         "enable_worker_sessions" => "Worker sessions",
+        "skills_enabled" => "Skills",
         "agent_max_tool_rounds" => "Tool rounds per turn",
         "agent_max_exploration_rounds" => "Read-only rounds per turn",
         "worker_preplan_exploration_rounds" => "Worker pre-plan exploration rounds",
@@ -234,6 +235,8 @@ pub fn rule_label(key: &str) -> Option<String> {
         "web_domain_allowlist" => return rule_label(prefix),
         "permission_profile" => return Some("Permission profile".to_string()),
         "hook_review" => return Some("Your review of a repository hook".to_string()),
+        "skill_review" => return Some("Your review of a repository skill".to_string()),
+        "skill_enabled" => return Some(format!("Skill {rest}")),
         "language_server" => return Some(format!("Language server for {rest}")),
         "model_provider" => "Model provider",
         "mcp_server" => {

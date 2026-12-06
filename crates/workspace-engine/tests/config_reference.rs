@@ -28,6 +28,9 @@ fn key_for_overlay_field(field: &str) -> String {
         "web_domain_allowlist_by_repository" => "web_domain_allowlist.<repository_id>",
         "permission_profile_by_repository" => "permission_profile.<repository_id>",
         "hook_reviews_by_repository" => "hook_review.<repository_id>.<hook_id>",
+        "skill_reviews_by_repository" => "skill_review.<repository_id>.<name>",
+        "skill_enabled_user" => "skill_enabled.user.<name>",
+        "skill_enabled_by_repository" => "skill_enabled.<repository_id>.<name>",
         "project_checks_by_repository" => "project_checks.<repository_id>",
         "language_servers" => "language_server.<language>",
         "command_rules" => "command_rule",
@@ -67,6 +70,7 @@ fn concrete_key(pattern: &str) -> String {
     pattern
         .replace("<repository_id>", "repo_example")
         .replace("<hook_id>", "example")
+        .replace("<name>", "example")
         .replace("<language>", "rust")
         .replace("<category>", "pinned")
         .replace("<server>", "example")

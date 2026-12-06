@@ -450,6 +450,10 @@ pub fn split_profile_keys(overlay: ConfigOverlay) -> (ConfigOverlay, Vec<Rejecte
         mcp_tools,
         hooks,
         hook_reviews_by_repository,
+        skill_reviews_by_repository,
+        skill_enabled_user,
+        skill_enabled_by_repository,
+        skills_enabled,
         project_checks_by_repository,
         language_servers,
         command_rules,
@@ -601,6 +605,31 @@ pub fn split_profile_keys(overlay: ConfigOverlay) -> (ConfigOverlay, Vec<Rejecte
             );
         }
     }
+    // Spec 118 §5.3: a skill review and every enable key are the user's own
+    // decisions, like a hook review. A profile narrows capability; it cannot
+    // approve a skill or decide which user skill is enabled.
+    for (repository_id, reviews) in &skill_reviews_by_repository {
+        for name in reviews.keys() {
+            refuse(
+                format!("skill_review.{repository_id}.{name}"),
+                RepositoryKeyClass::UserOwned,
+            );
+        }
+    }
+    for name in skill_enabled_user.keys() {
+        refuse(
+            format!("skill_enabled.user.{name}"),
+            RepositoryKeyClass::UserOwned,
+        );
+    }
+    for (repository_id, names) in &skill_enabled_by_repository {
+        for name in names {
+            refuse(
+                format!("skill_enabled.{repository_id}.{name}"),
+                RepositoryKeyClass::UserOwned,
+            );
+        }
+    }
     // A hook is an executable to run, which a profile does not configure:
     // not a new one, and not a change to the user's (spec 32 context.md §7.1).
     for hook in &hooks {
@@ -730,6 +759,9 @@ pub fn split_profile_keys(overlay: ConfigOverlay) -> (ConfigOverlay, Vec<Rejecte
         agent_max_task_tokens,
         agent_max_turn_messages,
         agent_max_turn_notes_chars,
+        // Spec 118 §5.3: restrict only; the merge refuses `true` at profile
+        // scope.
+        skills_enabled,
         agent_max_exploration_rounds,
         worker_preplan_exploration_rounds,
         worker_task_budget_action_rounds,

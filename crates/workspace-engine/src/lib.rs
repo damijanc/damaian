@@ -146,9 +146,10 @@ pub use config::{
     HookSource, LANGUAGE_SERVER_LANGUAGES, MAX_HOOK_TIMEOUT_MS, McpServerConfig,
     McpServerConfigOverlay, McpToolConfig, McpToolConfigOverlay, McpTransport, ModelProviderConfig,
     ModelProviderConfigOverlay, OverlayOutcome, ProjectCheck, PullRequestMcpServer,
-    RejectedConfigKey, RepositoryConfigReport, RepositoryKeyClass, builtin_context_window,
-    builtin_token_defaults, normalize_mcp_server_id, normalize_model_provider,
-    normalize_model_reasoning_level, overlay_field_kinds, parse_mcp_transport,
+    RejectedConfigKey, RepositoryConfigReport, RepositoryKeyClass, SkillEnablements, SkillReview,
+    UserSkillEnablement, builtin_context_window, builtin_token_defaults, normalize_mcp_server_id,
+    normalize_model_provider, normalize_model_reasoning_level, overlay_field_kinds,
+    parse_mcp_transport,
 };
 pub use context_manager::{
     CategoryUsage, CollectionSource, ContextBudget, ContextCategory, ContextItem, ContextKind,
@@ -326,8 +327,11 @@ pub use session::{
     WorkerRecord, WorkerReturn, validate_plan_approval,
 };
 pub use skills::{
-    ALLOWED_TOOLS_NOTE, DeclaredNeeds, InvalidSkill, MemoryNeed, NetworkNeed, SkillManifest,
-    SkillPackage, SkillSource, load_package, rehash, resolve_package_file, skill_package_hash,
+    ALLOWED_TOOLS_NOTE, DeclaredNeeds, InvalidSkill, MemoryNeed, NetworkNeed,
+    SKILL_PACKAGES_PER_LOCATION_LIMIT, SkillListing, SkillManifest, SkillPackage,
+    SkillReviewDecision, SkillSource, SkillState, add_user_skill, is_valid_skill_name, list_skills,
+    load_package, rehash, remove_user_skill, resolve_package_file, review_skill, set_skill_enabled,
+    skill_needs_hash, skill_package_hash,
 };
 pub use stagnation::{
     RepairStall, RepairStallReason, detect_repair_stall, proposed_patch_digest, repair_state_entry,

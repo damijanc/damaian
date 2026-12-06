@@ -11,9 +11,10 @@ use crate::mcp::{namespaced_tool_name, parse_namespaced_tool_name};
 use crate::model::TokenUsage;
 use crate::profile::{ProfileCapabilities, ProfileId};
 use crate::provider_capabilities::CapabilityStore;
+use crate::skills::is_valid_skill_name;
 use crate::task_budget::{TaskBudgetPolicy, TaskExecutionBudget};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -709,6 +710,17 @@ pub struct Config {
     /// and then hook id. User-owned, like `Allow Always`: a repository cannot
     /// approve its own hook.
     pub hook_reviews_by_repository: BTreeMap<String, BTreeMap<String, HookReview>>,
+    /// The user's reviews of repository-defined skills (spec 118 §5.3),
+    /// keyed by repository id and then skill name. User-owned: a repository
+    /// cannot approve its own skill.
+    pub skill_reviews_by_repository: BTreeMap<String, BTreeMap<String, SkillReview>>,
+    /// Which skills are enabled (spec 118 §5.3). User skills are user-wide
+    /// here; a per-repository entry turns one off in that checkout for either
+    /// source.
+    pub skill_enabled: SkillEnablements,
+    /// Whether skills are on at all. Defaults to true; a repository or profile
+    /// may set it false and never true (restrict-only).
+    pub skills_enabled: bool,
     /// Checks the user added to one repository's task-completion floor
     /// (spec 109 D9), keyed by repository id: how a project whose files
     /// Damaian detects no check for is still verified. The user's own
@@ -1283,6 +1295,85 @@ impl HookReview {
     }
 }
 
+/// The user's decision about one repository skill (spec 118 §5.3). Stored in
+/// user config under `skill_review.<repository_id>.<name>`, never in the
+/// repository's own file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkillReview {
+    Approved { hash: String },
+    Declined,
+}
+
+impl SkillReview {
+    pub fn parse(value: &str) -> Result<Self> {
+        if value == "declined" {
+            return Ok(SkillReview::Declined);
+        }
+        match value.strip_prefix("sha256:") {
+            Some(hex) if !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()) => {
+                Ok(SkillReview::Approved {
+                    hash: value.to_string(),
+                })
+            }
+            _ => Err(ClientError::InvalidInput(
+                "a skill review must be sha256:<hex> or declined".to_string(),
+            )),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            SkillReview::Approved { hash } => hash,
+            SkillReview::Declined => "declined",
+        }
+    }
+}
+
+/// A user skill's global enablement (`skill_enabled.user.<name>`). An "on"
+/// value stores the declared-needs hash at the time the user enabled it, so a
+/// later needs change asks for a new review while an instructions-only change
+/// does not (O2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UserSkillEnablement {
+    Off,
+    Needs { hash: String },
+}
+
+impl UserSkillEnablement {
+    pub fn parse(value: &str) -> Result<Self> {
+        if value == "off" {
+            return Ok(UserSkillEnablement::Off);
+        }
+        match value.strip_prefix("sha256:") {
+            Some(hex) if !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()) => {
+                Ok(UserSkillEnablement::Needs {
+                    hash: value.to_string(),
+                })
+            }
+            _ => Err(ClientError::InvalidInput(
+                "a user skill enablement must be off or sha256:<hex>".to_string(),
+            )),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            UserSkillEnablement::Off => "off",
+            UserSkillEnablement::Needs { hash } => hash,
+        }
+    }
+}
+
+/// The review and enable state of skills, all of it user config (spec 118
+/// §5.3). `user` holds the user-wide on/off value of a user skill; a
+/// `by_repository` entry is a per-repository `off` that wins over it for
+/// either source.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SkillEnablements {
+    pub user: BTreeMap<String, UserSkillEnablement>,
+    pub by_repository: BTreeMap<String, BTreeSet<String>>,
+}
+
 impl ModelProviderConfigOverlay {
     /// The fields this overlay sets, by the names `to_policy_text` prints
     /// after `model_provider.<id>.`.
@@ -1699,6 +1790,10 @@ impl Config {
             mcp_tools,
             hooks,
             hook_reviews_by_repository,
+            skill_reviews_by_repository,
+            skill_enabled_user,
+            skill_enabled_by_repository,
+            skills_enabled,
             project_checks_by_repository,
             language_servers,
             command_rules,
@@ -2321,6 +2416,70 @@ impl Config {
                         RepositoryKeyClass::UserOwned,
                     ));
                 }
+            }
+        }
+
+        // Spec 118 §5.3: every review and enable key is the user's decision.
+        // A repository may not approve its own skill, enable a user skill, or
+        // turn one back on; only `skills_enabled=false` narrows anything.
+        for (repository_id, reviews) in skill_reviews_by_repository {
+            for (name, review) in reviews {
+                if trusted {
+                    self.skill_reviews_by_repository
+                        .entry(repository_id.clone())
+                        .or_default()
+                        .insert(name, review);
+                } else {
+                    rejected.push(RejectedConfigKey::new(
+                        format!("skill_review.{repository_id}.{name}"),
+                        RepositoryKeyClass::UserOwned,
+                    ));
+                }
+            }
+        }
+        for (name, enablement) in skill_enabled_user {
+            if trusted {
+                self.skill_enabled.user.insert(name, enablement);
+            } else {
+                rejected.push(RejectedConfigKey::new(
+                    format!("skill_enabled.user.{name}"),
+                    RepositoryKeyClass::UserOwned,
+                ));
+            }
+        }
+        for (repository_id, names) in skill_enabled_by_repository {
+            for name in names {
+                if trusted {
+                    self.skill_enabled
+                        .by_repository
+                        .entry(repository_id.clone())
+                        .or_default()
+                        .insert(name);
+                } else {
+                    rejected.push(RejectedConfigKey::new(
+                        format!("skill_enabled.{repository_id}.{name}"),
+                        RepositoryKeyClass::UserOwned,
+                    ));
+                }
+            }
+        }
+        // Restrict-only and reported even when it is a no-op: the acceptance
+        // case is that a repository setting `skills_enabled=true` is refused
+        // and reported, not silently accepted because the default is already
+        // true.
+        if let Some(value) = skills_enabled {
+            if trusted {
+                let loosened = value && !self.skills_enabled;
+                self.skills_enabled = value;
+                outcome.record(scope, "skills_enabled", None, loosened);
+            } else if value {
+                rejected.push(RejectedConfigKey::new(
+                    "skills_enabled",
+                    RepositoryKeyClass::RestrictOnly,
+                ));
+            } else {
+                self.skills_enabled = false;
+                outcome.record(scope, "skills_enabled", None, false);
             }
         }
 
@@ -4068,6 +4227,11 @@ impl Config {
         );
         push_line(
             &mut output,
+            "skills_enabled",
+            &self.skills_enabled.to_string(),
+        );
+        push_line(
+            &mut output,
             "agent_max_tool_rounds",
             &self.agent_max_tool_rounds.to_string(),
         );
@@ -4389,6 +4553,11 @@ impl Default for Config {
             mcp_tools: BTreeMap::new(),
             hooks: Vec::new(),
             hook_reviews_by_repository: BTreeMap::new(),
+            skill_reviews_by_repository: BTreeMap::new(),
+            skill_enabled: SkillEnablements::default(),
+            // Spec 118 §5.3: skills are on by default; a repository may only
+            // turn them off.
+            skills_enabled: true,
             project_checks_by_repository: BTreeMap::new(),
             // None: with nothing configured no server is ever spawned, and the
             // heuristic tier stands alone (proposal §5.4).
@@ -4540,6 +4709,15 @@ pub struct ConfigOverlay {
     /// `hook_review.<repository_id>.<hook_id>` entries, from user or admin
     /// config.
     pub hook_reviews_by_repository: BTreeMap<String, BTreeMap<String, HookReview>>,
+    /// `skill_review.<repository_id>.<name>` entries (spec 118 §5.3).
+    pub skill_reviews_by_repository: BTreeMap<String, BTreeMap<String, SkillReview>>,
+    /// `skill_enabled.user.<name>` entries: a user skill's on/off value.
+    pub skill_enabled_user: BTreeMap<String, UserSkillEnablement>,
+    /// `skill_enabled.<repository_id>.<name>=off` entries: the names turned
+    /// off in one repository.
+    pub skill_enabled_by_repository: BTreeMap<String, BTreeSet<String>>,
+    /// `skills_enabled`, restrict-only: a repository or profile may set false.
+    pub skills_enabled: Option<bool>,
     /// `project_checks.<repository_id>` entries (spec 109 D9).
     pub project_checks_by_repository: BTreeMap<String, Vec<ProjectCheck>>,
     /// `language_server.<language>` entries, by language.
@@ -4795,6 +4973,15 @@ classify_overlay_fields! {
     // one repository (spec 32, context.md §7.1).
     hooks => Capability,
     hook_reviews_by_repository => Capability,
+    // Spec 118 §5.3: approving a skill lets its text steer the turn, and the
+    // review is the user's own decision about one repository. Both stay user
+    // owned; a repository may not approve or enable a skill.
+    skill_reviews_by_repository => Capability,
+    skill_enabled_user => Capability,
+    skill_enabled_by_repository => Capability,
+    // Skills add instructions to a request, so a repository or profile may
+    // turn them off and may never turn them on.
+    skills_enabled => Capability,
     // Spec 109 D9: a check is a command Damaian runs at task completion, so
     // adding one is a capability; a repository may only narrow the list.
     project_checks_by_repository => Capability,
@@ -4936,6 +5123,15 @@ impl ConfigOverlay {
         }
         if let Some(review_key) = key.strip_prefix("hook_review.") {
             return self.set_hook_review(review_key, value);
+        }
+        if let Some(review_key) = key.strip_prefix("skill_review.") {
+            return self.set_skill_review(review_key, value);
+        }
+        if let Some(name) = key.strip_prefix("skill_enabled.user.") {
+            return self.set_user_skill_enabled(name, value);
+        }
+        if let Some(repository_key) = key.strip_prefix("skill_enabled.") {
+            return self.set_repository_skill_enabled(repository_key, value);
         }
         if let Some(repository_id) = key.strip_prefix("command_allowlist.") {
             return self.set_repository_command_allowlist(repository_id, value);
@@ -5115,6 +5311,7 @@ impl ConfigOverlay {
                 self.semantic_search_max_chunks = Some(parse_u64(key, value)?)
             }
             "enable_worker_sessions" => self.enable_worker_sessions = Some(parse_bool(key, value)?),
+            "skills_enabled" => self.skills_enabled = Some(parse_bool(key, value)?),
             "agent_max_tool_rounds" => {
                 self.agent_max_tool_rounds = Some(parse_round_count(key, value)?)
             }
@@ -5625,6 +5822,79 @@ impl ConfigOverlay {
         Ok(())
     }
 
+    /// `skill_review.<repository_id>.<name>=sha256:<hex>|declined` — the
+    /// user's decision about one repository-defined skill (spec 118 §5.3).
+    /// Refused at repository and profile scope when the overlay is applied.
+    fn set_skill_review(&mut self, review_key: &str, value: &str) -> Result<()> {
+        let Some((repository_id, name)) = review_key.rsplit_once('.') else {
+            return Err(ClientError::InvalidInput(format!(
+                "Invalid skill review key: skill_review.{review_key}"
+            )));
+        };
+        if !repository_id.starts_with("repo_") {
+            return Err(ClientError::InvalidInput(format!(
+                "Invalid repository id in config key: skill_review.{review_key}"
+            )));
+        }
+        validate_skill_name_key(name)?;
+        let review = SkillReview::parse(value)?;
+        self.skill_reviews_by_repository
+            .entry(repository_id.to_string())
+            .or_default()
+            .insert(name.to_string(), review);
+        Ok(())
+    }
+
+    /// `skill_enabled.user.<name>=off|sha256:<hex>` — a user skill's global
+    /// state. The on value is the needs hash stored when the user enabled it.
+    fn set_user_skill_enabled(&mut self, name: &str, value: &str) -> Result<()> {
+        validate_skill_name_key(name)?;
+        let enablement = UserSkillEnablement::parse(value)?;
+        self.skill_enabled_user.insert(name.to_string(), enablement);
+        Ok(())
+    }
+
+    /// `skill_enabled.<repository_id>.<name>=off` — turns one skill off in one
+    /// repository. `on` is refused here: a repository skill is turned on by
+    /// its review, and a user skill by `skill_enabled.user.<name>`.
+    fn set_repository_skill_enabled(&mut self, repository_key: &str, value: &str) -> Result<()> {
+        let Some((repository_id, name)) = repository_key.rsplit_once('.') else {
+            return Err(ClientError::InvalidInput(format!(
+                "Invalid skill enablement key: skill_enabled.{repository_key}"
+            )));
+        };
+        if !repository_id.starts_with("repo_") {
+            return Err(ClientError::InvalidInput(format!(
+                "Invalid repository id in config key: skill_enabled.{repository_key}"
+            )));
+        }
+        validate_skill_name_key(name)?;
+        if value.trim() != "off" {
+            return Err(ClientError::InvalidInput(
+                "skill_enabled.<repository_id>.<name> accepts only `off`: a repository skill \
+                 is turned on by its review, and a user skill by skill_enabled.user.<name>"
+                    .to_string(),
+            ));
+        }
+        self.skill_enabled_by_repository
+            .entry(repository_id.to_string())
+            .or_default()
+            .insert(name.to_string());
+        Ok(())
+    }
+
+    /// Removes one per-repository `off` entry, which turns a skill back on in
+    /// that repository (spec 118 §5.3). Used by `set_skill_enabled`; a
+    /// repository may never do this itself.
+    pub(crate) fn remove_repository_skill_enablement(&mut self, repository_id: &str, name: &str) {
+        if let Some(names) = self.skill_enabled_by_repository.get_mut(repository_id) {
+            names.remove(name);
+            if names.is_empty() {
+                self.skill_enabled_by_repository.remove(repository_id);
+            }
+        }
+    }
+
     pub fn to_policy_text(&self) -> String {
         // Exhaustive destructuring, deliberately without `..`: a field added to
         // `ConfigOverlay` fails to compile here, and one bound but never written
@@ -5732,6 +6002,10 @@ impl ConfigOverlay {
             mcp_tools,
             hooks,
             hook_reviews_by_repository,
+            skill_reviews_by_repository,
+            skill_enabled_user,
+            skill_enabled_by_repository,
+            skills_enabled,
             project_checks_by_repository,
             language_servers,
             command_rules,
@@ -6147,6 +6421,34 @@ impl ConfigOverlay {
                     review.as_str(),
                 );
             }
+        }
+        for (repository_id, reviews) in skill_reviews_by_repository {
+            for (name, review) in reviews {
+                push_line(
+                    &mut output,
+                    &format!("skill_review.{repository_id}.{name}"),
+                    review.as_str(),
+                );
+            }
+        }
+        for (name, enablement) in skill_enabled_user {
+            push_line(
+                &mut output,
+                &format!("skill_enabled.user.{name}"),
+                enablement.as_str(),
+            );
+        }
+        for (repository_id, names) in skill_enabled_by_repository {
+            for name in names {
+                push_line(
+                    &mut output,
+                    &format!("skill_enabled.{repository_id}.{name}"),
+                    "off",
+                );
+            }
+        }
+        if let Some(value) = skills_enabled {
+            push_line(&mut output, "skills_enabled", &value.to_string());
         }
         for (repository_id, checks) in project_checks_by_repository {
             let entries: Vec<String> = checks.iter().map(ProjectCheck::to_entry).collect();
@@ -6785,6 +7087,17 @@ fn validate_hook_id(id: &str) -> Result<String> {
         Err(ClientError::InvalidInput(
             "a hook id is 1 to 40 lowercase letters, digits or underscores".to_string(),
         ))
+    }
+}
+
+fn validate_skill_name_key(name: &str) -> Result<()> {
+    if is_valid_skill_name(name) {
+        Ok(())
+    } else {
+        Err(ClientError::InvalidInput(format!(
+            "a skill name is 1 to {} lowercase letters, digits or dashes: {name}",
+            crate::skills::SKILL_NAME_MAX_CHARS
+        )))
     }
 }
 

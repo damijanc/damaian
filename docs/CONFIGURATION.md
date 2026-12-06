@@ -268,6 +268,17 @@ See [MCP Servers](USER_GUIDE.md#mcp-servers). `allow_mutating_mcp_tools` is unde
 | `mcp_server.<server>.tool.<tool>.require_approval` | The server's `require_approval` | `true`, `false` | Ask before each call to this tool. Set for this tool alone: `false` lets this one tool run without a card and never changes another tool on the server. A tool that its server describes as read-only still asks unless you set this | Turn on only |
 | `mcp_server.<server>.tool.<tool>.pinned` | `false` | `true`, `false` | Always send this tool's schema, even when discovery is deferred | Clear only (a repository may set `false`, never `true`) |
 
+## Skills
+
+See [Skills](USER_GUIDE.md#skills). User skills live in `<data_dir>/skills/<name>/`; repository skills live in `.damaian/skills/<name>/`. A repository skill is inactive until you review it, and inactive again when any file in it changes. A user skill is off until you enable it, and asks for review again only when its declared needs change. A repository may turn skills off, never on, and may not approve or enable a skill.
+
+| Key | Default | Values | What it does | Repository may change it? |
+|---|---|---|---|---|
+| `skills_enabled` | `true` | `true`, `false` | Whether skills can be selected at all | Turn off only |
+| `skill_review.<repository_id>.<name>` | None | `sha256:<hex>` or `declined` | Your decision about one repository's skill. Damaian writes these lines when you review a skill | No |
+| `skill_enabled.user.<name>` | Off | `off`, or the needs hash `sha256:<hex>` | Whether one of your own skills is on in every repository. Enabling stores its declared-needs hash, so changing its needs asks for review again while editing only its instructions does not. Damaian writes these lines | No |
+| `skill_enabled.<repository_id>.<name>` | On | `off` | Turns one skill off in one repository, user or repository skill. Removing the line turns it back on there. Damaian writes these lines | No |
+
 ## Hooks
 
 See [Hooks](USER_GUIDE.md#hooks), and [Configuring a hook](USER_GUIDE.md#configuring-a-hook) for an example.
@@ -307,7 +318,7 @@ See [Reading an external page](USER_GUIDE.md#reading-an-external-page). `allow_b
 
 ## Per-repository keys
 
-Five key families above are keyed by a repository id, such as `repo_3f9a…`: `command_allowlist.<repository_id>`, `web_domain_allowlist.<repository_id>`, `permission_profile.<repository_id>`, `hook_review.<repository_id>.<hook_id>` and `project_checks.<repository_id>`. They hold your own decisions about one repository, so they belong in your `user.conf`, and Damaian writes them when you make the decision. A repository's config can never set them, except that it may remove entries from `project_checks.<repository_id>` (never add one); a permission profile carries none of them.
+Seven key families above are keyed by a repository id, such as `repo_3f9a…`: `command_allowlist.<repository_id>`, `web_domain_allowlist.<repository_id>`, `permission_profile.<repository_id>`, `hook_review.<repository_id>.<hook_id>`, `project_checks.<repository_id>`, `skill_review.<repository_id>.<name>` and `skill_enabled.<repository_id>.<name>`. They hold your own decisions about one repository, so they belong in your `user.conf`, and Damaian writes them when you make the decision. A repository's config can never set them, except that it may remove entries from `project_checks.<repository_id>` (never add one); a permission profile carries none of them.
 
 ## Example
 

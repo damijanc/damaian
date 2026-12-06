@@ -11,11 +11,15 @@
 //! untrusted text and a symlink is the only way one of its entries could name
 //! content outside the folder.
 
-use crate::hash::sha256;
+use crate::audit::AuditLog;
+use crate::config::{Config, ConfigOverlay, SkillReview, UserSkillEnablement};
+use crate::error::{ClientError, Result as EngineResult};
+use crate::hash::{create_id, repository_id_for_root, sha256};
 use crate::mode::SessionMode;
 use crate::path_policy::PathPolicy;
+use crate::secret_scanner::SecretScanner;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::{Display, Formatter};
 use std::fs::{self, Metadata};
 use std::os::unix::fs::MetadataExt;
@@ -45,7 +49,7 @@ pub const ALLOWED_TOOLS_NOTE: &str = "Damaian never grants tools from a skill.";
 
 /// Where a package came from. The engine never trusts a repository package as
 /// much as a user's own, so the source is part of what a listing reports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SkillSource {
     User,
@@ -128,6 +132,99 @@ pub struct SkillPackage {
     pub instructions: String,
     pub files: Vec<String>,
     pub hash: String,
+}
+
+/// The most packages one location is read for in a single listing (proposal
+/// §5.1). A location with more is still listed, but the extra packages are
+/// [`SkillState::NotLoaded`] rather than read.
+pub const SKILL_PACKAGES_PER_LOCATION_LIMIT: usize = 100;
+
+/// Whether a skill can be used now, and why not when it cannot (proposal
+/// §5.3). Discovery returns a listing for every package, including the ones
+/// this refuses, so the user can see why a skill is unavailable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillState {
+    Active,
+    /// A repository skill the user has not approved, a declined one, or a
+    /// user skill whose declared needs changed since it was enabled (O2).
+    PendingReview,
+    /// The package is not the one the user approved.
+    ChangedSinceReview,
+    /// Reviewed or user-enabled and switched off, or a user skill not enabled
+    /// yet, or switched off in this repository.
+    Disabled,
+    /// A repository package whose name a user package already has (D9).
+    Shadowed,
+    Invalid {
+        reason: String,
+    },
+    /// Past the per-location listing limit, so it was listed but not read.
+    NotLoaded {
+        reason: String,
+    },
+}
+
+impl SkillState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SkillState::Active => "active",
+            SkillState::PendingReview => "pending_review",
+            SkillState::ChangedSinceReview => "changed_since_review",
+            SkillState::Disabled => "disabled",
+            SkillState::Shadowed => "shadowed",
+            SkillState::Invalid { .. } => "invalid",
+            SkillState::NotLoaded { .. } => "not_loaded",
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        matches!(self, SkillState::Active)
+    }
+}
+
+/// One discovered package, as settings, the CLI and the composer see it. The
+/// listing is text only: nothing here has been executed or sent to a model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillListing {
+    pub name: String,
+    pub source: SkillSource,
+    pub description: String,
+    pub version: Option<String>,
+    /// The package hash, or empty for a package that could not be read.
+    pub hash: String,
+    pub declared: DeclaredNeeds,
+    pub ignored_keys: Vec<String>,
+    pub files: Vec<String>,
+    pub state: SkillState,
+}
+
+/// The user's decision about one repository skill, modelled on the hook
+/// review gate (D3). An approval names the package hash shown at review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkillReviewDecision {
+    Approve { hash: String },
+    Decline,
+}
+
+impl SkillReviewDecision {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SkillReviewDecision::Approve { .. } => "approved",
+            SkillReviewDecision::Decline => "declined",
+        }
+    }
+}
+
+/// Whether a name is a legal package name: 1 to 64 lower-case ASCII letters,
+/// digits or `-` (proposal §5.1). Used by the config key parser too, so a
+/// review or enable key cannot name a folder the package format would refuse.
+pub fn is_valid_skill_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= SKILL_NAME_MAX_CHARS
+        && name.chars().all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
+        })
 }
 
 /// Why a package cannot be used. The reason is written for the user: it is
@@ -256,6 +353,528 @@ pub fn resolve_package_file(package: &SkillPackage, file: &str) -> Result<PathBu
         )));
     }
     Ok(resolved.absolute_path)
+}
+
+/// Every package in both locations, user first then repository, each by name
+/// (proposal §5.3). It reads `<data_dir>/skills/` and
+/// `<repository>/.damaian/skills/` and nothing else (O4).
+///
+/// Discovery loads front matter and the file list only; it executes nothing
+/// and sends nothing to a model. Invalid and shadowed packages are listed
+/// alongside active ones so the user can see why a skill is not available.
+pub fn list_skills(config: &Config, repository_root: impl AsRef<Path>) -> Vec<SkillListing> {
+    let repository_root = repository_root.as_ref();
+    let repository_id = repository_id_for_root(repository_root);
+    let user_entries = package_entries(&user_skills_root(config));
+    let user_names: BTreeSet<String> = user_entries
+        .iter()
+        .map(|entry| entry.name.clone())
+        .collect();
+
+    let mut listings = Vec::new();
+    for (index, entry) in user_entries.iter().enumerate() {
+        if index >= SKILL_PACKAGES_PER_LOCATION_LIMIT {
+            listings.push(not_loaded_listing(entry, SkillSource::User));
+            continue;
+        }
+        listings.push(listing_for_entry(
+            entry,
+            SkillSource::User,
+            config,
+            &repository_id,
+            false,
+        ));
+    }
+
+    for (index, entry) in package_entries(&repository_skills_root(repository_root))
+        .iter()
+        .enumerate()
+    {
+        if index >= SKILL_PACKAGES_PER_LOCATION_LIMIT {
+            listings.push(not_loaded_listing(entry, SkillSource::Repository));
+            continue;
+        }
+        let shadowed = user_names.contains(&entry.name);
+        listings.push(listing_for_entry(
+            entry,
+            SkillSource::Repository,
+            config,
+            &repository_id,
+            shadowed,
+        ));
+    }
+
+    listings.sort_by(|left, right| {
+        (left.source, left.name.as_str()).cmp(&(right.source, right.name.as_str()))
+    });
+    listings
+}
+
+/// The user's decision about one repository skill, written to **user**
+/// config, never to the repository's own (D3). An approval carries the hash
+/// the user saw; it is recomputed here and must still match, so a package
+/// changed while the review was on screen is refused. Declining needs no
+/// hash.
+pub fn review_skill(
+    config: &Config,
+    repository_root: impl AsRef<Path>,
+    name: &str,
+    decision: SkillReviewDecision,
+) -> EngineResult<PathBuf> {
+    ensure_valid_skill_name(name)?;
+    let repository_root = repository_root.as_ref();
+    let Some(package_dir) = real_package_dir(&repository_skills_root(repository_root), name) else {
+        return Err(ClientError::InvalidInput(format!(
+            "Skill `{name}` is not defined by this repository"
+        )));
+    };
+
+    let decision_label = decision.as_str();
+    let hash = match decision {
+        SkillReviewDecision::Decline => None,
+        SkillReviewDecision::Approve { hash } => {
+            let package = load_package(&package_dir).map_err(invalid_input_error)?;
+            let current = rehash(&package).map_err(invalid_input_error)?;
+            if current != hash {
+                return Err(ClientError::InvalidInput(format!(
+                    "Skill `{name}` changed since it was shown to you; review its current \
+                     package, then approve it again"
+                )));
+            }
+            Some(current)
+        }
+    };
+
+    let repository_id = repository_id_for_root(repository_root);
+    let value = hash.clone().unwrap_or_else(|| "declined".to_string());
+    let path = config.user_config_path();
+    let mut overlay = ConfigOverlay::load_or_default(&path)?;
+    overlay.set(&format!("skill_review.{repository_id}.{name}"), &value)?;
+    overlay.save(&path)?;
+
+    let mut fields = vec![
+        ("repositoryId", repository_id),
+        ("skillName", name.to_string()),
+        ("decision", decision_label.to_string()),
+    ];
+    if let Some(hash) = hash {
+        fields.push(("hash", hash));
+    }
+    audit_log(config).record("skill_reviewed", &fields)?;
+    Ok(path)
+}
+
+/// Turns one skill on or off (O2, O7).
+///
+/// A user skill is enabled for every repository: its `skill_enabled.user.<name>`
+/// value stores the current needs hash, so a later change to the declared
+/// needs makes it `PendingReview` again while an instructions-only change does
+/// not. A repository skill is enabled by its review; here `enabled=false`
+/// writes the per-repository `off` and `enabled=true` removes it, which is
+/// what turns the skill back on in that repository.
+pub fn set_skill_enabled(
+    config: &Config,
+    repository_root: impl AsRef<Path>,
+    name: &str,
+    enabled: bool,
+) -> EngineResult<PathBuf> {
+    ensure_valid_skill_name(name)?;
+    let repository_root = repository_root.as_ref();
+    let repository_id = repository_id_for_root(repository_root);
+    let user_dir = real_package_dir(&user_skills_root(config), name);
+    let repository_dir = real_package_dir(&repository_skills_root(repository_root), name);
+
+    let path = config.user_config_path();
+    let mut overlay = ConfigOverlay::load_or_default(&path)?;
+    let (event, source) = if let Some(user_dir) = user_dir {
+        if enabled {
+            let package = load_package(&user_dir).map_err(invalid_input_error)?;
+            let needs = skill_needs_hash(&package.manifest.declared);
+            overlay.set(&format!("skill_enabled.user.{name}"), &needs)?;
+            // A per-repository `off` wins over the user-wide value, so
+            // enabling here must clear it or the skill stays disabled in this
+            // checkout with no sign why.
+            overlay.remove_repository_skill_enablement(&repository_id, name);
+            ("skill_enabled", SkillSource::User)
+        } else {
+            overlay.set(&format!("skill_enabled.user.{name}"), "off")?;
+            ("skill_disabled", SkillSource::User)
+        }
+    } else if repository_dir.is_some() {
+        if enabled {
+            overlay.remove_repository_skill_enablement(&repository_id, name);
+            ("skill_enabled", SkillSource::Repository)
+        } else {
+            overlay.set(&format!("skill_enabled.{repository_id}.{name}"), "off")?;
+            ("skill_disabled", SkillSource::Repository)
+        }
+    } else {
+        return Err(ClientError::InvalidInput(format!(
+            "Skill `{name}` is not installed"
+        )));
+    };
+    overlay.save(&path)?;
+
+    audit_log(config).record(
+        event,
+        &[
+            ("skillName", name.to_string()),
+            ("source", source.as_str().to_string()),
+            ("repositoryId", repository_id),
+        ],
+    )?;
+    Ok(path)
+}
+
+/// Validates a local folder and copies it into `<data_dir>/skills/<name>/`
+/// (O7). The copy goes into a temporary folder first and is renamed into
+/// place, so a half-written skill is never discovered.
+pub fn add_user_skill(config: &Config, folder: impl AsRef<Path>) -> EngineResult<PathBuf> {
+    let package = load_package(folder.as_ref()).map_err(invalid_input_error)?;
+    let name = package.manifest.name.clone();
+    ensure_valid_skill_name(&name)?;
+
+    let root = user_skills_root(config);
+    if fs::symlink_metadata(&root).is_ok() && !is_real_directory(&root) {
+        return Err(ClientError::InvalidInput(format!(
+            "The user skills folder {} is not a directory",
+            root.display()
+        )));
+    }
+    fs::create_dir_all(&root)?;
+    if !is_real_directory(&root) {
+        return Err(ClientError::InvalidInput(format!(
+            "The user skills folder {} is not a directory",
+            root.display()
+        )));
+    }
+    let target = root.join(&name);
+    if fs::symlink_metadata(&target).is_ok() {
+        return Err(ClientError::InvalidInput(format!(
+            "A user skill named `{name}` already exists"
+        )));
+    }
+
+    let temporary = root.join(format!(".adding-{name}-{}", create_id("skill")));
+    fs::create_dir(&temporary)?;
+    if let Err(error) = copy_package_contents(&package.root, &temporary) {
+        let _ = fs::remove_dir_all(&temporary);
+        return Err(error);
+    }
+    // Check again after copying: a package with this name may have appeared
+    // while the copy was running.
+    if fs::symlink_metadata(&target).is_ok() {
+        let _ = fs::remove_dir_all(&temporary);
+        return Err(ClientError::InvalidInput(format!(
+            "A user skill named `{name}` already exists"
+        )));
+    }
+    if let Err(error) = fs::rename(&temporary, &target) {
+        let _ = fs::remove_dir_all(&temporary);
+        return Err(error.into());
+    }
+
+    audit_log(config).record(
+        "skill_added",
+        &[
+            ("skillName", name),
+            ("source", SkillSource::User.as_str().to_string()),
+            ("hash", package.hash),
+        ],
+    )?;
+    Ok(target)
+}
+
+/// Removes one of the user's own skills. A repository skill is never deleted
+/// by Damaian; it can only be disabled or declined (requirement 15).
+pub fn remove_user_skill(
+    config: &Config,
+    repository_root: impl AsRef<Path>,
+    name: &str,
+) -> EngineResult<PathBuf> {
+    ensure_valid_skill_name(name)?;
+    let Some(user_dir) = real_package_dir(&user_skills_root(config), name) else {
+        let repository_dir = repository_skills_root(repository_root.as_ref()).join(name);
+        if fs::symlink_metadata(&repository_dir).is_ok() {
+            return Err(ClientError::InvalidInput(format!(
+                "Skill `{name}` is defined by this repository; Damaian never deletes a \
+                 repository skill"
+            )));
+        }
+        return Err(ClientError::InvalidInput(format!(
+            "No user skill named `{name}` is installed"
+        )));
+    };
+
+    fs::remove_dir_all(&user_dir)?;
+    audit_log(config).record(
+        "skill_removed",
+        &[
+            ("skillName", name.to_string()),
+            ("source", SkillSource::User.as_str().to_string()),
+        ],
+    )?;
+    Ok(user_dir)
+}
+
+/// SHA-256 over a canonical serialisation of a skill's declared needs
+/// (proposal §5.3, O2). Lists are sorted and de-duplicated, so reordering a
+/// declaration does not ask for a new review. `modes: None` (all modes) is
+/// distinct from an explicit empty list.
+pub fn skill_needs_hash(declared: &DeclaredNeeds) -> String {
+    let mut material = String::new();
+    match &declared.modes {
+        None => material.push_str("modes=*\n"),
+        Some(modes) => {
+            let mut names: Vec<&str> = modes.iter().map(SessionMode::as_str).collect();
+            names.sort_unstable();
+            names.dedup();
+            material.push_str(&format!("modes={}\n", names.join(",")));
+        }
+    }
+    material.push_str(&format!("tools={}\n", canonical_list(&declared.tools)));
+    material.push_str(&format!(
+        "commands={}\n",
+        canonical_list(&declared.commands)
+    ));
+    match &declared.network {
+        NetworkNeed::None => material.push_str("network=none\n"),
+        NetworkNeed::Hosts(hosts) => {
+            material.push_str(&format!("network=hosts:{}\n", canonical_list(hosts)))
+        }
+    }
+    match &declared.memory {
+        MemoryNeed::None => material.push_str("memory=none\n"),
+        MemoryNeed::Read(scopes) => {
+            material.push_str(&format!("memory=read:{}\n", canonical_list(scopes)))
+        }
+    }
+    sha256(material)
+}
+
+fn canonical_list(items: &[String]) -> String {
+    let mut items = items.to_vec();
+    items.sort();
+    items.dedup();
+    items.join("\u{1f}")
+}
+
+fn user_skills_root(config: &Config) -> PathBuf {
+    config.data_dir.join("skills")
+}
+
+fn repository_skills_root(repository_root: &Path) -> PathBuf {
+    repository_root.join(".damaian").join("skills")
+}
+
+fn is_real_directory(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
+}
+
+/// A package directory under a real location. A symlinked location is not one
+/// of the two the spec names, so it is refused rather than followed (O4).
+fn real_package_dir(location: &Path, name: &str) -> Option<PathBuf> {
+    if !is_real_directory(location) {
+        return None;
+    }
+    let path = location.join(name);
+    is_real_directory(&path).then_some(path)
+}
+
+fn ensure_valid_skill_name(name: &str) -> EngineResult<()> {
+    if is_valid_skill_name(name) {
+        Ok(())
+    } else {
+        Err(ClientError::InvalidInput(format!(
+            "Invalid skill name `{name}`: 1 to {SKILL_NAME_MAX_CHARS} lower-case letters, \
+             digits or `-`"
+        )))
+    }
+}
+
+fn invalid_input_error(error: InvalidSkill) -> ClientError {
+    ClientError::InvalidInput(error.reason)
+}
+
+fn audit_log(config: &Config) -> AuditLog {
+    AuditLog::with_retention(
+        &config.data_dir,
+        config.audit_enabled,
+        config.audit_retention_days,
+        SecretScanner::new(config.secret_patterns.clone()),
+    )
+}
+
+struct PackageEntry {
+    name: String,
+    path: PathBuf,
+}
+
+/// Directory entries that could be packages, sorted by name. A symlink is
+/// included so listing can show it as invalid rather than silently skipping
+/// it. Dot entries are transient copies (`add_user_skill`) and are skipped.
+fn package_entries(location: &Path) -> Vec<PackageEntry> {
+    if !is_real_directory(location) {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(location) else {
+        return Vec::new();
+    };
+    let mut packages = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() || file_type.is_symlink() {
+            packages.push(PackageEntry {
+                name,
+                path: entry.path(),
+            });
+        }
+    }
+    packages.sort_by(|left, right| left.name.cmp(&right.name));
+    packages
+}
+
+fn not_loaded_listing(entry: &PackageEntry, source: SkillSource) -> SkillListing {
+    SkillListing {
+        name: entry.name.clone(),
+        source,
+        description: String::new(),
+        version: None,
+        hash: String::new(),
+        declared: DeclaredNeeds::default(),
+        ignored_keys: Vec::new(),
+        files: Vec::new(),
+        state: SkillState::NotLoaded {
+            reason: format!(
+                "not loaded: this location has more than \
+                 {SKILL_PACKAGES_PER_LOCATION_LIMIT} skills"
+            ),
+        },
+    }
+}
+
+fn listing_for_entry(
+    entry: &PackageEntry,
+    source: SkillSource,
+    config: &Config,
+    repository_id: &str,
+    shadowed: bool,
+) -> SkillListing {
+    match load_package(&entry.path) {
+        Ok(package) => {
+            let state = match source {
+                SkillSource::User => user_skill_state(config, repository_id, &package),
+                SkillSource::Repository if shadowed => SkillState::Shadowed,
+                SkillSource::Repository => repository_skill_state(config, repository_id, &package),
+            };
+            SkillListing {
+                name: package.manifest.name.clone(),
+                source,
+                description: package.manifest.description.clone(),
+                version: package.manifest.version.clone(),
+                hash: package.hash.clone(),
+                declared: package.manifest.declared.clone(),
+                ignored_keys: package.manifest.ignored_keys.clone(),
+                files: package.files.clone(),
+                state,
+            }
+        }
+        Err(error) => SkillListing {
+            name: entry.name.clone(),
+            source,
+            description: String::new(),
+            version: None,
+            hash: String::new(),
+            declared: DeclaredNeeds::default(),
+            ignored_keys: Vec::new(),
+            files: Vec::new(),
+            // A name collision is the reason the repository package is not
+            // available, whether or not it would otherwise be valid (D9).
+            state: if source == SkillSource::Repository && shadowed {
+                SkillState::Shadowed
+            } else {
+                SkillState::Invalid {
+                    reason: error.reason,
+                }
+            },
+        },
+    }
+}
+
+fn repository_skill_disabled(config: &Config, repository_id: &str, name: &str) -> bool {
+    config
+        .skill_enabled
+        .by_repository
+        .get(repository_id)
+        .is_some_and(|names| names.contains(name))
+}
+
+fn user_skill_state(config: &Config, repository_id: &str, package: &SkillPackage) -> SkillState {
+    if repository_skill_disabled(config, repository_id, &package.manifest.name) {
+        return SkillState::Disabled;
+    }
+    match config.skill_enabled.user.get(&package.manifest.name) {
+        None | Some(UserSkillEnablement::Off) => SkillState::Disabled,
+        Some(UserSkillEnablement::Needs { hash }) => {
+            if *hash == skill_needs_hash(&package.manifest.declared) {
+                SkillState::Active
+            } else {
+                SkillState::PendingReview
+            }
+        }
+    }
+}
+
+fn repository_skill_state(
+    config: &Config,
+    repository_id: &str,
+    package: &SkillPackage,
+) -> SkillState {
+    if repository_skill_disabled(config, repository_id, &package.manifest.name) {
+        return SkillState::Disabled;
+    }
+    match config
+        .skill_reviews_by_repository
+        .get(repository_id)
+        .and_then(|reviews| reviews.get(&package.manifest.name))
+    {
+        None | Some(SkillReview::Declined) => SkillState::PendingReview,
+        Some(SkillReview::Approved { hash }) if *hash == package.hash => SkillState::Active,
+        Some(SkillReview::Approved { .. }) => SkillState::ChangedSinceReview,
+    }
+}
+
+fn copy_package_contents(source: &Path, destination: &Path) -> EngineResult<()> {
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let target = destination.join(entry.file_name());
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            return Err(ClientError::InvalidInput(format!(
+                "skill package contains a symlink: {}",
+                entry.path().display()
+            )));
+        }
+        if file_type.is_dir() {
+            fs::create_dir(&target)?;
+            copy_package_contents(&entry.path(), &target)?;
+        } else if file_type.is_file() {
+            fs::copy(entry.path(), &target)?;
+        } else {
+            return Err(ClientError::InvalidInput(format!(
+                "skill package entry is not a regular file or directory: {}",
+                entry.path().display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 struct PackageFile {
