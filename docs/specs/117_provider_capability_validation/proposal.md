@@ -1,6 +1,6 @@
 # Feature Spec: Provider Capability Validation
 
-Status: In progress (specified 2026-12-04 as a folder spec, started 2026-12-04; Task 1 of eight done; eight tasks in [tasks.md](tasks.md))
+Status: In progress (specified 2026-12-04 as a folder spec, started 2026-12-04; Tasks 1–2 of eight done; eight tasks in [tasks.md](tasks.md))
 Order: 117 of 117
 Plan: `docs/PLAN/01_phase_1_trust_and_recovery.md`, Phase 1, Work Package 3,
 "Provider Capability Validation" (Should). That directory is local-only and not

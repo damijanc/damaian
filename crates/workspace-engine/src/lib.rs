@@ -54,6 +54,7 @@ pub mod profile;
 pub mod protected_paths;
 pub mod provenance;
 pub mod provider_capabilities;
+pub mod provider_probe;
 pub mod recovery;
 mod render;
 pub mod repair_scope;
@@ -286,6 +287,7 @@ pub use provider_capabilities::{
     MAX_REASON_CHARS, ModelCapabilityProfile, Observation, PublishedLimits, Reason,
     normalize_base_url,
 };
+pub use provider_probe::{PROBE_TOKEN, PROBE_VERSION, ProbeStep, probe};
 pub use recovery::{
     PendingVerification, QUESTION_WAITING_HEADLINE, ReattachedApproval, RecoveredTask, abandon,
     classify_all, classify_session, headline, mark_failed, pending_verifications,

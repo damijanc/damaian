@@ -1,0 +1,433 @@
+//! The provider capability probe, per
+//! `docs/specs/117_provider_capability_validation/proposal.md` §5.2.
+//!
+//! Every test drives [`workspace_engine::MockModelTransport`]; none calls a
+//! real provider. The one live test is `#[ignore]`d and names its command.
+
+use serde_json::{Value, json};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use workspace_engine::{
+    Capability, Config, CurlModelTransport, MockModelTransport, Observation, PROBE_TOKEN,
+    PROBE_VERSION, ProbeStep, ProcessRegistry, probe,
+};
+
+static COUNTER: AtomicU64 = AtomicU64::new(1);
+
+const PROVIDER: &str = "openai";
+const MODEL: &str = "gpt-4.1";
+const BASE_URL: &str = "https://api.example.test";
+const SENTINEL_KEY: &str = "sk-live-abcdefghijklmnopqrstuvwxyz";
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "damaian-provider-probe-{name}-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&dir).expect("temp dir should be created");
+    dir
+}
+
+fn config() -> Config {
+    Config::default()
+}
+
+/// An SSE answer, with the spec 19 usage object on a final chunk when asked.
+fn sse(content: &str, usage: Option<(u64, u64)>) -> String {
+    let mut body = format!(
+        "data: {}\n\n",
+        json!({"choices":[{"delta":{"role":"assistant","content":content}}]})
+    );
+    if let Some((input, output)) = usage {
+        body.push_str(&format!(
+            "data: {}\n\n",
+            json!({"choices":[],"usage":{"prompt_tokens":input,"completion_tokens":output}})
+        ));
+    }
+    body.push_str("data: [DONE]\n\n");
+    body
+}
+
+/// A non-streaming OpenAI-style answer.
+fn message(content: &str, tool_calls: Option<Value>, reasoning: Option<&str>) -> String {
+    let mut message = json!({"role":"assistant","content":content});
+    if let Some(tool_calls) = tool_calls {
+        message["tool_calls"] = tool_calls;
+    }
+    if let Some(reasoning) = reasoning {
+        message["reasoning_content"] = json!(reasoning);
+    }
+    json!({"choices":[{"message":message}]}).to_string()
+}
+
+fn tool_call(id: &str, value: &str) -> Value {
+    json!({
+        "id": id,
+        "type": "function",
+        "function": {
+            "name": "probe_echo",
+            "arguments": json!({"value": value}).to_string(),
+        },
+    })
+}
+
+/// DeepSeek's textual separator markup, which the product recovers but which
+/// is not native tool calling (D4).
+fn textual_tool_call(value: &str) -> String {
+    format!(
+        "<｜tool▁calls▁begin｜>function<｜tool▁sep｜>probe_echo\n```json\n{}\n```<｜tool▁call▁end｜><｜tool▁calls▁end｜>",
+        json!({"value": value})
+    )
+}
+
+fn full_sequence() -> Vec<String> {
+    vec![
+        sse("READY", Some((12, 1))),
+        message(
+            "",
+            Some(json!([tool_call("call_1", PROBE_TOKEN)])),
+            Some("thinking about the probe token"),
+        ),
+        message(&format!("The value was {PROBE_TOKEN}."), None, None),
+        message(
+            "",
+            Some(json!([
+                tool_call("call_a", "one"),
+                tool_call("call_b", "two")
+            ])),
+            None,
+        ),
+        message("READY", None, None),
+    ]
+}
+
+fn assert_observed(profile: &workspace_engine::ModelCapabilityProfile, capability: Capability) {
+    assert_eq!(
+        profile.results.get(&capability),
+        Some(&Observation::Observed),
+        "{capability:?}: {:?}",
+        profile.results.get(&capability)
+    );
+}
+
+#[test]
+fn every_step_is_observed_on_a_fully_capable_provider() {
+    let mut transport = MockModelTransport::sequence(full_sequence());
+    let profile = probe(PROVIDER, MODEL, BASE_URL, &mut transport, &config());
+
+    assert_eq!(profile.results.len(), Capability::ALL.len());
+    for capability in Capability::ALL {
+        assert_observed(&profile, capability);
+    }
+    assert_eq!(profile.provider, PROVIDER);
+    assert_eq!(profile.model, MODEL);
+    assert_eq!(profile.base_url, BASE_URL);
+    assert_eq!(profile.probe_version, PROBE_VERSION);
+    assert!(profile.probed_at.ends_with('Z'), "{}", profile.probed_at);
+    assert!(!profile.damaian_version.is_empty());
+    assert_eq!(
+        transport.requests.len(),
+        5,
+        "Connect/Streaming/Usage share one call; one each for the tool, replay, parallel and effort steps"
+    );
+}
+
+#[test]
+fn an_authentication_failure_stops_after_connect() {
+    let mut transport = MockModelTransport::sequence_with_status(vec![(
+        r#"{"error":{"message":"invalid api key","type":"authentication_error"}}"#.to_string(),
+        Some(401),
+        None,
+    )]);
+    let profile = probe(PROVIDER, MODEL, BASE_URL, &mut transport, &config());
+
+    assert_eq!(
+        profile.results[&Capability::Connect].reason(),
+        Some("authentication failed")
+    );
+    assert_eq!(transport.requests.len(), 1, "no step runs after a 401");
+    for capability in [
+        Capability::Streaming,
+        Capability::UsageReporting,
+        Capability::NativeToolCall,
+        Capability::ToolResultReplay,
+        Capability::ParallelToolCalls,
+        Capability::ReasoningEffort,
+        Capability::ReasoningContent,
+    ] {
+        assert_eq!(
+            profile.results.get(&capability),
+            Some(&Observation::NotTested),
+            "{capability:?}"
+        );
+    }
+}
+
+#[test]
+fn a_provider_that_rejects_tools_leaves_the_replay_untested() {
+    let responses = vec![
+        (sse("READY", Some((12, 1))), None, None),
+        (
+            r#"{"error":{"message":"tools are not supported by this model","type":"invalid_request_error"}}"#
+                .to_string(),
+            Some(400),
+            None,
+        ),
+    ];
+    let mut transport = MockModelTransport::sequence_with_status(responses);
+    let profile = probe(PROVIDER, MODEL, BASE_URL, &mut transport, &config());
+
+    assert_observed(&profile, Capability::Connect);
+    assert_observed(&profile, Capability::Streaming);
+    assert_observed(&profile, Capability::UsageReporting);
+    let reason = profile.results[&Capability::NativeToolCall]
+        .reason()
+        .expect("a rejected tools request carries the provider's message");
+    assert!(reason.contains("tools are not supported"), "{reason}");
+    assert_eq!(
+        profile.results.get(&Capability::ToolResultReplay),
+        Some(&Observation::NotTested),
+        "there is no native call to replay"
+    );
+}
+
+#[test]
+fn a_textual_tool_call_is_recorded_unsupported() {
+    let responses = vec![
+        sse("READY", Some((12, 1))),
+        message(&textual_tool_call(PROBE_TOKEN), None, None),
+        message(
+            "",
+            Some(json!([
+                tool_call("call_a", "one"),
+                tool_call("call_b", "two")
+            ])),
+            None,
+        ),
+        message("READY", None, None),
+    ];
+    let mut transport = MockModelTransport::sequence(responses);
+    let profile = probe(PROVIDER, MODEL, BASE_URL, &mut transport, &config());
+
+    assert_eq!(
+        profile.results[&Capability::NativeToolCall].reason(),
+        Some("answered with a textual tool call")
+    );
+    assert_eq!(
+        profile.results.get(&Capability::ToolResultReplay),
+        Some(&Observation::NotTested),
+        "a recovered call is not replayed as a native one"
+    );
+}
+
+#[test]
+fn one_tool_call_when_two_were_asked_for_is_inconclusive() {
+    let responses = vec![
+        sse("READY", Some((12, 1))),
+        message("", Some(json!([tool_call("call_1", PROBE_TOKEN)])), None),
+        message(&format!("The value was {PROBE_TOKEN}."), None, None),
+        message("", Some(json!([tool_call("call_a", "one")])), None),
+        message("READY", None, None),
+    ];
+    let mut transport = MockModelTransport::sequence(responses);
+    let profile = probe(PROVIDER, MODEL, BASE_URL, &mut transport, &config());
+
+    match &profile.results[&Capability::ParallelToolCalls] {
+        Observation::Inconclusive { reason } => {
+            assert!(reason.as_str().contains("one tool call"), "{reason}");
+        }
+        other => panic!("expected Inconclusive, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_rejected_reasoning_effort_is_unsupported() {
+    let mut responses: Vec<(String, Option<u16>, Option<u64>)> = full_sequence()
+        .into_iter()
+        .map(|body| (body, None, None))
+        .collect();
+    responses[4] = (
+        r#"{"error":{"message":"Unsupported parameter: 'reasoning_effort' is not supported for this model.","type":"invalid_request_error"}}"#
+            .to_string(),
+        Some(400),
+        None,
+    );
+    let mut transport = MockModelTransport::sequence_with_status(responses);
+    let profile = probe(PROVIDER, MODEL, BASE_URL, &mut transport, &config());
+
+    let reason = profile.results[&Capability::ReasoningEffort]
+        .reason()
+        .expect("a rejected effort request carries a reason");
+    assert!(reason.contains("reasoning_effort"), "{reason}");
+    for capability in [
+        Capability::Connect,
+        Capability::Streaming,
+        Capability::UsageReporting,
+        Capability::NativeToolCall,
+        Capability::ToolResultReplay,
+        Capability::ParallelToolCalls,
+        Capability::ReasoningContent,
+    ] {
+        assert_observed(&profile, capability);
+    }
+}
+
+#[test]
+fn reasoning_returned_and_accepted_on_replay_is_observed() {
+    let mut transport = MockModelTransport::sequence(full_sequence());
+    let profile = probe(PROVIDER, MODEL, BASE_URL, &mut transport, &config());
+
+    assert_observed(&profile, Capability::ReasoningContent);
+    assert!(
+        transport.requests[2].contains("\"reasoning_content\":\"thinking about the probe token\""),
+        "the replay carries the reasoning back: {}",
+        transport.requests[2]
+    );
+}
+
+#[test]
+fn every_step_maps_to_one_capability_and_all_are_covered() {
+    let mapped: Vec<Capability> = ProbeStep::ALL
+        .iter()
+        .map(|step| step.capability())
+        .collect();
+    assert_eq!(mapped, Capability::ALL.to_vec());
+}
+
+#[test]
+fn the_probe_sends_no_repository_content_and_its_bodies_are_fixed() {
+    let fixture = temp_dir("no-repository-content");
+    let sentinel = "REPOSITORY_SENTINEL_5c2e";
+    fs::write(
+        fixture.join("README.md"),
+        format!("secret project note: {sentinel}"),
+    )
+    .expect("write the fixture file");
+
+    let fixture_config = Config {
+        data_dir: fixture.clone(),
+        ..Config::default()
+    };
+    let mut with_repository = MockModelTransport::sequence(full_sequence());
+    let first = probe(
+        PROVIDER,
+        MODEL,
+        BASE_URL,
+        &mut with_repository,
+        &fixture_config,
+    );
+
+    let mut without_repository = MockModelTransport::sequence(full_sequence());
+    let second = probe(
+        PROVIDER,
+        MODEL,
+        BASE_URL,
+        &mut without_repository,
+        &config(),
+    );
+
+    assert_eq!(
+        with_repository.requests, without_repository.requests,
+        "the same fixed bodies regardless of what is on disk"
+    );
+    assert_eq!(with_repository.requests.len(), 5);
+    for body in &with_repository.requests {
+        assert!(!body.contains(sentinel), "{body}");
+    }
+    assert_eq!(first.results, second.results);
+    let _ = fs::remove_dir_all(fixture);
+}
+
+#[test]
+fn a_sentinel_key_never_reaches_the_profile_or_a_reason() {
+    let mut transport = MockModelTransport::new("");
+    // Every send fails with a message that contains the credential. There is
+    // no retry keyword here, so each step fails once rather than sleeping.
+    transport.fail_before_success = u32::MAX;
+    transport.failure_message = format!("provider echoed authorization: Bearer {SENTINEL_KEY}");
+
+    let profile = probe(PROVIDER, MODEL, BASE_URL, &mut transport, &config());
+
+    let serialised = serde_json::to_string(&profile).expect("the profile serialises");
+    assert!(!serialised.contains(SENTINEL_KEY), "{serialised}");
+    for reason in profile.results.values().filter_map(Observation::reason) {
+        assert!(!reason.contains(SENTINEL_KEY), "{reason}");
+    }
+    assert!(serialised.contains("REDACTED"), "{serialised}");
+}
+
+/// Runs the real probe against a provider the developer names. Manual only:
+/// it calls a real provider and spends money.
+///
+/// ```text
+/// DAMAIAN_PROBE_PROVIDER=deepseek \
+/// DAMAIAN_PROBE_MODEL=deepseek-v4-flash \
+/// DAMAIAN_PROBE_API_KEY_ENV=DEEPSEEK_API_KEY \
+/// DAMAIAN_PROBE_BASE_URL=https://api.deepseek.com \
+/// DAMAIAN_DATA_DIR=/tmp/damaian-probe-live \
+/// cargo test -p workspace-engine --test provider_probe \
+///   probe_runs_against_a_real_provider -- --ignored --nocapture
+/// ```
+///
+/// `DAMAIAN_PROBE_BASE_URL` is optional for `openai`, `deepseek` and
+/// `openrouter`, whose built-in endpoints are used otherwise. The key is read
+/// from `DAMAIAN_PROBE_API_KEY_ENV`, defaulting to `<PROVIDER>_API_KEY`. The
+/// probe writes only the temporary data directory's curl header files; it does
+/// not store the profile.
+#[test]
+#[ignore = "calls a real provider and spends money; see the doc comment for the command"]
+fn probe_runs_against_a_real_provider() {
+    let provider = std::env::var("DAMAIAN_PROBE_PROVIDER")
+        .expect("set DAMAIAN_PROBE_PROVIDER (for example deepseek)");
+    let model = std::env::var("DAMAIAN_PROBE_MODEL")
+        .expect("set DAMAIAN_PROBE_MODEL (for example deepseek-v4-flash)");
+
+    let base_url = std::env::var("DAMAIAN_PROBE_BASE_URL")
+        .ok()
+        .or_else(|| match provider.as_str() {
+            "openai" => Some("https://api.openai.com".to_string()),
+            "deepseek" => Some("https://api.deepseek.com".to_string()),
+            "openrouter" => Some("https://openrouter.ai/api/v1".to_string()),
+            _ => None,
+        })
+        .expect("set DAMAIAN_PROBE_BASE_URL for a provider with no built-in endpoint");
+
+    let key_env = std::env::var("DAMAIAN_PROBE_API_KEY_ENV").unwrap_or_else(|_| {
+        format!(
+            "{}_API_KEY",
+            provider.to_uppercase().replace(['-', '.'], "_")
+        )
+    });
+    let api_key =
+        std::env::var(&key_env).unwrap_or_else(|_| panic!("set {key_env} to the provider's key"));
+
+    let custom_data_dir = std::env::var_os("DAMAIAN_DATA_DIR").is_some();
+    let data_dir = std::env::var_os("DAMAIAN_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("damaian-probe-live-{}", std::process::id()))
+        });
+    fs::create_dir_all(&data_dir).expect("create the temporary data directory");
+
+    let config = Config {
+        data_dir: data_dir.clone(),
+        ..Config::default()
+    };
+    let mut transport = CurlModelTransport::new(
+        base_url.clone(),
+        api_key,
+        ProcessRegistry::open(&data_dir).expect("open the process registry"),
+        &data_dir,
+    );
+    let profile = probe(&provider, &model, &base_url, &mut transport, &config);
+
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&profile).expect("the profile serialises")
+    );
+    if !custom_data_dir {
+        let _ = fs::remove_dir_all(data_dir);
+    }
+}

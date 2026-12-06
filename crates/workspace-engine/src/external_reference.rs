@@ -1738,7 +1738,7 @@ impl ExternalReference {
 /// Deliberately arithmetic rather than a date crate: the provenance label must
 /// not depend on the machine's locale or time zone, and the one output format
 /// this module needs does not justify a dependency.
-fn format_utc_timestamp(millis: u64) -> String {
+pub(crate) fn format_utc_timestamp(millis: u64) -> String {
     let seconds = millis / 1_000;
     let days = (seconds / 86_400) as i64;
     let second_of_day = seconds % 86_400;

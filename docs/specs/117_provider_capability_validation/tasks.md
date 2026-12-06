@@ -65,7 +65,7 @@ all taken 2026-12-04) are in [`context.md`](context.md).
 | Task | State | Durable result |
 |---|---|---|
 | 1 · Capability profile and store (req 3, 9; D2, D3, D9; O4) | Done | New engine module `provider_capabilities.rs`: `Capability`, `Observation`, a private `Reason`, `PublishedLimits`, `ModelCapabilityProfile`, the derived `CapabilityState`, and `CapabilityStore`. The store writes `<data_dir>/provider-capabilities.json` atomically through `shared_file::write_replacing`, refuses an unknown file version, and keys by normalised `(provider, model, base_url)`; `ModelCapabilityProfile::is_stale` follows O4. `Config::provider_capabilities` is filled by `load_scoped` from the final `data_dir` and has no overlay entry, with the reason recorded at `classify_overlay_fields!`. Reasons are redacted by `SecretScanner` then cut to 300 chars at construction, and deserialisation re-sanitises. Deviations: a private `Reason` newtype makes the redaction impossible to bypass; duplicate keys collapse on load; `Inconclusive` derives as `Unknown` (its reason stays on `Observation::reason()`). Owner review fix: a corrupt or newer-version profile no longer fails `Config::load_scoped`; the loader treats it as an empty store and records the clear message in `RepositoryConfigReport::warnings` (never stdout), and `CapabilityStore::save` refuses to overwrite a file whose version is newer than the running build. **For Task 6:** nothing reads `RepositoryConfigReport::warnings` yet, so the ignored-profile warning is not visible anywhere; the provider editor should show it. Scoped checks passed: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`; `cargo nextest run -p workspace-engine --test provider_capabilities --test repository_config_trust` (69 passed); `cargo nextest run -p workspace-engine --lib config::` (8 passed); `scripts/quality-gate.sh fmt node lint typos deny`; `npm run specs:check -- --strict`. Workspace clippy and tests are left to CI. |
-| 2 · The probe over `ModelTransport` (req 1, 6, 7; D1, D4) | Not started | |
+| 2 · The probe over `ModelTransport` (req 1, 6, 7; D1, D4) | Done | New engine module `provider_probe.rs`: `PROBE_VERSION: u32 = 1`, `PROBE_TOKEN`, the public `probe(provider, model, base_url, &mut transport, &Config)` and `ProbeStep` (one variant per capability; `ProbeStep::ALL` seeds every capability `NotTested` and `capability()` maps each to its `Capability`, so #54 adds a variant). It drives `OpenAICompatibleAdapter` over a private `ProbeTransport` wrapper that borrows the caller's transport and captures the last raw body, so request building, streaming, textual recovery and spec 19's two-pass usage logic stay the product's. Five requests: Connect/Streaming/Usage share one SSE call; the native tool step offers only `probe_echo` with a fixed token; the replay carries the call, its result and `reasoning_content`; the parallel step asks for two calls; the effort step sends the cheapest level `supported_reasoning_levels` offers. A 401/403 records `Connect: Unsupported("authentication failed")` and stops after one request; every other failure is recorded and the run continues. A recovered textual call is `NativeToolCall: Unsupported("answered with a textual tool call")` and is not replayed (D4); one call when two were asked for is `Inconclusive`; a tool response with no reasoning is `Inconclusive`; an effort failure naming `reasoning_effort` is `Unsupported`, any other effort failure `Inconclusive`. `base_url` is stored normalised; `probed_at` is RFC 3339 via the existing `external_reference::format_utc_timestamp` (visibility widened to `pub(crate)`); `damaian_version` is `CARGO_PKG_VERSION`. Deviations: `probe` takes `&mut T` rather than `T` so tests can inspect `MockModelTransport::requests`, which the private wrapper makes possible without adding a `ModelTransport` impl for `&mut T`; `config` is deliberately not read (an observation must not be shaped by the declaration it checks) and is documented as the shared caller entry point; `model.rs` was not touched. The no-repository test proves the fixed bodies by two byte-identical runs (with a sentinel fixture and without) rather than a literal body snapshot. Tests (10 passed, 1 ignored live): every step observed (all 8, 5 requests); auth stops after Connect; rejected `tools` leaves replay `NotTested`; textual call `Unsupported`; one-for-two `Inconclusive`; effort 400 `Unsupported`; reasoning returned and replayed `Observed` (the replay body carries `reasoning_content`); `ProbeStep`/`Capability` coverage; no repository content and identical fixed bodies; a sentinel bearer key redacted from the profile JSON and every reason. Scoped checks passed: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`; `cargo nextest run -p workspace-engine --test provider_probe --locked` (10 passed, 1 ignored); `scripts/quality-gate.sh fmt node lint typos deny`; `npm run specs:check -- --strict`. Workspace clippy and tests are left to CI. |
 | 3 · Published limits and the Ollama check (req 1, 10; D6) | Not started | |
 | 4 · Use the profile: native-tools warning, effort, usage (req 4, 5, 8; D5; O1) | Not started | |
 | 5 · `damaian provider-check` and the audit event (req 2, 7) | Not started | |
@@ -112,38 +112,40 @@ Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`
 
 ## Task 2 · The probe over `ModelTransport` (req 1, 6, 7; D1, D4)
 
-- [ ] New module `crates/workspace-engine/src/provider_probe.rs`:
+- [x] New module `crates/workspace-engine/src/provider_probe.rs`:
       `probe(provider, model, base_url, transport, &Config) -> ModelCapabilityProfile`,
       driving `OpenAICompatibleAdapter` so request building, streaming,
       textual-call recovery and spec 19's usage logic are the product's own.
       `PROBE_VERSION: u32 = 1`.
-- [ ] The steps of proposal §5.2, in order, each a fixed prompt constant and a
+- [x] The steps of proposal §5.2, in order, each a fixed prompt constant and a
       fixed `max_tokens`. `probe_echo` is the only tool offered. A 401/403 at
       Connect stops the run with `Unsupported("authentication failed")`; every
       other failed step is recorded and the run continues.
-- [ ] D4: a tool call recovered from text is `NativeToolCall: Unsupported`
+- [x] D4: a tool call recovered from text is `NativeToolCall: Unsupported`
       with the reason "answered with a textual tool call".
-- [ ] One `ProbeStep` enum lists the steps and maps each to its `Capability`,
+- [x] One `ProbeStep` enum lists the steps and maps each to its `Capability`,
       so #54 adds its image step by adding a variant (proposal §5.8).
-- [ ] Tests, all on `MockModelTransport` sequences (one per step outcome):
+- [x] Tests, all on `MockModelTransport` sequences (one per step outcome):
       every step observed; auth failure stops after Connect; a provider that
       rejects `tools` gives `NativeToolCall: Unsupported` and
       `ToolResultReplay: NotTested`; a textual call is `Unsupported`; one call
       for two is `Inconclusive`; a 400 naming `reasoning_effort` is
       `Unsupported`; reasoning returned and accepted on replay is `Observed`.
-- [ ] **No repository content (req 6):** a test opens a fixture repository
+- [x] **No repository content (req 6):** a test opens a fixture repository
       containing a sentinel string, runs the probe, and asserts no recorded
       request body contains it and every body is one of the probe's fixed
       bodies (snapshot).
-- [ ] **No credentials (req 7):** a test with a sentinel key asserts the key
+- [x] **No credentials (req 7):** a test with a sentinel key asserts the key
       is absent from the profile JSON and from every reason.
-- [ ] An `#[ignore]`d test `probe_runs_against_a_real_provider`, doc comment
+- [x] An `#[ignore]`d test `probe_runs_against_a_real_provider`, doc comment
       giving the command (`DAMAIAN_PROBE_PROVIDER`, `DAMAIAN_PROBE_MODEL`, the
       provider's key variable, a temporary `DAMAIAN_DATA_DIR`).
 
 Files: `crates/workspace-engine/src/{provider_probe.rs,lib.rs}`,
 `crates/workspace-engine/src/model.rs` (only if `MockModelTransport` needs a
-new response shape), `crates/workspace-engine/tests/provider_probe.rs` (new).
+new response shape; none was needed), `crates/workspace-engine/tests/provider_probe.rs`
+(new), `crates/workspace-engine/src/external_reference.rs` (the timestamp
+helper's visibility only).
 Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`;
 `cargo nextest run -p workspace-engine --test provider_probe`.
 
