@@ -63,7 +63,28 @@ fn usage() -> &'static str {
 "
 }
 
+/// Stack for the thread every command runs on. `run()` is one large match whose
+/// arms hold their own `WorkspaceEngine` and `Config` copies, and a debug build
+/// gives each arm's locals a separate slot: its frame measured about 7.7 MiB on
+/// 2026-12-06, so a `Config` field or a compiler change pushed it past the
+/// 8 MiB main-thread stack and every command aborted. Release frames are far
+/// smaller. 64 MiB is reserved, not committed, so the margin costs nothing;
+/// splitting `run()` into one function per command would remove the cause.
+const COMMAND_THREAD_STACK_BYTES: usize = 64 * 1024 * 1024;
+
 fn main() {
+    let worker = std::thread::Builder::new()
+        .name("damaian-cli".to_string())
+        .stack_size(COMMAND_THREAD_STACK_BYTES)
+        .spawn(main_on_command_thread)
+        .expect("spawn the command thread");
+    if let Err(panic) = worker.join() {
+        // The panic message is already on stderr; keep the usual exit status.
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn main_on_command_thread() {
     // `mcp-serve` is a passive launch (spec 52 D9): it must not migrate the
     // data directory or sweep orphans before serving, so it is recognised
     // before either startup step. Its own schema check runs inside the module.
