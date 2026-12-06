@@ -2649,6 +2649,15 @@ impl ChatOrchestrator {
                         kind: "fetch".to_string(),
                         proposal_id: proposal.id.clone(),
                     })
+            })
+            .or_else(|| {
+                proposals
+                    .pull_request
+                    .as_ref()
+                    .map(|proposal| crate::session::PendingApprovalRef {
+                        kind: PULL_REQUEST_APPROVAL_KIND.to_string(),
+                        proposal_id: proposal.id.clone(),
+                    })
             });
         let pending_question = proposals
             .question
@@ -2900,6 +2909,8 @@ impl ChatOrchestrator {
                         "question_pending".to_string()
                     } else if proposals.fetch.is_some() {
                         "fetch_approval_required".to_string()
+                    } else if proposals.pull_request.is_some() {
+                        "pull_request_review_required".to_string()
                     } else if stop_reason == StopReason::ToolBudget {
                         "tool_budget_exhausted".to_string()
                     } else if stop_reason == StopReason::TokenBudget {
@@ -2999,6 +3010,7 @@ impl ChatOrchestrator {
             plan_proposal: proposals.plan,
             question_proposal: proposals.question,
             fetch_proposal: proposals.fetch,
+            pull_request_proposal: proposals.pull_request,
             fallback_proposal: None,
             round_budget_proposal: None,
             check_batch: proposals.checks,
@@ -3116,6 +3128,7 @@ impl ChatOrchestrator {
             plan_proposal: None,
             question_proposal: None,
             fetch_proposal: None,
+            pull_request_proposal: None,
             fallback_proposal: None,
             round_budget_proposal: None,
             check_batch: None,

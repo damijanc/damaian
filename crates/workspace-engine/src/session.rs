@@ -731,6 +731,9 @@ pub mod message_kind {
     pub const PLAN_PROPOSAL: &str = "plan_proposal";
     pub const PLAN_DECISION: &str = "plan_decision";
     pub const VERIFICATION_REPORT: &str = "verification_report";
+    /// How a pull-request card was closed (spec 37 D15): the next turn reads
+    /// the outcome here, because the turn that proposed it is not resumed.
+    pub const PULL_REQUEST_OUTCOME: &str = "pull_request_outcome";
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -839,7 +842,7 @@ pub enum ExportFormat {
 /// link back to the task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingApprovalRef {
-    /// `"command"`, `"patch"`, `"plan"`, `"provider_fallback"`,
+    /// `"command"`, `"patch"`, `"plan"`, `"provider_fallback"`, `"pull_request"`,
     /// `"round_budget"` or `"checks"`.
     pub kind: String,
     pub proposal_id: String,

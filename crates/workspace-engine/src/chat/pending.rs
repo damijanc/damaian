@@ -614,6 +614,7 @@ fn compaction_identity(
         | ToolAction::AskUser(_)
         | ToolAction::TurnNotes { .. }
         | ToolAction::ProposeMemory { .. }
+        | ToolAction::ProposePullRequest(_)
         | ToolAction::McpToolSearch { .. } => Some((
             CompactedToolKind::Command,
             ToolIdentity::endpoint(tool_action_marker(action).0.to_string()),

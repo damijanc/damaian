@@ -2684,6 +2684,7 @@ impl ChatOrchestrator {
             plan_proposal: None,
             question_proposal: None,
             fetch_proposal: None,
+            pull_request_proposal: None,
             fallback_proposal: None,
             round_budget_proposal: None,
             check_batch,

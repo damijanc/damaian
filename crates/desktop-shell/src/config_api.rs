@@ -623,6 +623,14 @@ pub(crate) fn configure_chat_integrations(engine: &mut WorkspaceEngine) {
     engine
         .chat_orchestrator
         .set_mcp_token_resolver(mcp_token_resolver());
+    // The model's `propose_pull_request` prepares through the same delivery
+    // engine the routes use; under test it gets the routes' fake-or-missing
+    // `gh`, so no shell test can reach the real one.
+    #[cfg(test)]
+    {
+        let delivery = crate::delivery_api::delivery_engine(engine, "");
+        engine.chat_orchestrator.set_delivery_engine(delivery);
+    }
     if let Some(runner) = browser_diagnostics_runner_for_config(&engine.config) {
         engine.chat_orchestrator.set_web_diagnostics_runner(runner);
     }

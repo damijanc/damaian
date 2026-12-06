@@ -1178,7 +1178,8 @@ fn the_resume_plan_route_refuses_changes_with_an_approval() {
 #[test]
 fn status_rows_are_chosen_by_the_engines_kinds_and_never_by_text() {
     // Spec 116 req. 12–13, 16: the client's list is exactly the engine's
-    // eight kinds, and the status row decides by `kind` alone.
+    // kinds, and the status row decides by `kind` alone. Spec 37 Task 7 added
+    // the ninth, a pull-request card's outcome.
     use workspace_engine::session::message_kind;
     let app = include_str!("../static/app.js");
     let list = app
@@ -1202,6 +1203,7 @@ fn status_rows_are_chosen_by_the_engines_kinds_and_never_by_text() {
             message_kind::PLAN_PROPOSAL,
             message_kind::PLAN_DECISION,
             message_kind::VERIFICATION_REPORT,
+            message_kind::PULL_REQUEST_OUTCOME,
         ]
     );
     let row = app
@@ -3559,6 +3561,7 @@ fn app_js_places_every_pending_decision_kind_above_the_composer() {
         Kind::Fallback,
         Kind::ContextReview,
         Kind::Fetch,
+        Kind::PullRequest,
     ];
     let append = app_js_function("appendProposals");
     let fields = &super::APP_JS[super::APP_JS
@@ -3576,6 +3579,7 @@ fn app_js_places_every_pending_decision_kind_above_the_composer() {
             Kind::Fallback => ("fallbackProposal", "createFallbackOffer"),
             Kind::ContextReview => ("contextReview", "createContextReview"),
             Kind::Fetch => ("fetchProposal", "createFetchApproval"),
+            Kind::PullRequest => ("pullRequestProposal", "createPullRequestProposalCard"),
         };
         assert!(
             fields.contains(&format!("  {}: \"{field}\",", kind.as_str())),
@@ -10850,6 +10854,41 @@ fn the_delivery_dialog_keeps_push_and_publication_approvals_separate() {
         assert!(
             !dialog.contains(forbidden),
             "the delivery dialog must not offer or send {forbidden}: {dialog}"
+        );
+    }
+}
+
+/// Spec 37 Task 7: the model's pull-request card approves nothing itself. It
+/// opens the Create PR dialog, where the push and the publication are each
+/// their own typed approval, and closing it is a settlement, not an approval.
+#[test]
+fn the_pull_request_card_opens_the_dialog_and_approves_nothing_itself() {
+    let app = include_str!("../static/app.js");
+    let card = app
+        .split("function createPullRequestProposalCard(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("the pull-request card");
+    assert!(card.contains("showCreatePrDialog("), "{card}");
+    assert!(
+        card.contains("/api/pull-request-proposal-settled"),
+        "{card}"
+    );
+    assert!(
+        card.contains("Nothing has been pushed or published"),
+        "{card}"
+    );
+    for forbidden in [
+        "approval:",
+        "\"/api/push\"",
+        "\"/api/pull-request\"",
+        "Allow always",
+        "Approve for this session",
+        "/api/answer",
+    ] {
+        assert!(
+            !card.contains(forbidden),
+            "the card must not send or offer {forbidden}: {card}"
         );
     }
 }

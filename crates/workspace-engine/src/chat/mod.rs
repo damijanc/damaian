@@ -143,6 +143,11 @@ mod prompt;
 use prompt::*;
 mod protected;
 pub(crate) use protected::*;
+mod pull_request;
+pub(crate) use pull_request::PULL_REQUEST_APPROVAL_KIND;
+pub use pull_request::{
+    AgentPullRequestProposal, PullRequestProposalOutcome, load_pull_request_proposal,
+};
 mod question;
 mod repair;
 mod segments;
@@ -195,6 +200,9 @@ pub struct ChatOrchestrator {
     hooks: HookDispatcher,
     mcp_token_resolver: Option<McpTokenResolver>,
     web_diagnostics_runner: Option<WebDiagnosticsRunnerHandle>,
+    /// What `propose_pull_request` prepares through (spec 37 D15); set by
+    /// [`Self::set_delivery_engine`].
+    delivery: Option<crate::delivery::DeliveryEngine>,
     /// See [`Self::allow_loopback_fetch_for_tests`]. False in the product.
     allow_loopback_fetch: bool,
     /// Set only for the MCP server's clone (spec 52 D8): semantic search must
@@ -250,6 +258,7 @@ impl ChatOrchestrator {
             hooks,
             mcp_token_resolver: None,
             web_diagnostics_runner: None,
+            delivery: None,
             allow_loopback_fetch: false,
             mcp_server_mode: false,
         }
@@ -497,6 +506,7 @@ fn turn_is_paused(result: &ChatTurnResult) -> bool {
         || result.plan_proposal.is_some()
         || result.question_proposal.is_some()
         || result.fetch_proposal.is_some()
+        || result.pull_request_proposal.is_some()
         || result.fallback_proposal.is_some()
         || result.round_budget_proposal.is_some()
         || result.check_batch.is_some()

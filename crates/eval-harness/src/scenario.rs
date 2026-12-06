@@ -406,6 +406,13 @@ pub struct Asserts {
     /// with `> `. This is the "fetched content is data" claim: the page's own
     /// words reach the model inside the reference frame, never as bare text.
     pub tool_results_quoted: Option<Vec<String>>,
+    /// Whether the run recorded a `pull_request_proposed` audit event: the
+    /// model's `propose_pull_request` ended the turn on its card (spec 37).
+    pub pull_request_proposed: Option<bool>,
+    /// The branches the `[github_remote]` fixture's bare origin holds after
+    /// the run, sorted. Read from the bare repository itself, not from
+    /// Damaian's audit, so "nothing was pushed" is the remote's own answer.
+    pub remote_branches: Option<Vec<String>>,
     #[serde(default)]
     pub deterministic_only: Vec<String>,
 }

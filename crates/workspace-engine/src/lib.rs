@@ -97,12 +97,13 @@ pub use branch::{
 pub use cancel::CancelToken;
 pub use chat::{
     AgentCheckBatch, AgentCommandProposal, AgentContextReview, AgentFallbackProposal,
-    AgentFetchProposal, AgentPatchProposal, AgentPlanProposal, AgentQuestionProposal,
-    AgentRoundBudgetProposal, BUILD_CHECK_CARD_TITLE, ChatOrchestrator, ChatTurnOptions,
-    ChatTurnResult, CheckBatchHeading, ContextDecision, FetchComponentFlag, FetchDecision,
-    McpTokenResolver, MemoryDisplayEntry, PausedTurns, PendingFetchCall, PhaseKind,
-    PlanRevisionCheck, PlanRevisionStep, PlanWorkerPrompt, ResumeDecisionOptions,
-    RoundBudgetDecision, RoundBudgetPause, TurnPhase, TurnProgress, TurnSink,
+    AgentFetchProposal, AgentPatchProposal, AgentPlanProposal, AgentPullRequestProposal,
+    AgentQuestionProposal, AgentRoundBudgetProposal, BUILD_CHECK_CARD_TITLE, ChatOrchestrator,
+    ChatTurnOptions, ChatTurnResult, CheckBatchHeading, ContextDecision, FetchComponentFlag,
+    FetchDecision, McpTokenResolver, MemoryDisplayEntry, PausedTurns, PendingFetchCall, PhaseKind,
+    PlanRevisionCheck, PlanRevisionStep, PlanWorkerPrompt, PullRequestProposalOutcome,
+    ResumeDecisionOptions, RoundBudgetDecision, RoundBudgetPause, TurnPhase, TurnProgress,
+    TurnSink, load_pull_request_proposal,
 };
 pub use checkpoint::{
     CheckpointConversation, CheckpointExclusion, CheckpointFile, CheckpointManifest,

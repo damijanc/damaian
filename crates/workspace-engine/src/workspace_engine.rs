@@ -187,7 +187,7 @@ impl WorkspaceEngine {
             validation_orchestrator.clone(),
             checkpoint_store.clone(),
         );
-        let chat_orchestrator = ChatOrchestrator::new(
+        let mut chat_orchestrator = ChatOrchestrator::new(
             config.clone(),
             scanner.clone(),
             audit_log.clone(),
@@ -234,6 +234,7 @@ impl WorkspaceEngine {
             git.clone(),
             branch.clone(),
         );
+        chat_orchestrator.set_delivery_engine(delivery.clone());
         let edit_orchestrator = EditOrchestrator::new(
             config.clone(),
             scanner.clone(),

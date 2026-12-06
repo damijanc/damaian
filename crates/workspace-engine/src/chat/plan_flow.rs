@@ -952,7 +952,10 @@ pub(super) fn action_awaits_plan_review(
         | ToolAction::CompleteStep
         | ToolAction::AskUser(_)
         | ToolAction::TurnNotes { .. }
-        | ToolAction::ProposeMemory { .. } => false,
+        | ToolAction::ProposeMemory { .. }
+        // Prepares local records and ends on its own card; the push and the
+        // publication are each the user's approval there (spec 37 D15).
+        | ToolAction::ProposePullRequest(_) => false,
         // Reads.
         ToolAction::ReadFile { .. }
         | ToolAction::ListDirectory { .. }

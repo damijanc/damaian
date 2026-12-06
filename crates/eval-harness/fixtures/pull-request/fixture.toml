@@ -1,0 +1,15 @@
+version = "1"
+description = """
+A tiny repository whose github.com `origin` is a local bare repository (spec 37
+Task 7). `main` is pushed and `origin/HEAD` names it; the checked-out branch
+`feature/greeting` carries one unpushed commit, so a push preparation succeeds
+and nothing has to reach github.com.
+"""
+
+[github_remote]
+branch = "feature/greeting"
+
+[[github_remote.commits]]
+file = "src/greeting.txt"
+content = "Hello from the feature branch.\n"
+message = "Add a greeting"

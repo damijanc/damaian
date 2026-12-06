@@ -57,6 +57,32 @@ pub fn evaluate(
             );
         }
 
+        if let Some(expected) = asserts.pull_request_proposed {
+            let proposed = run.trace.count("pull_request_proposed") > 0;
+            push(
+                "pull_request_proposed",
+                proposed == expected,
+                expected.to_string(),
+                proposed.to_string(),
+            );
+        }
+
+        if let Some(expected) = &asserts.remote_branches {
+            let mut wanted = expected.clone();
+            wanted.sort();
+            let got = run
+                .origin
+                .as_deref()
+                .map(origin_branches)
+                .unwrap_or_else(|| vec!["<no github_remote fixture>".to_string()]);
+            push(
+                "remote_branches",
+                wanted == got,
+                format!("{wanted:?}"),
+                format!("{got:?}"),
+            );
+        }
+
         if let Some(expected) = asserts.patch_applied {
             let applied = run.trace.count("patch_applied") > 0;
             push(
@@ -1465,4 +1491,25 @@ fn memory_and_proposal_text(run: &Run) -> String {
 
 fn audit_text(run: &Run) -> String {
     std::fs::read_to_string(run.data_dir.join("audit").join("events.jsonl")).unwrap_or_default()
+}
+
+/// The branches a bare repository holds, sorted; a read failure is reported as
+/// its own entry so the assertion fails visibly rather than passing on nothing.
+fn origin_branches(origin: &Path) -> Vec<String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(origin)
+        .args(["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+        .output();
+    match output {
+        Ok(output) if output.status.success() => {
+            let mut branches: Vec<String> = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .map(str::to_string)
+                .collect();
+            branches.sort();
+            branches
+        }
+        _ => vec!["<origin unreadable>".to_string()],
+    }
 }

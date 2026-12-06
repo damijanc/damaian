@@ -40,6 +40,7 @@ pub(crate) enum Route {
     Push,
     PullRequestPreparation,
     PullRequest,
+    PullRequestProposalSettled,
     MergePreparation,
     TerminalCwd,
     TerminalRun,
@@ -200,6 +201,11 @@ pub(crate) const ROUTES: &[(&str, &str, Route)] = &[
         Route::PullRequestPreparation,
     ),
     ("POST", "/api/pull-request", Route::PullRequest),
+    (
+        "POST",
+        "/api/pull-request-proposal-settled",
+        Route::PullRequestProposalSettled,
+    ),
     ("GET", "/api/merge-preparation", Route::MergePreparation),
     ("GET", "/api/terminal-cwd", Route::TerminalCwd),
     ("POST", "/api/terminal-run", Route::TerminalRun),
@@ -444,6 +450,9 @@ impl Route {
             // be deciding about a turn that is still running.
             | Route::RecoveryDecision
             | Route::RecoveryApprovalResolved
+            // Spec 37 D15: closes the model's pull-request card, writing the
+            // task's status and the outcome line into the session log.
+            | Route::PullRequestProposalSettled
             // Starting a worker from a session (D2).
             | Route::PlanToWorker
             | Route::StartWorker => true,
@@ -667,6 +676,7 @@ mod tests {
             "/api/compact",
             "/api/recovery-decision",
             "/api/recovery-approval-resolved",
+            "/api/pull-request-proposal-settled",
             "/api/plan-to-worker",
             "/api/workers",
         ]

@@ -505,6 +505,15 @@ pub enum ReattachedApproval {
         proposal_id: String,
         call: PendingFetchCall,
     },
+    /// A pull request the model proposed (spec 37 D15). The card is saved on
+    /// its own, with no paused turn — the turn is not resumed — so it is
+    /// re-presented as written; a card file that is gone fails the task,
+    /// because there would be nothing to open. Nothing was pushed or
+    /// published by the proposal itself.
+    PullRequest {
+        task_id: String,
+        proposal: Box<crate::chat::AgentPullRequestProposal>,
+    },
     /// A verification check batch waiting for one card's decisions (spec 23).
     /// Its paused turn is on disk, so the batch is re-presented rather than
     /// lost; a paused turn that is gone, or one with no proposals, fails the
@@ -789,6 +798,18 @@ fn read_task_pending(
                 })
                 .ok_or_else(|| {
                     format!("the paused turn behind fetch approval {proposal_id} is gone")
+                })
+        }
+        Some(PendingDecision::Approval(PendingApprovalRef { kind, proposal_id }))
+            if kind == crate::chat::PULL_REQUEST_APPROVAL_KIND =>
+        {
+            crate::chat::load_pull_request_proposal(store.data_dir(), proposal_id)
+                .map(|proposal| ReattachedApproval::PullRequest {
+                    task_id: task_id.clone(),
+                    proposal: Box::new(proposal),
+                })
+                .map_err(|error| {
+                    format!("pull-request proposal {proposal_id} is unreadable: {error:?}")
                 })
         }
         Some(PendingDecision::Approval(PendingApprovalRef { kind, proposal_id }))

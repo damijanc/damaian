@@ -2784,7 +2784,12 @@ async function openCreatePrDialog() {
   showCreatePrDialog(status, repoPath, sessionId);
 }
 
-function showCreatePrDialog(status, repoPath, sessionId) {
+// `proposal` is the model's pull-request card (spec 37 D15) when the dialog
+// is opened from it: its base, issues and draft flag are pre-filled, its title
+// and summary are the draft (no drafting call), and the dialog opens at the
+// push step. The push and the publication are still each the user's click.
+// `onCreated(prepareId)` reports the created pull request's record to it.
+function showCreatePrDialog(status, repoPath, sessionId, { proposal = null, onCreated } = {}) {
   const backdrop = document.createElement("div");
   backdrop.className = "app-dialog-backdrop";
   backdrop.innerHTML = `
@@ -3067,8 +3072,22 @@ function showCreatePrDialog(status, repoPath, sessionId) {
   applyBase(status.base);
   baseSelect.addEventListener("change", refreshSummary);
   baseInput.addEventListener("input", refreshSummary);
-  issuesInput.value = "";
-  draftFlag.checked = true;
+  issuesInput.value = proposal?.issues || "";
+  draftFlag.checked = proposal ? proposal.draft !== false : true;
+  if (proposal?.base) {
+    // The base the model named because the user named it. Shown, never
+    // chosen silently: the user still sees and can change it here.
+    if (!basePicker.hidden && [...baseSelect.options].some((o) => o.value === proposal.base)) {
+      baseSelect.value = proposal.base;
+    } else if (basePicker.hidden) {
+      baseField.hidden = false;
+      baseInput.value = proposal.base;
+    }
+    refreshSummary();
+  }
+  if (proposal) {
+    targetNote.textContent = `${targetNote.textContent} Proposed by the model: check the base, then review the push.`;
+  }
 
   if (!status.canStart && !(status.existing || []).length) {
     prepareButton.hidden = true;
@@ -3151,6 +3170,9 @@ function showCreatePrDialog(status, repoPath, sessionId) {
           base: currentBase(),
           issues: requestedIssues,
           draft: (payloadStep.hidden ? draftFlag.checked : editorDraft.checked) ? "true" : "false",
+          // The model's own title and summary are the draft's (no drafting
+          // call is made when they are sent).
+          ...(proposal ? { title: proposal.title, summary: proposal.summary } : {}),
           ...chatModelFormFields(),
         }),
       );
@@ -3314,6 +3336,7 @@ function showCreatePrDialog(status, repoPath, sessionId) {
       }`;
       resultEl.append(reported);
       createSubmit.disabled = true;
+      if (onCreated) await onCreated(prPreparation.prepareId);
       await refreshRepoBar();
     } catch (error) {
       showError(error.message);
@@ -3325,6 +3348,118 @@ function showCreatePrDialog(status, repoPath, sessionId) {
   setBusy(false);
   if (!baseField.hidden) baseInput.focus();
   else if (!basePicker.hidden) baseSelect.focus();
+  // From the model's card the dialog opens at the push step: the push is
+  // prepared (nothing is pushed) when the base is already known.
+  if (proposal && !prepareButton.hidden && currentBase()) prepareButton.click();
+}
+
+// Spec 37 D15: the card the model's `propose_pull_request` ends the turn on.
+// It pushes and publishes nothing. *Review* opens the Create PR dialog at the
+// push step, where the push (`approval=push`) and the publication
+// (`approval=pull_request`) are each the user's own click; *Close* settles the
+// card without a pull request. Either way the outcome is recorded in the
+// session for the next turn. Every text here was redacted by the engine.
+function createPullRequestProposalCard(proposal, proposalRepo, options = {}) {
+  const sessionId = proposal.sessionId || currentSessionId;
+  const card = document.createElement("section");
+  card.className = "branch-card pull-request-proposal-card";
+  card.dataset.proposalId = proposal.proposalId || proposal.id || "";
+
+  const title = document.createElement("p");
+  title.className = "branch-card-title";
+  title.textContent = "Pull request proposed";
+  const lines = document.createElement("ul");
+  lines.className = "branch-card-list";
+  const push = proposal.push || {};
+  const base =
+    proposal.base ||
+    proposal.pullRequest?.base?.base ||
+    (push.base?.kind === "resolved" ? push.base.base : "");
+  const commits = push.write?.commits || [];
+  for (const line of [
+    `Title: ${proposal.title}`,
+    `Branch: ${push.branch || "the current branch"}${push.remote ? ` → ${push.remote}` : ""}`,
+    `Base: ${base || "you choose it in the dialog"}`,
+    push.alreadyPushed
+      ? "The remote already has this commit; there is nothing to push."
+      : `${commits.length} commit${commits.length === 1 ? "" : "s"} to push`,
+  ]) {
+    const item = document.createElement("li");
+    item.textContent = line;
+    lines.append(item);
+  }
+  const note = document.createElement("p");
+  note.className = "branch-card-message";
+  note.textContent =
+    "Nothing has been pushed or published. Review the push, then the pull request; each is " +
+    "its own approval.";
+  const result = document.createElement("p");
+  result.className = "pull-request-proposal-result";
+  result.hidden = true;
+
+  const actions = document.createElement("div");
+  actions.className = "branch-actions";
+  actions.dataset.decisionControls = "true";
+  const review = document.createElement("button");
+  review.type = "button";
+  review.className = "app-dialog-btn app-dialog-confirm";
+  review.textContent = "Review push and pull request…";
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "btn-sm btn-quiet";
+  close.textContent = "Close without a pull request";
+  actions.append(review, close);
+  card.append(title, lines, note, actions, result);
+
+  const settle = async (outcome, pullRequestId = "") => {
+    review.disabled = true;
+    close.disabled = true;
+    try {
+      await api(
+        "/api/pull-request-proposal-settled",
+        form({
+          repo: proposalRepo,
+          session_id: sessionId,
+          task_id: proposal.taskId,
+          proposal_id: card.dataset.proposalId,
+          outcome,
+          pull_request_id: pullRequestId,
+        }),
+      );
+      result.hidden = false;
+      result.textContent =
+        outcome === "created"
+          ? "The pull request was created. The outcome is recorded in this conversation."
+          : "Closed. No pull request was created from this card.";
+      actions.hidden = true;
+      settlePendingDecision(card);
+      options.onSettled?.(outcome);
+    } catch (error) {
+      review.disabled = false;
+      close.disabled = false;
+      toast(`Could not close the pull-request card: ${error.message}`);
+    }
+  };
+
+  review.addEventListener("click", async () => {
+    let status = null;
+    try {
+      status = await api(
+        `/api/delivery-status?repo=${encodeURIComponent(proposalRepo)}&session=${encodeURIComponent(
+          sessionId,
+        )}`,
+      );
+    } catch (error) {
+      toast(`Could not read the branch: ${error.message}`);
+      return;
+    }
+    showCreatePrDialog(status, proposalRepo, sessionId, {
+      proposal,
+      onCreated: (prepareId) => settle("created", prepareId),
+    });
+  });
+  close.addEventListener("click", () => settle("closed"));
+  return card;
 }
 
 function setProjectsCollapsed(collapsed, persist = true) {
@@ -8679,6 +8814,7 @@ const STATUS_ROW_KINDS = new Set([
   "plan_proposal",
   "plan_decision",
   "verification_report",
+  "pull_request_outcome",
 ]);
 const STATUS_ROW_MAX_LINES = 3;
 const STATUS_ROW_MAX_CHARS = 300;
@@ -10017,6 +10153,7 @@ function createReattachedApprovalCard(approval) {
     round_budget: "A turn was waiting for your decision when Damaian stopped",
     context_review: "A turn was waiting for you to review its context when Damaian stopped",
     fetch: "A page read was waiting for your approval when Damaian stopped",
+    pull_request: "A proposed pull request was waiting for your review when Damaian stopped",
     checks: "Checks were waiting for your approval when Damaian stopped",
   };
   const notes = {
@@ -10048,6 +10185,11 @@ function createReattachedApprovalCard(approval) {
     fetch:
       "This turn was paused before it requested a page, and it was saved while you decided. " +
       "Allowing continues that turn and makes the request; Don't fetch sends nothing.",
+    // Spec 37 D15: the proposal's turn had already ended; nothing was pushed
+    // or published by it.
+    pull_request:
+      "Nothing was pushed or published. Reviewing opens the pull-request dialog, where the " +
+      "push and the publication are each your own approval.",
     checks:
       "The verification of an applied patch stopped on this card. Deciding it continues the " +
       "same attempt; the report follows when every check is answered.",
@@ -10087,6 +10229,15 @@ function createReattachedApprovalCard(approval) {
     // Spec 51: the paused turn carries the verbatim URL, so the live dialog is
     // rebuilt and answers through the same fetch-decision route.
     wrapper.append(createFetchApproval(approval.payload, repo(), approval.sessionId));
+  } else if (approval.kind === "pull_request") {
+    wrapper.append(
+      createPullRequestProposalCard(approval.payload, repo(), {
+        onSettled: () => {
+          reattachedApprovals = reattachedApprovals.filter((entry) => entry !== approval);
+          settlePendingDecision(wrapper);
+        },
+      }),
+    );
   } else if (approval.kind === "checks") {
     wrapper.append(
       createCheckBatchCard(approval.payload, repo(), {
@@ -15984,6 +16135,9 @@ function appendProposals(message, payload, repo) {
   if (payload.fetchProposal) {
     place("fetchProposal", createFetchApproval(payload.fetchProposal, repo));
   }
+  if (payload.pullRequestProposal) {
+    place("pullRequestProposal", createPullRequestProposalCard(payload.pullRequestProposal, repo));
+  }
   if (payload.contextReview) {
     place("contextReview", createContextReview(payload.contextReview, repo));
   }
@@ -16016,6 +16170,7 @@ const PENDING_DECISION_FIELDS = {
   fallback: "fallbackProposal",
   context_review: "contextReview",
   fetch: "fetchProposal",
+  pull_request: "pullRequestProposal",
 };
 
 // `message` is the bubble that raised the decision (a plan bubble marks its
@@ -16331,6 +16486,7 @@ const COMPOSER_LOCK_PLACEHOLDERS = {
   round_budget: "Answer the round budget first",
   fallback: "Answer the provider fallback first",
   context_review: "Send or decline the context first",
+  pull_request: "Review or close the pull request first",
 };
 
 // Spec 113 requirement 1: what typing over a pending plan does. Typed text is

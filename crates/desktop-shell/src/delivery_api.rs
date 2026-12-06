@@ -15,8 +15,8 @@
 
 use super::*;
 use workspace_engine::{
-    DeliveryEngine, DeliveryError, ExternalWrite, PullRequestInputs, PullRequestRequest,
-    RemoteAccess,
+    DeliveryEngine, DeliveryError, ExternalWrite, PullRequestInputs, PullRequestProposalOutcome,
+    PullRequestRequest, RemoteAccess,
 };
 
 /// The engine's delivery half, with the `gh` it runs. A test names a fake for
@@ -435,6 +435,64 @@ pub(crate) fn handle_pull_request(stream: &mut dyn Write, request: &Request) -> 
             let (status, body) = delivery_apply_error_response(&error, "pull_request_failed");
             write_response(stream, request, status, "application/json", &body)
         }
+    }
+}
+
+/// Closes the model's pull-request card (spec 37 D15). It authorises
+/// nothing: the push and the publication went, or did not go, through their
+/// own routes above. `outcome=created` names the pull-request record the
+/// dialog created, which the engine checks; `outcome=closed` is every other
+/// way the card is closed. The task leaves its pending state and the outcome
+/// is written into the session for the next turn.
+pub(crate) fn handle_pull_request_proposal_settled(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let repo = required_form(&form, "repo")?;
+    let session_id = required_form(&form, "session_id")?;
+    let task_id = required_form(&form, "task_id")?;
+    let proposal_id = required_form(&form, "proposal_id")?;
+    let outcome = match form.get("outcome").map(String::as_str) {
+        Some("created") => PullRequestProposalOutcome::Created {
+            pull_request_id: required_form(&form, "pull_request_id")?,
+        },
+        Some("closed") => PullRequestProposalOutcome::Closed,
+        _ => {
+            return bad_request(
+                stream,
+                request,
+                "outcome_required",
+                "Say how the pull-request card was closed (outcome=created or outcome=closed).",
+            );
+        }
+    };
+    let engine = engine_for_repo(&repo)?;
+    match engine.chat_orchestrator.settle_pull_request_proposal(
+        &session_id,
+        &task_id,
+        &proposal_id,
+        outcome,
+    ) {
+        Ok(task) => write_response(
+            stream,
+            request,
+            200,
+            "application/json",
+            &format!(
+                "{{\"sessionId\":\"{}\",\"taskId\":\"{}\",\"taskStatus\":\"{}\"}}",
+                escape_json(&session_id),
+                escape_json(&task_id),
+                task.status.as_str()
+            ),
+        ),
+        Err(error) => write_response(
+            stream,
+            request,
+            409,
+            "application/json",
+            &delivery_error_body("pull_request_proposal_refused", &error.to_string()),
+        ),
     }
 }
 

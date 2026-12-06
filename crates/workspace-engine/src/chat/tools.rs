@@ -164,6 +164,28 @@ pub(crate) enum ToolAction {
         source: Option<String>,
         evidence_path: Option<String>,
     },
+    /// The model proposes delivering the current branch as a pull request
+    /// (spec 37 D15). It prepares and ends the turn on the pull-request card;
+    /// it never pushes or publishes. Each of those is the user's own approval.
+    ProposePullRequest(PullRequestProposalInput),
+}
+
+/// Bounds on `propose_pull_request`'s arguments. The title is GitHub's own
+/// limit; the rest keep one card readable.
+pub(crate) const PULL_REQUEST_TITLE_MAX_CHARS: usize = 256;
+pub(crate) const PULL_REQUEST_SUMMARY_MAX_CHARS: usize = 16_000;
+pub(crate) const PULL_REQUEST_BASE_MAX_CHARS: usize = 255;
+pub(crate) const PULL_REQUEST_ISSUES_MAX_CHARS: usize = 2_000;
+
+/// `propose_pull_request`'s arguments as the model gave them, not yet
+/// redacted (spec 37 D15).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PullRequestProposalInput {
+    pub(crate) title: String,
+    pub(crate) summary: String,
+    pub(crate) base: Option<String>,
+    pub(crate) issues: Option<String>,
+    pub(crate) draft: bool,
 }
 
 /// What dispatching a tool can change beyond its own result.
@@ -220,7 +242,12 @@ pub(crate) fn action_effect(action: &ToolAction) -> ActionEffect {
         | ToolAction::EditFile { .. }
         // Writes only the session log, and waits on the user rather than
         // running beside another call (spec 50 Task 4 pauses the turn here).
-        | ToolAction::AskUser(_) => ActionEffect::ShapesTurn,
+        | ToolAction::AskUser(_)
+        // Prepares local records and reads the remote, then ends the turn on
+        // the card. Nothing reaches the remote: the push and the publication
+        // are the user's separate approvals (spec 37 D15), so a crash here is
+        // an interruption, not an unknown external outcome.
+        | ToolAction::ProposePullRequest(_) => ActionEffect::ShapesTurn,
         ToolAction::ReadFile { .. }
         | ToolAction::ListDirectory { .. }
         | ToolAction::SearchContent { .. }
@@ -353,6 +380,7 @@ pub(super) fn tool_event_payload(
         ToolAction::FetchUrl { .. } => ("fetch_url", Vec::new()),
         ToolAction::TurnNotes { .. } => ("turn_notes", Vec::new()),
         ToolAction::ProposeMemory { .. } => ("propose_memory", Vec::new()),
+        ToolAction::ProposePullRequest(_) => ("propose_pull_request", Vec::new()),
         ToolAction::Command(_) => ("run_command", Vec::new()),
         ToolAction::WebDiagnostic(_) => ("web_diagnostic", Vec::new()),
         ToolAction::McpCall { .. } => ("mcp_call", Vec::new()),
@@ -493,6 +521,11 @@ fn tool_action_marker_unscoped(
         // The statement is model-authored and may contain a secret the gate
         // will refuse; the marker carries no reference for it.
         ToolAction::ProposeMemory { .. } => ("propose_memory", String::new(), side_effecting),
+        // The title is model-authored and not yet redacted when the marker is
+        // written, so the reference stays empty.
+        ToolAction::ProposePullRequest(_) => {
+            ("propose_pull_request", String::new(), side_effecting)
+        }
         // Only the size: the notes themselves are in the session log, and a
         // reference must not leak model-written text into the action log.
         ToolAction::TurnNotes { text, .. } => (
@@ -615,6 +648,7 @@ pub(super) fn tool_action_label(action: &ToolAction) -> String {
             Err(_) => "Fetch URL".to_string(),
         },
         ToolAction::ProposeMemory { .. } => "Suggesting a memory".to_string(),
+        ToolAction::ProposePullRequest(_) => "Preparing a pull request".to_string(),
         ToolAction::TurnNotes { replace, .. } => {
             if *replace {
                 "Updating notes".to_string()

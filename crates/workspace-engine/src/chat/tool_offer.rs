@@ -540,6 +540,17 @@ impl ChatOrchestrator {
             if fetch_url_offered {
                 tools.push(fetch_url_tool_definition());
             }
+            // Spec 37 D15: Code mode with `allow_remote_writes` on, both from
+            // the one matrix.
+            if offered(&ToolAction::ProposePullRequest(PullRequestProposalInput {
+                title: String::new(),
+                summary: String::new(),
+                base: None,
+                issues: None,
+                draft: true,
+            })) {
+                tools.push(propose_pull_request_tool_definition());
+            }
             if offered(&ToolAction::ReadFile {
                 path: String::new(),
                 range: None,

@@ -19,6 +19,7 @@ use workspace_engine::{
 
 use crate::{
     check_batch_card_json, escape_json, fetch_proposal_json, patch_payload_json, plan_json,
+    pull_request_proposal_json,
 };
 
 /// What an interrupted commit can be inspected against: the expected old
@@ -938,6 +939,17 @@ fn describe_approval(
                 query: call.query,
                 fragment: call.fragment,
             })),
+            unavailable_reason: None,
+        },
+        // Spec 37 D15. The card is saved on its own (the turn is not resumed),
+        // so the live payload is rebuilt as written. Opening it starts the
+        // *Create PR* dialog, whose push and publication are each their own
+        // approval route; nothing here can push or publish.
+        ReattachedApproval::PullRequest { task_id, proposal } => Approval {
+            session_id: session_id.to_string(),
+            task_id,
+            kind: "pull_request",
+            payload: pull_request_proposal_json(Some(&*proposal)),
             unavailable_reason: None,
         },
         ReattachedApproval::CheckBatch {

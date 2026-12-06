@@ -32,11 +32,25 @@ use crate::trace::{self, Trace};
 const SEED_ORIGIN_SESSION: &str = "eval-seed";
 const SEED_ORIGIN_MESSAGE: &str = "eval-seed-message";
 
+/// The model's pull-request tool may select a transport (spec 37 Task 7). An
+/// eval run never reaches GitHub, so its `gh` is a path that does not exist:
+/// transport selection then finds none, which the preparation treats as
+/// unknown, never as a refusal. Both tiers, so a live run cannot either.
+fn no_real_gh(engine: &mut WorkspaceEngine) {
+    let delivery = engine
+        .delivery
+        .clone()
+        .with_gh_program("/nonexistent/damaian-eval-gh");
+    engine.chat_orchestrator.set_delivery_engine(delivery);
+}
+
 #[derive(Debug)]
 pub struct Run {
     pub record: RunRecord,
     pub repo_root: PathBuf,
     pub data_dir: PathBuf,
+    /// The bare repository behind a `[github_remote]` fixture's `origin`.
+    pub origin: Option<PathBuf>,
     pub response: String,
     pub context_files: Vec<String>,
     pub command_proposal: Option<AgentCommandProposal>,
@@ -297,6 +311,7 @@ pub fn run(scenario: &Scenario) -> Result<Run> {
     config.model_providers.push(provider);
     let scanner = SecretScanner::new(config.secret_patterns.clone());
     let mut engine = WorkspaceEngine::new(config);
+    no_real_gh(&mut engine);
     // The stub page server binds 127.0.0.1. This is the harness's own
     // allowance, not something a scenario can configure: the scenario only
     // pre-approves the stub's `host:port`, which the SSRF check would still
@@ -675,6 +690,7 @@ pub fn run_live(scenario: &Scenario) -> Result<Run> {
     let scanner = SecretScanner::new(config.secret_patterns.clone());
     let mut adapter = OpenAICompatibleAdapter::with_provider(&provider, &model, transport);
     let mut engine = WorkspaceEngine::new(config);
+    no_real_gh(&mut engine);
     // Same allowance as the deterministic tier: a scenario's `[[stub_page]]`
     // is served on loopback, and no scenario config can grant it.
     engine.chat_orchestrator.allow_loopback_fetch_for_tests();
@@ -766,6 +782,7 @@ fn skip_if_blocked(scenario: &Scenario) -> Option<Run> {
         record: skipped,
         repo_root: PathBuf::new(),
         data_dir: PathBuf::new(),
+        origin: None,
         response: String::new(),
         context_files: Vec::new(),
         command_proposal: None,
@@ -2123,6 +2140,7 @@ fn drive(
         record: run_record,
         repo_root: materialized.root.clone(),
         data_dir: materialized.data_dir.clone(),
+        origin: materialized.origin.clone(),
         response,
         context_files,
         command_proposal,

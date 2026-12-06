@@ -622,3 +622,47 @@ fn no_route_answer_carries_the_mcp_token() {
     assert!(!audit.contains(TOKEN_VALUE));
     let _ = fs::remove_dir_all(&remote.base);
 }
+
+/// Spec 37 Task 7: closing the model's pull-request card is not an approval.
+/// The route needs a stated outcome, and refuses a card the task is not
+/// waiting on, so a client cannot settle a task by naming any proposal, or
+/// claim a pull request the delivery engine never created.
+#[test]
+fn settling_a_pull_request_card_needs_an_outcome_and_a_pending_card() {
+    let fixture = Fixture::new("route-proposal-settled");
+    let (port, token) = serve();
+    let settle = |outcome: &str, extra: &[(&str, &str)]| {
+        let mut form = vec![
+            ("repo", fixture.repo.as_str()),
+            ("session_id", fixture.session_id.as_str()),
+            ("task_id", "task-without-a-card"),
+            ("proposal_id", "proposal-1"),
+            ("outcome", outcome),
+        ];
+        form.extend_from_slice(extra);
+        post(port, &token, "/api/pull-request-proposal-settled", &form)
+    };
+
+    for outcome in ["", "approve", "push"] {
+        let refused = settle(outcome, &[]);
+        assert!(refused.starts_with("HTTP/1.1 400"), "{outcome}: {refused}");
+        assert_eq!(body_json(&refused)["code"], "outcome_required");
+    }
+    let unnamed = settle("created", &[]);
+    assert!(
+        unnamed.contains("missing form field: pull_request_id"),
+        "{unnamed}"
+    );
+
+    for (outcome, extra) in [
+        ("closed", &[][..]),
+        ("created", &[("pull_request_id", "not-a-record")][..]),
+    ] {
+        let refused = settle(outcome, extra);
+        assert!(refused.starts_with("HTTP/1.1 409"), "{outcome}: {refused}");
+        assert_eq!(body_json(&refused)["code"], "pull_request_proposal_refused");
+    }
+    // Nothing was pushed or published by any of it.
+    assert_eq!(fixture.remote.origin_branch("feature"), None);
+    assert!(gh_calls(&fixture.gh_dir).is_empty());
+}

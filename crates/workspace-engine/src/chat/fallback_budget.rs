@@ -469,6 +469,7 @@ impl ChatOrchestrator {
             plan_proposal: None,
             question_proposal: None,
             fetch_proposal: None,
+            pull_request_proposal: None,
             fallback_proposal: Some(AgentFallbackProposal {
                 id: proposal_id,
                 refused_provider: offer.refused_provider,
@@ -624,6 +625,7 @@ impl ChatOrchestrator {
             plan_proposal: None,
             question_proposal: None,
             fetch_proposal: None,
+            pull_request_proposal: None,
             fallback_proposal: None,
             round_budget_proposal: Some(AgentRoundBudgetProposal {
                 id: proposal_id,

@@ -356,6 +356,10 @@ pub enum PendingDecisionKind {
     Fallback,
     ContextReview,
     Fetch,
+    /// A pull request the model proposed (spec 37 D15). The card opens the
+    /// *Create PR* dialog, where the push and the publication are each the
+    /// user's own approval; the turn is not resumed.
+    PullRequest,
 }
 
 impl PendingDecisionKind {
@@ -370,6 +374,7 @@ impl PendingDecisionKind {
             Self::Fallback => "fallback",
             Self::ContextReview => "context_review",
             Self::Fetch => "fetch",
+            Self::PullRequest => "pull_request",
         }
     }
 }
@@ -429,6 +434,7 @@ pub fn pending_decision_presentation(
                 "provider_fallback" => (PendingDecisionKind::Fallback, id),
                 "context_review" => (PendingDecisionKind::ContextReview, id),
                 "fetch" => (PendingDecisionKind::Fetch, id),
+                "pull_request" => (PendingDecisionKind::PullRequest, id),
                 _ => return None,
             }
         }
@@ -451,6 +457,7 @@ pub fn pending_decision_presentation(
         ),
         PendingDecisionKind::ContextReview => ("Review the context".to_string(), "review"),
         PendingDecisionKind::Fetch => ("Approve the web fetch".to_string(), "approval"),
+        PendingDecisionKind::PullRequest => ("Review the pull request".to_string(), "review"),
     };
     Some(TurnPendingDecision {
         kind,

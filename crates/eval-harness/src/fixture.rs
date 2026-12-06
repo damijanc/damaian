@@ -12,6 +12,9 @@ pub struct Materialized {
     pub root: PathBuf,
     pub version: String,
     pub data_dir: PathBuf,
+    /// The local bare repository behind the fixture's github.com `origin`,
+    /// when the fixture declares `[github_remote]` (spec 37 Task 7).
+    pub origin: Option<PathBuf>,
 }
 
 /// The committed `fixture.toml` beside a fixture's tree. Beyond `version` and
@@ -30,7 +33,26 @@ struct FixtureSpec {
     worktrees: Vec<WorktreeSpec>,
     #[serde(default)]
     symlinks: Vec<SymlinkSpec>,
+    #[serde(default)]
+    github_remote: Option<GithubRemoteSpec>,
 }
+
+/// A github.com `origin` that is really a local bare repository (spec 37
+/// Task 7): `remote.origin.url` is `https://github.com/acme/widget.git`, and a
+/// repository-local `url.<bare>.insteadOf` sends every network command to the
+/// bare repository. `main` is pushed and `origin/HEAD` names it; then `branch`
+/// is checked out and `commits` are made on it, unpushed. Nothing reaches
+/// github.com.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GithubRemoteSpec {
+    branch: String,
+    #[serde(default)]
+    commits: Vec<CommitSpec>,
+}
+
+/// The URL a `[github_remote]` fixture's `origin` claims.
+const GITHUB_REMOTE_URL: &str = "https://github.com/acme/widget.git";
 
 /// One linked worktree to create with `git worktree add -b`, then mutate:
 /// `dirty` files are written without a commit, `commits` files are written and
@@ -134,6 +156,47 @@ pub fn materialize(name: &str) -> Result<Materialized> {
         }
     }
 
+    let origin = match &spec.github_remote {
+        Some(remote) => {
+            let origin = base.join("origin.git");
+            let origin_str = origin.to_string_lossy().into_owned();
+            run_git(
+                &base,
+                &[
+                    "init",
+                    "--bare",
+                    "--quiet",
+                    "--initial-branch=main",
+                    &origin_str,
+                ],
+            )?;
+            run_git(&root, &["branch", "-M", "main"])?;
+            run_git(&root, &["remote", "add", "origin", GITHUB_REMOTE_URL])?;
+            let rewrite = format!("url.{origin_str}.insteadOf");
+            run_git(&root, &["config", &rewrite, GITHUB_REMOTE_URL])?;
+            run_git(&root, &["push", "--quiet", "-u", "origin", "main"])?;
+            run_git(
+                &root,
+                &[
+                    "symbolic-ref",
+                    "refs/remotes/origin/HEAD",
+                    "refs/remotes/origin/main",
+                ],
+            )?;
+            run_git(
+                &root,
+                &["checkout", "--quiet", "-b", remote.branch.as_str()],
+            )?;
+            for commit in &remote.commits {
+                write_file(&root.join(&commit.file), &commit.content)?;
+                run_git(&root, &["add", commit.file.as_str()])?;
+                run_git(&root, &["commit", "--quiet", "-m", commit.message.as_str()])?;
+            }
+            Some(origin)
+        }
+        None => None,
+    };
+
     for symlink in &spec.symlinks {
         let target = match symlink.target.as_str() {
             "@data" => data_dir.clone(),
@@ -150,6 +213,7 @@ pub fn materialize(name: &str) -> Result<Materialized> {
         root,
         version: spec.version,
         data_dir,
+        origin,
     })
 }
 

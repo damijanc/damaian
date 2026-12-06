@@ -173,6 +173,9 @@ impl ChatOrchestrator {
                 self.handle_propose_memory(cx, statement, category, scope, source, evidence_path)?
             }
             ToolAction::AskUser(input) => return self.handle_ask_user(cx, input, action_marker),
+            ToolAction::ProposePullRequest(input) => {
+                return self.handle_propose_pull_request(cx, input, action_marker);
+            }
             other => {
                 unreachable!("read-only action reached the sequential match: {other:?}")
             }

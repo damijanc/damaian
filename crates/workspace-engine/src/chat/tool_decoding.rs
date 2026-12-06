@@ -86,6 +86,21 @@ pub(super) fn tool_action_from_call(call: &ToolCall) -> Result<Option<ToolAction
             };
             Ok(Some(ToolAction::FetchUrl { url }))
         }
+        // Malformed or out-of-bounds arguments are an error naming the bound,
+        // so the model learns it rather than reading "undecodable" (as for
+        // `ask_user`). Nothing is redacted here: the dispatcher redacts every
+        // text before it is stored or shown.
+        "propose_pull_request" => {
+            let Ok(arguments) = serde_json::from_str::<serde_json::Value>(&call.arguments_json)
+            else {
+                return Err(ClientError::InvalidInput(
+                    "propose_pull_request arguments must be a JSON object".to_string(),
+                ));
+            };
+            pull_request_proposal_input(&arguments)
+                .map(|input| Some(ToolAction::ProposePullRequest(input)))
+                .map_err(ClientError::InvalidInput)
+        }
         "propose_memory" => {
             let Ok(arguments) = serde_json::from_str::<serde_json::Value>(&call.arguments_json)
             else {
@@ -490,6 +505,44 @@ fn example_for_schema(schema: &serde_json::Value) -> serde_json::Value {
 }
 
 /// A trimmed, non-empty string argument, or `None`.
+/// `propose_pull_request`'s arguments within their bounds (spec 37 D15).
+pub(super) fn pull_request_proposal_input(
+    arguments: &serde_json::Value,
+) -> std::result::Result<PullRequestProposalInput, String> {
+    let bounded = |key: &str,
+                   max: usize,
+                   required: bool|
+     -> std::result::Result<Option<String>, String> {
+        match string_argument(arguments, key) {
+            Some(value) if value.chars().count() > max => Err(format!(
+                "propose_pull_request `{key}` is longer than {max} characters"
+            )),
+            Some(value) => Ok(Some(value)),
+            None if required => Err(format!("propose_pull_request requires a non-empty `{key}`")),
+            None => Ok(None),
+        }
+    };
+    let title = bounded("title", PULL_REQUEST_TITLE_MAX_CHARS, true)?.unwrap_or_default();
+    if title.contains('\n') {
+        return Err("propose_pull_request `title` must be one line".to_string());
+    }
+    let summary = bounded("summary", PULL_REQUEST_SUMMARY_MAX_CHARS, true)?.unwrap_or_default();
+    let base = bounded("base", PULL_REQUEST_BASE_MAX_CHARS, false)?;
+    let issues = bounded("issues", PULL_REQUEST_ISSUES_MAX_CHARS, false)?;
+    let draft = match arguments.get("draft") {
+        None | Some(serde_json::Value::Null) => true,
+        Some(serde_json::Value::Bool(value)) => *value,
+        Some(_) => return Err("propose_pull_request `draft` must be a boolean".to_string()),
+    };
+    Ok(PullRequestProposalInput {
+        title,
+        summary,
+        base,
+        issues,
+        draft,
+    })
+}
+
 fn string_argument(arguments: &serde_json::Value, key: &str) -> Option<String> {
     arguments
         .get(key)

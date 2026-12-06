@@ -636,6 +636,12 @@ pub struct ChatTurnResult {
     /// Resumed through [`ChatOrchestrator::resume_after_fetch_decision`]
     /// (spec 51 §5.3).
     pub fetch_proposal: Option<AgentFetchProposal>,
+    /// The model proposed a pull request and the turn ended on its card
+    /// (spec 37 D15). Not resumed: the card is closed through
+    /// [`ChatOrchestrator::settle_pull_request_proposal`], and the push and
+    /// the publication are each their own approval through the delivery
+    /// routes.
+    pub pull_request_proposal: Option<AgentPullRequestProposal>,
     /// The provider refused and a different configured provider could answer.
     /// The turn is paused, not failed, until
     /// [`ChatOrchestrator::resume_after_fallback_decision`] decides.
@@ -729,6 +735,7 @@ pub(super) struct TurnProposals {
     pub(super) plan: Option<AgentPlanProposal>,
     pub(super) question: Option<AgentQuestionProposal>,
     pub(super) fetch: Option<AgentFetchProposal>,
+    pub(super) pull_request: Option<AgentPullRequestProposal>,
     pub(super) checks: Option<AgentCheckBatch>,
     /// Whether the work a plan review defers changes code rather than only
     /// documentation (spec 107 D3): decides the one worker suggestion.

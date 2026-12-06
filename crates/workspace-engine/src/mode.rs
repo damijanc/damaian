@@ -87,6 +87,7 @@ pub(crate) enum ProfileLimit {
     BrowserDiagnostics,
     MutatingMcpTools,
     McpDisabled,
+    RemoteWrites,
 }
 
 impl ProfileLimit {
@@ -97,6 +98,7 @@ impl ProfileLimit {
             Self::BrowserDiagnostics => "allow_browser_diagnostics=false".to_string(),
             Self::MutatingMcpTools => "allow_mutating_mcp_tools=false".to_string(),
             Self::McpDisabled => "mcp_enabled=false".to_string(),
+            Self::RemoteWrites => "allow_remote_writes=false".to_string(),
         }
     }
 }
@@ -185,6 +187,11 @@ pub(crate) fn profile_permits(
         // effective config — a profile may remove the tool by leaving Code, not
         // by deciding which hosts are reachable.
         ToolAction::FetchUrl { .. } => None,
+        // Spec 37 D7: pushing and publishing are writes to someone else's
+        // server. Proposing one is withheld where neither could be approved.
+        ToolAction::ProposePullRequest(_) => {
+            (!capabilities.allow_remote_writes).then_some(ProfileLimit::RemoteWrites)
+        }
         ToolAction::ProposePatch(_) | ToolAction::EditFile { .. } => {
             (!capabilities.allow_file_edits).then_some(ProfileLimit::FileEdits)
         }
@@ -292,7 +299,9 @@ pub(crate) fn mode_permits(
         // side-effecting as a command. Code is the only mode where a request
         // could be approved; a pre-approved host does not widen that, because
         // the tool's own offer is filtered through this same answer.
-        ToolAction::FetchUrl { .. } => {
+        // Spec 37 D15: a pull request is proposed only where its push and
+        // publication could be approved, which is Code.
+        ToolAction::FetchUrl { .. } | ToolAction::ProposePullRequest(_) => {
             if mode == Code {
                 Permission::Allowed
             } else {
@@ -617,6 +626,21 @@ mod tests {
                 None,
                 [F, F, T, F],
                 [T, T, T, T],
+            ),
+            // Spec 37 D7/D15: proposing a pull request is Code only, and only
+            // Full keeps `allow_remote_writes` on.
+            (
+                ToolAction::ProposePullRequest(crate::chat::PullRequestProposalInput {
+                    title: "x".into(),
+                    summary: "y".into(),
+                    base: None,
+                    issues: None,
+                    draft: true,
+                }),
+                None,
+                None,
+                [F, F, T, F],
+                [F, F, T, F],
             ),
             (
                 command("git status"),

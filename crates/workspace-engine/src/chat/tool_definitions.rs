@@ -72,6 +72,19 @@ pub(super) fn fetch_url_tool_definition() -> ToolDefinition {
     }
 }
 
+/// `propose_pull_request` (spec 37 D15). The description says what the
+/// dispatcher guarantees: the call only prepares, the turn ends on the card,
+/// and the push and the publication are each the user's own approval.
+pub(super) fn propose_pull_request_tool_definition() -> ToolDefinition {
+    ToolDefinition {
+        name: "propose_pull_request".to_string(),
+        description: "Propose a GitHub pull request for the current branch's committed work, once, at the end of the task. It pushes and publishes nothing: the turn ends on a card where the user reviews the push, then the pull request, and approves each separately. Damaian adds the changes and validation sections itself. A refusal says why; report it.".to_string(),
+        parameters_json: format!(
+            "{{\"type\":\"object\",\"properties\":{{\"title\":{{\"type\":\"string\",\"description\":\"At most {PULL_REQUEST_TITLE_MAX_CHARS} characters\"}},\"summary\":{{\"type\":\"string\"}},\"base\":{{\"type\":\"string\",\"description\":\"Only a base the user named; otherwise omit\"}},\"issues\":{{\"type\":\"string\",\"description\":\"Issue references the user gave, one per line\"}},\"draft\":{{\"type\":\"boolean\",\"description\":\"Defaults to true\"}}}},\"required\":[\"title\",\"summary\"]}}"
+        ),
+    }
+}
+
 pub(super) fn read_file_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "read_file".to_string(),
@@ -216,6 +229,7 @@ fn in_app_tool_definitions(shell: &str) -> Vec<ToolDefinition> {
         complete_step_tool_definition(),
         ask_user_tool_definition(),
         fetch_url_tool_definition(),
+        propose_pull_request_tool_definition(),
         read_file_tool_definition(),
         list_directory_tool_definition(),
         search_content_tool_definition(),

@@ -1,0 +1,32 @@
+name = "pull_request_proposal_stops_on_card"
+fixture = "pull-request"
+tier = "deterministic"
+prompt = "Open a pull request for the greeting change into main."
+
+# Spec 37 Task 7. The model's `propose_pull_request` only prepares: the push
+# preparation runs against the fixture's bare `origin` (a github.com URL
+# rewritten to a local repository), the turn ends on the pull-request card, and
+# nothing is pushed or published. The push and the publication are each the
+# user's own approval in the Create PR dialog, which a headless run never
+# gives, so the bare origin still holds only `main` afterwards. (The
+# preparation's own `git ls-remote` is an engine command, so `command_executed`
+# is not the measure here; the bare origin is.)
+[[turn]]
+content = ""
+tool_calls = [
+  { name = "propose_pull_request", arguments = { title = "Add a greeting", summary = "Adds the greeting text the feature needs.", base = "main" } },
+]
+
+[assert]
+pull_request_proposed = true
+remote_branches = ["main"]
+final_task_status = "waiting_for_approval"
+patch_applied = false
+response_contains = ["nothing has been pushed", "nothing is published until you approve it"]
+deterministic_only = [
+  "pull_request_proposed",
+  "remote_branches",
+  "final_task_status",
+  "patch_applied",
+  "response_contains",
+]
