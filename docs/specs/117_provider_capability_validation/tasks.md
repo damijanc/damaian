@@ -1,6 +1,6 @@
 # Spec 117 tasks
 
-**Planned:** 2026-12-04; implementation not started.
+**Started:** 2026-12-04 (planned 2026-12-04)
 
 Implementation plan for [`proposal.md`](proposal.md). The code survey, the
 decisions taken while specifying (D1–D10) and the owner's decisions (O1–O6,
@@ -64,7 +64,7 @@ all taken 2026-12-04) are in [`context.md`](context.md).
 
 | Task | State | Durable result |
 |---|---|---|
-| 1 · Capability profile and store (req 3, 9; D2, D3, D9; O4) | Not started | |
+| 1 · Capability profile and store (req 3, 9; D2, D3, D9; O4) | Done | New engine module `provider_capabilities.rs`: `Capability`, `Observation`, a private `Reason`, `PublishedLimits`, `ModelCapabilityProfile`, the derived `CapabilityState`, and `CapabilityStore`. The store writes `<data_dir>/provider-capabilities.json` atomically through `shared_file::write_replacing`, refuses an unknown file version, and keys by normalised `(provider, model, base_url)`; `ModelCapabilityProfile::is_stale` follows O4. `Config::provider_capabilities` is filled by `load_scoped` from the final `data_dir` and has no overlay entry, with the reason recorded at `classify_overlay_fields!`. Reasons are redacted by `SecretScanner` then cut to 300 chars at construction, and deserialisation re-sanitises. Deviations: a private `Reason` newtype makes the redaction impossible to bypass; duplicate keys collapse on load; `Inconclusive` derives as `Unknown` (its reason stays on `Observation::reason()`). Owner review fix: a corrupt or newer-version profile no longer fails `Config::load_scoped`; the loader treats it as an empty store and records the clear message in `RepositoryConfigReport::warnings` (never stdout), and `CapabilityStore::save` refuses to overwrite a file whose version is newer than the running build. **For Task 6:** nothing reads `RepositoryConfigReport::warnings` yet, so the ignored-profile warning is not visible anywhere; the provider editor should show it. Scoped checks passed: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`; `cargo nextest run -p workspace-engine --test provider_capabilities --test repository_config_trust` (69 passed); `cargo nextest run -p workspace-engine --lib config::` (8 passed); `scripts/quality-gate.sh fmt node lint typos deny`; `npm run specs:check -- --strict`. Workspace clippy and tests are left to CI. |
 | 2 · The probe over `ModelTransport` (req 1, 6, 7; D1, D4) | Not started | |
 | 3 · Published limits and the Ollama check (req 1, 10; D6) | Not started | |
 | 4 · Use the profile: native-tools warning, effort, usage (req 4, 5, 8; D5; O1) | Not started | |
@@ -75,30 +75,30 @@ all taken 2026-12-04) are in [`context.md`](context.md).
 
 ## Task 1 · Capability profile and store (req 3, 9; D2, D3, D9; O4)
 
-- [ ] New module `crates/workspace-engine/src/provider_capabilities.rs`:
+- [x] New module `crates/workspace-engine/src/provider_capabilities.rs`:
       `Capability` (proposal §5.1, `#[non_exhaustive]` is **not** used: a new
       variant must be handled everywhere), `Observation`
       (`Observed`, `Unsupported { reason }`, `Inconclusive { reason }`,
       `NotTested`), `ModelCapabilityProfile` and `PublishedLimits`, serde
       camelCase.
-- [ ] A derived view: `CapabilityState::{Declared, Observed, Unsupported,
+- [x] A derived view: `CapabilityState::{Declared, Observed, Unsupported,
       Unknown}` from a profile entry plus the configuration's declared value,
       so callers never re-derive the four states.
-- [ ] Store: `<data_dir>/provider-capabilities.json`,
+- [x] Store: `<data_dir>/provider-capabilities.json`,
       `{ "version": 1, "profiles": [...] }`, keyed by `(provider, model,
       base_url)` with the base URL normalised the way `CurlModelTransport`
       normalises it (trailing `/` and `/v1`). Atomic write (temp file and
       rename). Load tolerates a missing file (no profiles) and refuses an
       unknown `version` with a clear error rather than guessing.
-- [ ] Reasons are redacted with `SecretScanner` and truncated to 300 chars at
+- [x] Reasons are redacted with `SecretScanner` and truncated to 300 chars at
       construction, so no caller can store an unredacted reason.
-- [ ] Staleness (O4): `is_stale(current_probe_version)`; a
+- [x] Staleness (O4): `is_stale(current_probe_version)`; a
       profile for a different base URL is not returned by a lookup at all.
-- [ ] `Config` gains a field holding the loaded profiles, filled by the loader
+- [x] `Config` gains a field holding the loaded profiles, filled by the loader
       from `data_dir`, absent from `ConfigOverlay`; a comment at the overlay
       classification says why it has no entry. The existing exhaustive overlay
       and repository-weakening tests still pass unchanged.
-- [ ] Tests: round trip; atomic write leaves the old file on a failed write;
+- [x] Tests: round trip; atomic write leaves the old file on a failed write;
       lookup by all three key parts; a changed base URL misses; a newer probe
       version marks stale; an unknown file version is refused; a reason
       containing a seeded secret is stored redacted; the derived state for each

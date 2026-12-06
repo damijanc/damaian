@@ -10,6 +10,7 @@ use crate::hash::repository_id_for_root;
 use crate::mcp::{namespaced_tool_name, parse_namespaced_tool_name};
 use crate::model::TokenUsage;
 use crate::profile::{ProfileCapabilities, ProfileId};
+use crate::provider_capabilities::CapabilityStore;
 use crate::task_budget::{TaskBudgetPolicy, TaskExecutionBudget};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -307,8 +308,9 @@ impl LegacyCommandRules {
     }
 }
 
-/// What repository scope attempted, for the audit trail and the one-time
-/// notice. Produced by [`Config::load_for_repository_reporting`].
+/// What loading the configuration attempted and worked around, for the audit
+/// trail and the one-time notice. Produced by
+/// [`Config::load_for_repository_reporting`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RepositoryConfigReport {
     /// The repository whose config produced this report, when one was loaded.
@@ -331,11 +333,19 @@ pub struct RepositoryConfigReport {
     /// `command_allowlist` entries the `Allow Always` fold added, applied
     /// after every overlay.
     pub allow_always_entries: Vec<String>,
+    /// Non-fatal problems the loader worked around so the application could
+    /// still start. Currently a corrupt provider capability profile or one
+    /// written by a newer Damaian: the advisory profile is treated as empty
+    /// and this carries the clear reason. Callers surface these as warnings;
+    /// they are never printed to stdout.
+    pub warnings: Vec<String>,
 }
 
 impl RepositoryConfigReport {
     pub fn is_empty(&self) -> bool {
-        self.rejected_keys.is_empty() && self.repository_allowlist_entries.is_empty()
+        self.rejected_keys.is_empty()
+            && self.repository_allowlist_entries.is_empty()
+            && self.warnings.is_empty()
     }
 
     /// The rejected keys worth telling the user about: everything a repository
@@ -654,6 +664,16 @@ pub struct Config {
     pub model_api_key_env: String,
     pub model_reasoning_level: String,
     pub model_providers: Vec<ModelProviderConfig>,
+    /// The stored capability profiles for providers and models (spec 117 §5.1).
+    ///
+    /// Read from `<data_dir>/provider-capabilities.json` by the loader, after
+    /// every overlay has run, so the final data directory is the one used and
+    /// no scope can supply a profile. Deliberately absent from
+    /// [`ConfigOverlay`]: this is data-directory state, not a configuration
+    /// key, so a repository, profile, admin or user overlay cannot name or
+    /// forge it (proposal D9). A profile may narrow behaviour or inform the
+    /// user; it never widens a setting.
+    pub provider_capabilities: CapabilityStore,
     /// Global kill-switch for MCP. Defaults to true; an admin overlay can set
     /// it false to disable all MCP servers regardless of user config.
     pub mcp_enabled: bool,
@@ -1517,6 +1537,23 @@ impl Config {
         if let Some(root) = repository_root {
             report.allow_always_entries = config.apply_repository_allowlist(root);
             config.apply_repository_web_domains(root);
+        }
+        // Spec 117 §5.1: the capability profiles are data-directory state, not
+        // a configuration key. Read after every overlay, so the final
+        // `data_dir` is the one used and no scope can contribute a profile.
+        //
+        // A corrupt file, or one written by a newer Damaian, is advisory data:
+        // it must not stop the application or the CLI from starting. The store
+        // still refuses it with its clear error; here that becomes a warning
+        // on the load report and an empty store. A probe run then rewrites it.
+        match CapabilityStore::load(&config.data_dir) {
+            Ok(profiles) => config.provider_capabilities = profiles,
+            Err(error) => {
+                config.provider_capabilities = CapabilityStore::default();
+                report
+                    .warnings
+                    .push(format!("Provider capability profile ignored: {error}"));
+            }
         }
         // Spec 26 §5.2: an oversubscribed share set is a config error, and the
         // resolved config is where the sum is finally known.
@@ -4337,6 +4374,7 @@ impl Default for Config {
             model_api_key_env: "OPENAI_API_KEY".to_string(),
             model_reasoning_level: "default".to_string(),
             model_providers: Vec::new(),
+            provider_capabilities: CapabilityStore::default(),
             mcp_enabled: true,
             mcp_server_allowlist: Vec::new(),
             pull_request_mcp_server: None,
@@ -4573,6 +4611,12 @@ impl ConfigKeyKind {
 // exhaustively, deliberately without `..`, and builds the list from the same
 // names. So a new field fails to compile until it is classified, and the
 // list cannot leave out a field the destructure names.
+//
+// `Config::provider_capabilities` has no entry here on purpose (spec 117 D9).
+// It is not an overlay field at all: the loader reads
+// `<data_dir>/provider-capabilities.json` after every overlay, so no scope can
+// set, widen or forge a profile. The exhaustive destructure below keeps that
+// true for every overlay field that does exist.
 macro_rules! classify_overlay_fields {
     ($($field:ident => $kind:ident,)+) => {
         /// Every [`ConfigOverlay`] field, by field name, with its kind.

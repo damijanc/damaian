@@ -53,6 +53,7 @@ pub mod process_registry;
 pub mod profile;
 pub mod protected_paths;
 pub mod provenance;
+pub mod provider_capabilities;
 pub mod recovery;
 mod render;
 pub mod repair_scope;
@@ -277,6 +278,11 @@ pub use provenance::{
     VerificationAction, VerificationActionKind, baseline_line, build_partitions, classify,
     provenance_action, provenance_count, provenance_label, provenance_reason, provenance_summary,
     render_repair_request, repair_targets, without_tests_passing_alone,
+};
+pub use provider_capabilities::{
+    CAPABILITY_STORE_FILE, CAPABILITY_STORE_VERSION, Capability, CapabilityState, CapabilityStore,
+    MAX_REASON_CHARS, ModelCapabilityProfile, Observation, PublishedLimits, Reason,
+    normalize_base_url,
 };
 pub use recovery::{
     PendingVerification, QUESTION_WAITING_HEADLINE, ReattachedApproval, RecoveredTask, abandon,
