@@ -1,6 +1,6 @@
 # Feature Spec: MCP Server Mode
 
-Status: In progress (planned 2026-12-03 as a folder spec, started 2026-12-03; Tasks 1–8 of 9 done in [tasks.md](tasks.md))
+Status: In progress (planned 2026-12-03 as a folder spec, started 2026-12-03; Tasks 1–8 of 9 done in [tasks.md](tasks.md); Task 9 waits on the owner)
 Order: 52 of 53
 Plan: `docs/PLAN/04_phase_4_customization_and_extensibility.md`, Phase 4,
 Work Package 6 (Could). That directory is local-only and not committed, so the
@@ -385,3 +385,113 @@ To be completed during implementation. Record:
   `assistant` summary followed by a `tool` result, the same pair an agent tool
   round writes. `origin: "mcp_server"` plus the default origin filter keep the
   session out of the session list and search.
+
+### Clients tested (context Q2)
+
+**Not yet done: the owner's step.** No real MCP client has been connected.
+Task 9's real-client check stays open until the owner connects one or two
+clients they use and records here which ones, and any protocol behaviour that
+did not carry over. The scripted check below stands in for the protocol until
+then; it is not a client.
+
+To run it: point the client at
+`/Applications/Damaian.app/Contents/MacOS/damaian mcp-serve --repository <scratch repo>`
+(the user guide's configuration example), with a scratch repository holding a
+seeded fake secret such as `AKIAIOSFODNN7EXAMPLE` (AWS's documented example
+key). Read a file, search, ask for the repository map and a symbol, and try a
+path outside the repository. Confirm the secret shows as `[REDACTED_…]`, the
+outside path is refused, and the calls appear in the hidden `mcp_server`
+session (sidebar toggle) and as `mcp_server_call` in the audit log. Record: the
+client and version, the protocol version it asked for, whether it sent
+`roots`, whether it shows `isError` results as errors, and anything it did that
+the server answered `-32601` or `-32600`.
+
+### Scripted client check (2026-12-06)
+
+A script, not a real client, drove the built `target/debug/damaian mcp-serve`
+over stdio with one JSON-RPC message per line. Setup: a throwaway Git
+repository under `$TMPDIR` whose `src/lib.rs` holds
+`pub const KEY: &str = "AKIAIOSFODNN7EXAMPLE";` and a `retry_with_backoff`
+function; a file beside it, outside the repository; its own
+`DAMAIAN_DATA_DIR`, initialised by running `damaian --help` once (the server
+itself refuses a directory without a schema marker); user config
+`allowed_roots=<repository>` and `enable_semantic_search=true`. Nothing
+contacted the network, and no model was on disk.
+
+| Step | Result |
+|---|---|
+| `initialize` (`2025-06-18`, `clientInfo.name` `spec52-scripted-check`) | Answered `2025-06-18`, `capabilities: { tools: { listChanged: false } }`, `serverInfo: damaian` |
+| `tools/list` | The ten pinned tools, each with `readOnlyHint: true`; in-app schemas include `worktree` |
+| A connection that only listed tools | No session created; only `mcp_server_started` and `mcp_server_stopped` audited |
+| `read_file src/lib.rs` | Content with `[REDACTED_AWS_ACCESS_KEY_…]` in place of the key |
+| `search_content` for `AKIA` | One match, redacted the same way |
+| `search_codebase`, semantic mode | Index ranking plus the note "Semantic ranking was unavailable because the embedding model is not on disk, and MCP server mode does not download it"; no `models/` or `vector-index/` directory was created |
+| `search_codebase`, keyword mode | The function's chunk, redacted |
+| `repository_map` | `map built (none stored)`, one root `.` (`Cargo.toml`), languages markdown, rust, toml |
+| `find_symbol` `retry` and `KEY` | `retry_with_backoff function src/lib.rs:3`, `KEY constant src/lib.rs:1`, provenance `heuristic`; no source text |
+| `read_file ../outside.txt` and its absolute path | `isError: true`, "Path resolves outside the selected repository" |
+| `run_command` | `isError: true`, "No tool named `run_command` is available in MCP server mode." |
+| `read_file` with an unregistered `worktree` | `isError: true`, spec 60's refusal ("not a registered worktree … no reachable worktrees") |
+| Close stdin | Exit 0; no stray stdout; nothing on stderr |
+
+Afterwards: one session, `origin: "mcp_server"`, titled
+`MCP server: spec52-scripted-check`, with a `mcp_server`/`none` connection task
+that ended `complete`, and an `assistant` summary plus `tool` result per call
+(refusals included). The audit log held `mcp_server_started` (pid, the ten tool
+names, no refused keys), eleven `mcp_server_call` events with `transport:
+"stdio"`, pid, client name, outcome `success` or `error` and the redacted
+arguments, the services' `file_read` and `content_searched` with the same
+`taskId`, and `mcp_server_stopped`. The raw key appeared nowhere under the
+data directory. The repository stayed clean (`git status` empty), and the
+`run_command` call created nothing. Whether the session is hidden from the
+sidebar was not re-checked here; Task 7's route test and live check cover
+that. One launch first failed with "Unknown config key: enable_index_watcher"
+on stderr and exit 1: that key is not a user config key, and the server, like
+the app, refuses a user config it cannot load. The troubleshooting table lists
+it.
+
+### D2's marker: `action_effect` is load-bearing
+
+The exposed set is derived, as context D2 decided. `read_only_tool_definitions`
+decodes each in-app tool definition's schema-generated placeholder call
+through `tool_action_from_call` and keeps the definition only when
+`action_effect` says `ReadOnly`; there is no name list. So `action_effect`
+(`chat/tools.rs`) now decides what another tool can read, not only batching,
+and its doc comment says so. Changing any arm's class changes the server's
+surface. Two guards stand beside it: the match has no wildcard, so a new
+`ToolAction` cannot compile unclassified, and `PINNED_TOOLS` in
+`tests/mcp_server.rs` fails until a new read-only tool is added on purpose.
+`ServerOnlyTool::effect` gives the two server-only tools the same exhaustive
+treatment. Admission at call time is by decoded action variant, not by name.
+
+### Semantic fallback (D8)
+
+The fallback fires whenever semantic mode is asked for and the embedding model
+is not already in the data directory: `EmbeddingModel::load_if_present` checks
+the files without creating or downloading anything, and the result ends with
+the one-line note. It fired in the scripted check, which had no model on disk.
+With the model present (the app downloaded it earlier into the same data
+directory), semantic ranking is used and there is no note; that path is
+covered by the shared vector index code, not exercised here. A real client's
+use will mostly depend on whether the user has semantic search on in the app.
+
+### Server-session rendering
+
+No new event kind was needed (Task 5). A call is a `message_appended` pair: an
+`assistant` one-line summary from the dispatcher ("Read `src/lib.rs`",
+"Find symbols matching `KEY`.", "Attempted to call `run_command`.") and a
+`tool` message with the redacted result or refusal. The existing session view
+renders these as an agent's tool rounds. Task 7 added only the read-only
+frame: the sidebar toggle **Show MCP server sessions** (`origin=all`), a
+header line naming the client from the `MCP server: <client>` title, no prompt
+box or composer actions, and turn routes that refuse a non-user origin. The
+connection task is recorded with provider `mcp_server` and model `none`
+because it is not a model turn.
+
+### Still open after Task 9
+
+- Context **Q1** (symbol references for a client) and **Q3** (truthful actors
+  in the services' audit events) are still open. They belong in the local
+  planning observations; neither changes v1.
+- The bundled CLI inside a signed DMG is unverified until the owner's DMG
+  workflow run (Task 8).

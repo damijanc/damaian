@@ -34,6 +34,7 @@ This build is a developer preview. Release builds are Developer ID signed and no
 - [Verification](#verification)
 - [Commits](#commits)
 - [Branches](#branches)
+- [Pull Requests](#pull-requests)
 - [Rewind](#rewind)
 - [The Plan Panel](#the-plan-panel)
 - [Memory](#memory)
@@ -52,6 +53,7 @@ This build is a developer preview. Release builds are Developer ID signed and no
 
 - [Worker Sessions](#worker-sessions)
 - [MCP Servers](#mcp-servers)
+- [MCP Server Mode](#mcp-server-mode)
 - [Hooks](#hooks)
 - [Browser Diagnostics](#browser-diagnostics)
 - [Findings](#findings)
@@ -764,7 +766,7 @@ A strip directly above the prompt shows where the next turn will work:
 - **The folder button** names the working folder. It opens a menu: **Show in Finder**, **Open repository on GitHub**, **Copy path**, **Change folder…** (the same folder picker as the **+** beside **Projects**) and **Open in terminal**. **Open repository on GitHub** appears only when the folder's `origin` remote is on github.com. Damaian rebuilds the address as `https://github.com/<owner>/<repo>` from the remote rather than opening the remote's text as it stands, because a cloned repository controls that text.
 - **The branch** follows it in grey. On a detached HEAD it shows the short commit hash instead.
 - **The change count**, `+N −M` on the right, is the working tree's lines added and removed against the last commit, with new untracked text files counted as added lines. It is hidden when there is nothing to count. It is information only; clicking it does nothing yet.
-- **A contextual action** may appear at the far right. Today that is **Commit…** when an open session has changes (it reads **Preparing…** while the commit is prepared) ([Commits](#commits)). Open findings are not offered here; the [findings list](#the-findings-list) opens from the header ⋮.
+- **A contextual action** may appear at the far right. Today that is **Commit…** when an open session has changes (it reads **Preparing…** while the commit is prepared) ([Commits](#commits)). With nothing to commit, it is **Create PR…** when the branch is ahead of its base, or **Open PR #N** when an open pull request already exists for it ([Pull Requests](#pull-requests)). Open findings are not offered here; the [findings list](#the-findings-list) opens from the header ⋮.
 
 In a folder that is not a Git repository, the bar shows the folder button alone, and its menu still works. The bar refreshes when you open a session, after every turn, after you apply or roll back a patch, after a rewind, and when you return to the window (at most once every five seconds). It never polls on a timer.
 
@@ -1523,6 +1525,83 @@ conflicted paths.
   refs and outcome, `git_branch_refused` for a policy or state refusal, and
   `git_merge_prepared` or `git_rebase_prepared` for a report. It never records
   commit bodies or the unredacted source of a suggested name.
+
+## Pull Requests
+
+**Create PR…** in the repo bar pushes the current branch to GitHub and opens a pull request for it. It is the first thing Damaian does that other people see. A push lands on a shared remote, and a pull request notifies reviewers and starts CI. You can close a pull request afterwards, but the notification has already gone out. So the flow is slow on purpose, and every step shows what it is about to do.
+
+The action appears when the branch has commits its base does not, and nothing is waiting to be committed. If an open pull request for the same branch and base already exists, the bar shows **Open PR #N** instead, and nothing new is created.
+
+### Two approvals, in order
+
+The dialog walks through four steps:
+
+1. **Target.** The base branch, any issue references, and whether to create a draft (ticked by default).
+2. **Push.** The remote, the local and remote ref, and the commits that will be pushed. The only button is **Push**. If the remote already has your commit, this step says so and is skipped.
+3. **Pull request.** The title and body, editable. The only button is **Create pull request**.
+4. **Result.** The pull request's number, a link, and which transport reported it.
+
+**Pushing and publishing are separate approvals.** They are different acts for different audiences. A pushed branch is visible to whoever looks; a pull request asks people to look. Approving one never counts as approving the other, and neither offers *Allow always* or *Approve for this session*. Each approval covers the exact record you reviewed and is used once. The publication approval also covers the exact text you send: what you edited is what GitHub receives.
+
+### The assistant can propose one
+
+In **Code** mode the assistant can propose a pull request itself. Its turn then ends on a card, **Review push and pull request…**, that names the branch and the commits. The card approves nothing. **Review push and pull request…** opens the same dialog with the assistant's title, summary, base and issues filled in, and you still approve the push and the publication yourself. **Close without a pull request** ends the task. Either way the outcome is in the session, so the assistant's next turn knows what happened. The assistant cannot push or publish on its own, and an answer to one of its questions is never an approval.
+
+### Setting up GitHub: an MCP server or `gh`
+
+Damaian does not include its own GitHub client. It creates the pull request through one of two tools you already control:
+
+- **A GitHub MCP server.** Add it under [MCP Servers](#mcp-servers), make sure its `create_pull_request` and `list_pull_requests` tools are offered, and name it in your user config: `pull_request_mcp_server=<server id>`. Its token stays a Keychain reference or environment variable, as for any MCP server. A repository or a profile cannot set this key.
+- **The GitHub CLI.** With no MCP server named, Damaian uses `gh` when it is installed and you are signed in (`gh auth login` in Terminal). Damaian runs `gh` as a command and never reads its token.
+
+When a server is named, Damaian uses it or nothing. If the server is off, missing a tool or unreachable, the dialog says so. It never falls back to `gh` behind your back. With neither tool set up, the push still works, and the dialog says how to set one up. **Settings** names the transport the current branch would use, under the effective policy.
+
+The push itself is plain Git with your own credentials (your credential helper or SSH key). Damaian never asks for a password: a push that would need one fails with an explanation instead of waiting.
+
+Only github.com is supported, and the branch and its base must be in the same repository. GitHub Enterprise, GitLab, Bitbucket and pull requests from a fork are not.
+
+### Why Damaian asks for the base branch
+
+The base decides where your changes are proposed to go, so Damaian does not guess it. It takes the base only from clear evidence:
+
+- the base you chose, or the one the assistant named (you see it and can change it);
+- the branch you started from, when you created this branch in Damaian's [branch dialog](#branches);
+- the remote's own default branch (`origin/HEAD`), when nothing else disagrees.
+
+With no evidence, or evidence that disagrees, the dialog asks. It never picks `main` because `main` is common. The branch you push may not be the base, the remote's default branch, or a detached `HEAD`. Where the transport can tell (only `gh` can), a protected branch cannot be pushed to; a protected *base* is shown and is fine.
+
+### Force push is refused
+
+Damaian never force-pushes. Nothing it builds contains `--force`, `--force-with-lease`, `-f` or a `+` refspec. A force push can delete commits other people already have, and the card for it would look the same as an ordinary push, so approving it would not be informed consent. If the remote branch has commits yours lacks, Damaian stops and says what diverged: pull or rebase, then try again. If you really need a force push, run it in your own terminal.
+
+### What the body says, and what it does not claim
+
+The body has fixed sections:
+
+- **Summary** — written by the model from the commit messages and a redacted diff stat, or the assistant's own summary. With no model available, Damaian uses the first commit subject and the commit list, and the dialog says so.
+- **Changes by area** — files changed, grouped by top-level directory.
+- **Validation** — only checks Damaian actually ran in this session. "Passed" means it ran and exited zero. A check that did not run is listed with its reason. A result from before later changes is marked as not covering what is in this pull request. With no runs: "No checks were run by Damaian for these changes."
+- **Known limitations** — plan steps that were never verified, one per line.
+- **Issues** — what you typed, word for word.
+
+Changing the issues after the draft is built needs **Recompose draft with these issues**, which replaces the title and body you edited. Damaian scans the whole text before you can approve it. If it finds what looks like a credential, you must tick an override first, and the override is audited. A pull request body is shown, emailed and indexed, so it is more exposed than a commit.
+
+### Where it is allowed
+
+Pull requests are available in **Code** mode only, and only when `allow_remote_writes` is on. The **Read-only**, **Safe local** and **Offline private** [profiles](#permission-profiles) turn it off. A repository can turn it off for itself, never on.
+
+A `gh` command the assistant types itself is a network command: it always asks, it is never approved for the whole session, and `command_access=local` blocks it.
+
+### If Damaian stops halfway
+
+An interrupted push or pull request is an *unknown outcome*: it may or may not have reached GitHub. Damaian never retries it on its own. The [recovery card](#after-a-crash) offers a check first:
+
+- **Check whether it landed** compares the remote branch with the commit Damaian meant to push.
+- **Check whether the pull request exists** searches for pull requests with the same branch and base. If it finds exactly one, that is your pull request, and Damaian adopts it. If it finds none, you can start again, with a new approval. If it finds several, it lists them and does nothing.
+
+If the search cannot run, for example because `gh` is signed out, the outcome stays unknown and the card says how to check by hand. Then settle the card with **Mark failed** or **Abandon**. [Troubleshooting](TROUBLESHOOTING.md#a-push-or-pull-request-was-refused-or-its-outcome-is-unknown) has the details and the audit events.
+
+Damaian does not merge pull requests, review them, edit an existing one, or watch its CI.
 
 ## Rewind
 
@@ -2492,6 +2571,69 @@ Search only finds tools you would be offered anyway: an off tool, a tool the mod
 
 Every call is recorded, redacted, in the audit log; see [MCP server not working](TROUBLESHOOTING.md#mcp-server-not-working).
 
+## MCP Server Mode
+
+[MCP Servers](#mcp-servers) above is Damaian using other tools. MCP server mode is the other direction: another tool reads a repository through Damaian. An editor or another AI assistant starts `damaian mcp-serve` as an MCP server over stdio. It can then read files, search, and look at the repository map and symbols. Every answer passes through the same path policy and secret redaction as in the app.
+
+**It is read-only.** The server cannot write a file, run a command, start a turn, call a model or reach the network. There is nothing to approve, because a server has no window to ask you in, so nothing that needs an approval is offered. This is the design, not a first version: a server that writes would need its own approval channel.
+
+### Connecting a client
+
+The client starts the server itself. The command is inside the app bundle; nothing is installed on your `PATH`:
+
+```text
+/Applications/Damaian.app/Contents/MacOS/damaian mcp-serve --repository /path/to/repo
+```
+
+Most MCP clients take a configuration of this shape. The surrounding key names vary between clients, so check your client's own documentation for where it goes:
+
+```json
+{
+  "mcpServers": {
+    "damaian": {
+      "command": "/Applications/Damaian.app/Contents/MacOS/damaian",
+      "args": ["mcp-serve", "--repository", "/Users/you/code/my-project"]
+    }
+  }
+}
+```
+
+- **The repository is fixed when the server starts.** It comes from `--repository` and nothing else. A client cannot name another one, and the `roots` a client announces are ignored. One process serves one repository; to serve two, add two entries.
+- **It uses your normal settings and data.** The server reads the same [user config](#settings) and [data directory](#local-data) as the app. To use another data directory, set `DAMAIAN_DATA_DIR` in the entry's environment (most clients have an `env` field). An `allowed_roots` list, if you have one, must include the repository.
+- **Open Damaian once first.** The server does not create or upgrade the data directory. If the app (or any other `damaian` command) has never run with that data directory, or the directory belongs to a different version, the server stops and says why.
+- **It can run beside the app.** It takes no lock, does not touch your own sessions, and does not stop processes the app started.
+- **Messages go to stderr.** Standard output carries only the protocol. Why a server did not start is printed on standard error, which most clients show in their MCP log.
+
+### What it offers
+
+| Tool | What it does |
+|---|---|
+| `read_file` | Reads a file, or a line range, from the repository |
+| `list_directory` | Lists a directory |
+| `search_content` | Searches file contents for a pattern |
+| `search_codebase` | Searches the index, by keyword or semantically |
+| `read_git_status`, `read_git_diff`, `read_git_log` | Reads Git status, a diff and the log |
+| `list_worktrees` | Lists the Git worktrees registered for this repository |
+| `repository_map` | Returns the [repository map](#the-map-the-assistant-sees): roots, languages, commands, exclusions |
+| `find_symbol` | Finds symbol declarations by name or prefix, from the symbol index |
+
+The first eight are the assistant's own [reading tools](#agent-tools-for-reading-and-navigating), with the same arguments and the same refusals. A path outside the repository, a path matching `restricted_patterns` ([Settings](#settings)) or an unregistered `worktree` is refused with the message the assistant would get. A detected credential is replaced with a `[REDACTED_…]` marker in every result.
+
+- **The list is worked out, not configured.** A tool is offered only if Damaian classifies it as read-only, the repository's [permission profile](#permission-profiles) permits it, and `allow_mcp_server` is on. No setting adds a tool.
+- **Hooks hide tools rather than being skipped.** The server runs no commands, so it cannot run a [hook](#hooks). An enabled `before_tool` hook sees every tool call, so while one is active for the repository the server offers no tools at all. A repository hook still waiting for your review is not active and changes nothing.
+- **Semantic search does not download.** `search_codebase` in semantic mode uses the embedding model only when it is already on disk. Otherwise it returns the index's own ranking and says so in the result.
+- **No language server.** `find_symbol` reads the symbol index Damaian builds itself, the same matches `damaian symbols` shows. It never starts a language server, so it does not offer references.
+
+### Turning it off
+
+`allow_mcp_server` decides whether this repository can be served at all. It is on by default. The **Offline private** [profile](#permission-profiles) turns it off, because a client may forward what it reads to its own model. You can turn it off in your user config; a repository can turn it off for itself but never on. When it is off, `damaian mcp-serve` prints why and exits before the client's first message.
+
+### Seeing what a client read
+
+The first tool call of a connection creates a session titled **MCP server: <client name>**. A client that connects and only lists the tools leaves nothing behind. These sessions are hidden from the session list and from [search](#search-and-export). Tick **Show MCP server sessions** under the projects in the sidebar to see them. One opens read-only: its calls show as rows, a line at the top names the client, and there is no prompt box, so you cannot start a turn in it.
+
+Every call is also in the [audit log](TROUBLESHOOTING.md#audit-log) as `mcp_server_call`, with the tool, the redacted arguments, the outcome, `transport: "stdio"`, the server's process id and the client's name. Each process writes `mcp_server_started` and `mcp_server_stopped`. A client's text — its name, its arguments — is treated as data: it is redacted before it is stored and never reaches a model.
+
 ## Hooks
 
 A **hook** is a program that runs at one of nine points in a session and
@@ -3155,7 +3297,7 @@ Two parts of that directory hold copies of your files exactly as they were, cred
 
 ## The Command-Line Tool
 
-This guide mentions `damaian` commands, such as `damaian config-show` or `damaian profile-set`. The command-line tool is not included in `Damaian.app`. It is built from a source checkout of Damaian, where you run it as `cargo run -p damaian-cli -- <command>`; see [DEVELOPMENT.md](DEVELOPMENT.md#cli). It reads and writes the same [user config](#settings) and [data directory](#local-data) as the app.
+This guide mentions `damaian` commands, such as `damaian config-show` or `damaian profile-set`. Packaged builds carry the command-line tool inside the app, at `/Applications/Damaian.app/Contents/MacOS/damaian`, mainly so an MCP client can start [MCP server mode](#mcp-server-mode). It is not put on your `PATH`; type the full path, or add an alias yourself. A build without that file predates the bundled tool. From a source checkout you run it as `cargo run -p damaian-cli -- <command>`; see [DEVELOPMENT.md](DEVELOPMENT.md#cli). Either way it reads and writes the same [user config](#settings) and [data directory](#local-data) as the app.
 
 ## Safety Model
 
@@ -3168,6 +3310,8 @@ Damaian keeps the local app in control of important effects:
 - Every other command requires your approval before it runs, unless you [allowed that exact command always](#allow-always) for that repository.
 - Restricted files and detected secrets are redacted or blocked by policy.
 - A [permission profile](#permission-profiles) per repository can narrow all of this further, and never widen it.
+- A push and a pull request each need their own approval, and Damaian never force-pushes ([Pull Requests](#pull-requests)).
+- Another tool reading through [MCP server mode](#mcp-server-mode) can only read, under the same path policy and redaction.
 - Important actions are recorded in a local audit trail.
 
 ## Troubleshooting

@@ -1,6 +1,6 @@
 # Feature Spec: Pull-Request Creation
 
-Status: In progress (planned 2026-12-02 as a folder spec, started 2026-12-03; Tasks 1–6 of 8 done in [tasks.md](tasks.md))
+Status: In progress (planned 2026-12-02 as a folder spec, started 2026-12-03; Tasks 1–7 of 8 done in [tasks.md](tasks.md); Task 8 waits on the owner)
 Order: 37 of 37
 Plan: `docs/PLAN/05_phase_5_delivery_workflows.md`, Phase 5, Work
 Package 4 (Must). That directory is local-only and not committed, so the
@@ -490,3 +490,169 @@ interactive-shell `PATH` when that setting is on). `gh auth status
 means not installed, any other exit means signed out (`gh` exits 1 and says
 "You are not logged into any GitHub hosts"). Measured against a fake `gh`;
 the real one's signed-out behaviour is for the Task 8 rehearsal to confirm.
+
+### Task 8: what the code answers (2026-12-06)
+
+**The MCP search is usable, from the published schema only.** Task 3's reading
+of `github/github-mcp-server` stands: `list_pull_requests` with `state: all`,
+`head: <owner>:<branch>` and `base` is §5.5's search, so no fallback was
+needed. It has not been checked against a running server; the rehearsal's MCP
+run below is the first time it will be. No MCP tool reports one branch's
+protection, so with the MCP transport the protected-head refusal never fires
+(`head_protected` is `None`, which is "unknown", never a refusal).
+
+**How `gh` is found.** Damaian does not look `gh` up itself. Every `gh` call,
+including `gh auth status --hostname=github.com`, runs through
+`CommandRunner`, which starts the configured shell with `-lc`. When
+`command_path_from_interactive_shell` is on (the default, spec 69), the
+command runs with the `PATH` the user's interactive Terminal shell has,
+resolved once per process and audited as `shell_path_resolved`. So an app
+opened from Finder finds a Homebrew `gh` (`/opt/homebrew/bin/gh`) whenever
+Terminal does. Selection reads only the exit status: 0 selects `gh`, 127 (the
+shell's "command not found") is "not installed", anything else is "signed
+out". The real `gh` signed out is still for the rehearsal to observe (step G5
+below); tests and the eval use a fake `gh` or a path that does not exist.
+
+**How often the base question fires** cannot be measured from code; the
+rehearsal records it per pull request. From the code: the question fires only
+when the user named no base, no applied spec 36 branch record created the
+head, and `refs/remotes/<remote>/HEAD` is unset or disagrees with that
+record. Since Git 2.48, `git fetch` creates `refs/remotes/origin/HEAD` by
+itself, so a recent clone that has fetched usually has the evidence. If the
+rehearsal finds it asking on most pull requests, add evidence sources; never
+add a default.
+
+### Owner's rehearsal checklist (Task 8)
+
+Agents never push and never create a real pull request, so this is the
+owner's. It covers one pull request through each transport, an interrupted
+creation resolved by the duplicate search, and the model-started card, which
+Task 7 could not check in the running app. Write the results into
+**Rehearsal results** below.
+
+**Before you start.**
+
+- P1. Create a throwaway GitHub repository you own, for example
+  `<you>/damaian-rehearsal`, private, with a README so `main` exists. Clone it
+  to a scratch folder. In the clone, run
+  `git remote set-head origin --auto` and check
+  `git symbolic-ref refs/remotes/origin/HEAD` prints
+  `refs/remotes/origin/main`.
+- P2. Use the Damaian build that has Tasks 1–7. Select the **Full** profile for
+  the clone (or any profile whose `allow_remote_writes` is on), and put the
+  session in **Code** mode. **Settings** should show `allow_remote_writes=true`.
+- P3. Note the time. Every audit event after it belongs to the rehearsal.
+- P4. Never put a real secret in a title or body. Use the fake
+  `AKIAIOSFODNN7EXAMPLE` only where a step says so, and never publish it.
+
+**G. Through `gh`.** No `pull_request_mcp_server` in user config. `gh auth
+status --hostname=github.com` in Terminal says you are signed in.
+
+- G1. In the clone: `git switch -c rehearsal/gh-1`, change one file, commit.
+  Open the clone in Damaian and open a session in Code mode.
+  Expect: the repo bar shows **Create PR…**; **Settings** reads
+  "Pull requests: GitHub CLI (gh) — …".
+- G2. **Create PR…** → Target. Record whether the base was pre-selected and
+  which evidence the dialog named, or whether it asked. Leave draft ticked.
+- G3. **Review push…** → check the remote, refs and the one commit. **Push**.
+  Expect: the payload editor opens. In Terminal,
+  `git ls-remote origin refs/heads/rehearsal/gh-1` equals `git rev-parse HEAD`.
+- G4. In the editor: record the summary source (model or fallback note) and
+  the Validation section's text. Paste `AKIAIOSFODNN7EXAMPLE` into the body:
+  expect a secret finding and **Create pull request** blocked until the
+  override is ticked. **Remove the key and do not tick the override.** Add a
+  line `rehearsal edit marker` to the body. **Create pull request**.
+  Expect: a number, a link, "Reported by GitHub CLI (gh)". On github.com the
+  pull request is a draft, and its body is exactly the edited text, marker
+  included.
+- G5. Signed-out `gh`, without signing out: run
+  `GH_CONFIG_DIR="$(mktemp -d)" gh auth status --hostname=github.com; echo "exit=$?"`.
+  Record the exit code and the first line. Expect a non-zero exit other than
+  127, which Damaian reads as "signed out".
+- G6. Close and reopen the session (or return to the window). Expect: the bar
+  reads **Open PR #N** for the pull request from G4.
+
+**I. Interrupted creation, resolved by the duplicate search (`gh`).**
+
+- I1. `git switch -c rehearsal/gh-interrupt main`, change one file, commit.
+  **Create PR…**, push, and reach the payload editor.
+- I2. Click **Create pull request**, and at once force-quit Damaian
+  (⌥⌘⎋ → Damaian → **Force Quit**, or Activity Monitor). Do not use `pkill`.
+- I3. Reopen Damaian and the session. Expect: a recovery card for "A pull
+  request creation" with an unknown outcome, offering
+  **Check whether the pull request exists**. Nothing is retried.
+- I4. On github.com, note whether a pull request for `rehearsal/gh-interrupt`
+  exists. Then click **Check whether the pull request exists**.
+  Expect **adopted** (one found, its number shown) if it exists, or
+  **none_found** if the quit came before `gh` sent it. Record which.
+- I5. If **none_found**: **Create PR…** again. Expect a new push check (the
+  remote already has the commit, so the push step is skipped) and a new
+  publication approval; create it. If **adopted**: confirm the number matches
+  github.com.
+- I6. Settle the card with **Mark failed** or **Abandon**. Expect no second
+  pull request for the same branch on github.com.
+
+**M. Through a GitHub MCP server.**
+
+- M1. Create a fine-grained personal access token limited to the throwaway
+  repository, with Pull requests read and write and Contents read. Add
+  GitHub's MCP server under **Settings › MCP Servers** (remote HTTP with the
+  token in **Auth Token**, stored in Keychain, or the local `github-mcp-server
+  stdio` with the token in its environment). Check that `create_pull_request`
+  and `list_pull_requests` are offered. Set
+  `pull_request_mcp_server=<server id>` in user config.
+  Expect: **Settings** reads "Pull requests: MCP server <id> — …".
+- M2. `git switch -c rehearsal/mcp-1 main`, change one file, commit. Repeat
+  G2–G4 (skip the secret paste). Expect "Reported by MCP server <id>", and a
+  number read from the returned URL.
+- M3. Reopen the session. Expect **Open PR #N**: this is the
+  `list_pull_requests` search working against the real server. Record whether
+  it found the pull request.
+- M4. Turn off the server's `list_pull_requests` tool and open
+  **Create PR…** on a new branch with a commit. Expect: no transport, a
+  message naming the missing tool, and **no** fallback to `gh` even though
+  `gh` is signed in. Push may still be offered; do not create. Turn the tool
+  back on.
+- M5. Optional: repeat I1–I6 on the MCP transport.
+
+**C. The model-started card (Task 7).**
+
+- C1. `git switch -c rehearsal/model-1 main`, change one file, commit. In a
+  Code-mode session, ask "Open a pull request for this branch".
+  Expect: the turn ends on a card naming the branch and commits, saying
+  nothing has been pushed or published.
+- C2. **Review push and pull request…**. Expect: the dialog opens with the
+  assistant's title, summary, base and issues filled in. Push and create (or
+  stop after the push). Expect the card to show the outcome, and the next turn
+  to know it.
+- C3. On another branch, let the model propose again and choose
+  **Close without a pull request**. Expect the task cancelled and nothing on
+  github.com.
+
+**After.** Run the audit query from TROUBLESHOOTING ("A push or pull request
+was refused, or its outcome is unknown") and check that no line holds a token
+or a body. Then close the pull requests, delete the `rehearsal/*` branches on
+GitHub, unset `pull_request_mcp_server`, revoke the token and delete the
+repository.
+
+**What to record**, per pull request (G4, I, M2, C2):
+
+| Item | Record |
+|---|---|
+| Transport | `gh` or MCP server id, and the Settings note |
+| Base | pre-selected with which evidence, or asked |
+| Push | landed (`ls-remote` = local `HEAD`), or skipped as already pushed |
+| Summary | model or fallback |
+| Published body | identical to the edited text: yes or no |
+| Result | number, link shown, "Reported by …" |
+| Open PR #N afterwards | yes or no |
+| Problems | anything unexpected, with the time |
+
+Also record: G5's exit code and message; I4's outcome and whether a duplicate
+appeared; M4's message; whether any audit line held a token or body text;
+whether the MCP server's `list_pull_requests` was enough (if not, say so
+prominently, as above).
+
+### Rehearsal results
+
+Not yet run: the owner's step.

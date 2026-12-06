@@ -40,6 +40,7 @@ coding agents are in [AGENTS.md](../AGENTS.md).
 | A worker stopped on its task budget, a full request, or no progress | [A worker stopped on its approved task budget](#a-worker-stopped-on-its-approved-task-budget-a-full-request-or-no-progress) |
 | An older decision card disappeared, or a waiting task became cancelled | [An older decision card is gone](#an-older-decision-card-is-gone) |
 | A crash-recovery card, or a task marked unknown outcome | [After a crash: what recovery decided](#after-a-crash-what-recovery-decided) |
+| A push or pull request was refused, failed, or its outcome is unknown | [A push or pull request was refused, or its outcome is unknown](#a-push-or-pull-request-was-refused-or-its-outcome-is-unknown) |
 | Processes left over after a crash | [After a crash: what was still running](#after-a-crash-what-was-still-running) |
 | A worker won't start | [A worker will not start](#a-worker-will-not-start) |
 | A worker shows *Interrupted* or *Ended* | [A worker shows Interrupted, or Ended](#a-worker-shows-interrupted-or-ended) |
@@ -79,6 +80,8 @@ coding agents are in [AGENTS.md](../AGENTS.md).
 | Findings are missing, stale, or cannot be opened | [Findings](#findings) |
 | A browser diagnostic looks wrong | [Browser diagnostics](#browser-diagnostics) |
 | Command output looks cut short | [Command output](#command-output) |
+| `damaian mcp-serve` exits at once, or an MCP client lists no Damaian tools | [MCP server mode will not start, or a client sees no tools](#mcp-server-mode-will-not-start-or-a-client-sees-no-tools) |
+| What another tool read through MCP server mode | [Where a server's activity is recorded](#where-a-servers-activity-is-recorded) |
 | MCP server not working, or its health reads Failed, Unreachable or Timed out | [MCP server not working](#mcp-server-not-working) |
 | An MCP tool is not offered to the assistant, or only `mcp_tool_search` is | [Why a tool is not offered](#why-a-tool-is-not-offered) |
 | What an MCP server's tools actually did | [Invocation history](#invocation-history) |
@@ -207,6 +210,8 @@ isolated tree — that is the intended way to test without touching real data.
 | `commits/<prepare-id>.json` | A prepared commit’s record: candidates, exact blob ids, expected old `HEAD`, prepared commit, hooks and state. Redacted diffs only, no file content | `CommitEngine::save_record` ([commit.rs](../crates/workspace-engine/src/commit.rs)) |
 | `commits/<prepare-id>/` | The private index and message file used for one attempt; removed after a known outcome | `CommitEngine` ([commit.rs](../crates/workspace-engine/src/commit.rs)) |
 | `branches/<prepare-id>.json` | A prepared branch create, switch or delete: the exact `GitMutation`, expected refs, the reviewed state and outcome. No commit bodies | `BranchEngine` ([branch.rs](../crates/workspace-engine/src/branch.rs)) |
+| `delivery/<prepare-id>.json` | A prepared push or pull request: the exact `ExternalWrite`, the base and its evidence, the state (`prepared`, `applying`, `pushed`, `already_pushed`, `created`, `existing`, `not_created`, `failed`), the composed draft, and the pull request the transport reported. Never a token | `DeliveryEngine` ([delivery/mod.rs](../crates/workspace-engine/src/delivery/mod.rs)) |
+| `chat/pull_request_proposals/` | Pull requests the assistant proposed with `propose_pull_request`, waiting for their card to be settled | [chat/pull_request.rs](../crates/workspace-engine/src/chat/pull_request.rs) |
 | `checkpoints/<repo-id>/objects/` | Session checkpoint content, a Damaian-owned Git object store, **unredacted** | [checkpoint.rs](../crates/workspace-engine/src/checkpoint.rs) |
 | `checkpoints/<repo-id>/manifests/<checkpoint-id>.json` | What one checkpoint covers: paths, hashes, origins. No file content | [checkpoint.rs](../crates/workspace-engine/src/checkpoint.rs) |
 | `commands/pending/<id>.dcmd` | Command proposals awaiting approval | `CommandStore::save_proposal` ([validation.rs](../crates/workspace-engine/src/validation.rs)) |
@@ -2674,6 +2679,104 @@ offer a branch-specific **Inspect** row. The audit trail records
 `git_rebase_prepared` in `audit/events.jsonl`. None of them records commit bodies
 or the unredacted text a name or commit subject was derived from.
 
+### A push or pull request was refused, or its outcome is unknown
+
+The flow is described in the [user guide](USER_GUIDE.md#pull-requests). A
+refusal is a value with a stable code; the dialog shows the sentence, and the
+route answers 409 with `code` and the preparation. Nothing was pushed or
+published unless the dialog's result step says so.
+
+**Refused before anything was sent.**
+
+- **`delivery_not_code_mode`, `delivery_remote_writes_off`** — the session is not in Code mode, or `allow_remote_writes` is off (the **Read-only**, **Safe local** and **Offline private** profiles turn it off). A repository can turn it off and never on.
+- **`push_detached_head`, `push_git_state`** — no branch is checked out, or a merge, rebase or similar is in progress. Finish it first.
+- **`push_no_remote`, `push_unsupported_remote`, `push_invalid_remote`** — the remote (`branch.<name>.remote`, else `origin`) is missing, not a github.com remote, or has a name Damaian will not pass to Git (one starting with `-`, for example). GitLab, Bitbucket, GitHub Enterprise and forks are not supported.
+- **`push_head_is_base`, `push_head_is_default`** — the branch is the base, or the remote's default branch. Create a branch for the work first.
+- **`push_head_protected`, `pull_request_head_protected`** — `gh` reported the branch as protected on GitHub. The MCP transport cannot tell, so with it this check does not run.
+- **`push_diverged`** — the remote branch has commits yours lacks: someone else pushed, or you amended or rebased after an earlier push. Damaian never force-pushes. Pull or rebase so your branch contains the remote's commits, then try again; if you mean to replace the remote branch, force-push in your own terminal. The same code at apply time means the remote moved after you reviewed the push.
+- **`push_remote_unreadable`, `pull_request_remote_unreadable`** — `git ls-remote` failed. It is the same credential problem as a failed push, below.
+- **`pull_request_push_not_finished`, `pull_request_remote_moved`** — the pull request needs its push to have finished, and the remote branch still at the pushed commit. Push again.
+- **`pull_request_no_transport`** — neither a GitHub MCP server nor a signed-in `gh` is available. The message says which and how to fix it. The push, if it finished, stays. `pull_request_mcp_server` that names a server which is off, unknown, not connected or missing `create_pull_request` or `list_pull_requests` gives this too; Damaian never falls back to `gh` when a server is named.
+- **`pull_request_exists`** — an open pull request for the same branch and base already exists. The dialog shows it.
+- **`pull_request_unknown_base`, `pull_request_invalid_base`** — the base you chose does not exist locally or on the remote, or is not a valid branch name.
+- **`pull_request_secrets_require_override`** — the title or body contains text the scanner flags. Remove it, or tick the override; the override is audited as `pull_request_secret_override`.
+- **`pull_request_approval_mismatch`, `push_approval_mismatch`** — the approval sent does not match the prepared record (for example a push record sent to the pull request route). Nothing was sent. Prepare again from the dialog.
+- **`pull_request_search_failed`** — the duplicate search could not run, so Damaian did not risk creating a duplicate. Same causes as a transport that cannot connect.
+
+The dialog asks for the base whenever there is no evidence. `origin/HEAD`
+counts as evidence; if your clone has none, `git remote set-head origin --auto`
+sets it from the remote (Git 2.48 and later set it on fetch by themselves).
+
+**A push failed (502 `push_failed`).** The push runs with
+`GIT_TERMINAL_PROMPT=0` and no terminal, so Git cannot ask for a username,
+password or SSH passphrase. A push that needs one fails at once, with Git's
+redacted message ("terminal prompts disabled", "Permission denied (publickey)").
+Check that `git push` works in Terminal without typing anything: an HTTPS
+remote needs a credential helper (`git config credential.helper`, usually
+`osxkeychain`), and an SSH remote needs its key loaded in the agent
+(`ssh-add -l`). A rejected non-fast-forward at this point is reported as
+diverged.
+
+**A pull request creation failed (502 `pull_request_failed`).** The
+transport's error is shown, redacted. It is not retried: the request may have
+reached GitHub. If you are not sure, use the recovery check below rather than
+creating again.
+
+**An interrupted push or creation.** If Damaian stops while either runs, the
+task becomes `unknown_external_outcome` and nothing retries it. The recovery
+card shows the delivery record and offers one check:
+
+- **Check whether it landed** (`inspect_push`) reads `git ls-remote` and
+  answers `landed` (the remote branch is at the recorded commit),
+  `not_landed`, or `other_ref_state` (the remote branch is at some other
+  commit). `check_failed` means the remote could not be read; the outcome stays
+  unknown.
+- **Check whether the pull request exists** (`inspect_pull_request`) runs the
+  duplicate search through the transport the record names, never another one.
+  `adopted`: exactly one match, which becomes the record's pull request.
+  `none_found`: nothing was created; the old approval is spent, so start again
+  from **Create PR…**. `several`: they are listed and nothing changes; pick
+  the right one on GitHub and close the others yourself. `search_failed`: the
+  outcome stays unknown, and the message gives a manual check.
+
+A check does not settle the card. Afterwards, close it with **Mark failed** or
+**Abandon**. To check by hand, read the record first:
+
+```bash
+# The newest delivery record: what was being pushed or created, and its state.
+jq '{kind: .write.kind, state, remote: .write.remote, ref: .write.remoteRef, localOid: .write.localOid, head: .write.head, base: .write.base, transport: .write.transport, pullRequest}' \
+  "$(ls -t "$DATA_DIR"/delivery/*.json | head -1)"
+# Did the push land? Compare with localOid.
+git -C /path/to/repo ls-remote origin refs/heads/<branch>
+# Does a pull request exist for this head and base?
+gh pr list --repo <owner>/<repo> --head <branch> --base <base> --state all
+```
+
+With an MCP transport, ask the server's `list_pull_requests` with `state: all`,
+`head: <owner>:<branch>` and `base`, or look on github.com.
+
+**Where it is recorded.** The durable record is `delivery/<prepare-id>.json`:
+`prepared`, then `applying` before the write is sent, then `pushed`,
+`already_pushed`, `created`, `existing`, `not_created` or `failed`. A record is
+applied once. The session log has the marker, an `action_started` with
+`"action":"git_push"` or `"action":"pull_request_create"` and
+`"sideEffecting":true`. A pull request the assistant proposed is saved under
+`chat/pull_request_proposals/`, and its card is settled through
+`/api/pull-request-proposal-settled`; the dialog prepares its own push, so the
+proposal's own push record stays `prepared` and unused.
+
+The audit trail has `git_push_prepared`, `git_push_refused`, `git_pushed`,
+`git_push_failed`, `pull_request_prepared`, `pull_request_refused`,
+`pull_request_secret_override`, `pull_request_created`,
+`pull_request_create_failed`, `pull_request_search` and `pull_request_proposed`.
+They carry the remote, refs, commit ids, base, head, title, body size and
+SHA-256, the transport and the outcome. They never carry the body text or a
+token.
+
+```bash
+jq -c 'select(.eventType|test("^git_push|^pull_request")) | {timestampMs, eventType, stage, reason, transport, outcome}' "$DATA_DIR/audit/events.jsonl"
+```
+
 ### After a crash: what was still running
 
 A separate question from the one above, and a separate sweep. That one asks what
@@ -4306,6 +4409,104 @@ causes look the same from there:
   prefer a `keychain:` reference. Check the item exists with
   `security find-generic-password -a <account>` (without `-w`, which would
   print the token).
+
+### MCP server mode will not start, or a client sees no tools
+
+This is the other direction from the section above: another tool starts
+`damaian mcp-serve --repository <path>` and reads through Damaian
+([user guide](USER_GUIDE.md#mcp-server-mode)). The server is a child of that
+tool, not of the app. Its messages go to **standard error**, so look in the
+client's MCP log, or run the client's command yourself in Terminal:
+
+```bash
+DAMAIAN_DATA_DIR="$DATA_DIR" /Applications/Damaian.app/Contents/MacOS/damaian \
+  mcp-serve --repository /path/to/repo </dev/null
+```
+
+With stdin closed, a healthy server exits 0 and prints nothing.
+
+**Standard output is the protocol.** Every line on stdout must be a JSON-RPC
+message, and the server writes nothing else there. Anything else on that
+stream breaks the client: a wrapper script that echoes, a shell profile that
+prints a banner when the client starts the command through a login shell, or a
+`2>&1` in the client's configuration. Point the client at the binary directly.
+
+#### It stops before the client's first message
+
+Each of these exits non-zero before it answers `initialize`, and leaves the
+data directory and the repository unchanged:
+
+| Message on stderr | Cause | What to do |
+|---|---|---|
+| "MCP server mode needs an initialized data directory, and … has no schema marker" | The data directory has never been used by Damaian. The server creates nothing | Open the app once, or run any other `damaian` command, with the same `DAMAIAN_DATA_DIR` |
+| "… declares data schema version "N", and this version of Damaian supports version M. … MCP server mode does not migrate a data directory" | The directory was written by another version. The server never migrates, because another tool started it | Open this version of the app once (it migrates), or point `DAMAIAN_DATA_DIR` elsewhere |
+| "MCP server mode is disabled by `allow_mcp_server` for …" | `allow_mcp_server=false` in user config, the selected profile (**Offline private** sets it), or the repository's config | `damaian config-show --sources <repo>` shows the effective value and [why a rule is in force](#why-a-rule-is-in-force) says where it came from. A repository cannot turn it back on |
+| "MCP server mode cannot serve `…`: … The repository must exist and lie inside an allowed root." | The path does not exist, or a non-empty `allowed_roots` does not cover it | Fix the path in the client's configuration, or add the repository to `allowed_roots` in user config |
+| "Unknown config key: …", or another configuration error | User config does not load; the server cannot start without it | Fix the key named. The app would refuse the same file |
+| "damaian mcp-serve requires --repository <path>", "Unknown argument for mcp-serve: …" | The client's `args` are wrong | Pass exactly `mcp-serve`, `--repository`, `<path>` |
+
+Repository config keys that were refused are printed as
+"Refused repository configuration keys: …" and listed in the
+`mcp_server_started` audit event. The server still starts.
+
+#### It starts, but the client lists no tools or fewer than ten
+
+The server offers at most `read_file`, `list_directory`, `search_content`,
+`search_codebase`, `read_git_status`, `read_git_diff`, `list_worktrees`,
+`read_git_log`, `repository_map` and `find_symbol`. The `tools` field of
+`mcp_server_started` in the audit log is what that process offered:
+
+- **No tools at all:** a `before_tool` [hook](#a-hook-refused-blocked-or-did-not-run)
+  is active for the repository. Hooks have no matcher, so an active one would
+  see every call, and the server cannot run it, so it offers nothing rather
+  than skipping your hook. Disable the hook, or use a different data directory
+  for the server. A repository hook still pending review does not count.
+- **Some missing:** the repository's permission profile limits that tool.
+  Today no built-in profile limits a read tool.
+- **A tool the app has, such as `run_command` or `propose_patch`:** never
+  offered. A call to it answers "No tool named `…` is available in MCP server
+  mode."
+
+A refused call is a tool result with `isError: true`, not a protocol error. Its
+text is the one the in-app assistant gets: "Path resolves outside the selected
+repository", a restricted path, or [a refused `worktree`](#a-worktree-argument-is-refused).
+
+A `search_codebase` result in semantic mode that ends with "Semantic ranking was
+unavailable because the embedding model is not on disk, and MCP server mode
+does not download it" is expected without the model. Open the app with
+semantic search on once, so it downloads the model into the same data
+directory ([Semantic search does nothing](#semantic-search-does-nothing)).
+
+#### Where a server's activity is recorded
+
+Server sessions are ordinary session logs, `sessions/<session-id>.jsonl`, with
+`"origin":"mcp_server"` in `session_created`. One is created on the first
+`tools/call` of a connection, titled `MCP server: <client name>`. Each call is
+an `assistant` summary message followed by a `tool` result message. The
+connection's task becomes `complete` when the client closes stdin; a killed
+server leaves it `created`, and crash recovery ignores it. They are hidden
+from `/api/sessions` and search unless `origin=all` is asked for, which is what
+the sidebar's **Show MCP server sessions** toggle does. If that toggle seems to
+do nothing, its state is the browser-storage key
+`damaian:showMcpServerSessions` ([Web UI state](#web-ui-state-localstorage)).
+
+```bash
+# Server sessions and the client that made each one.
+grep -l '"origin":"mcp_server"' "$DATA_DIR"/sessions/*.jsonl
+# Every call: when, which process, which client, which tool, what came of it.
+jq -r 'select(.eventType=="mcp_server_call") | "\(.timestampMs) pid=\(.pid) \(.clientName) \(.tool) \(.outcome) \(.arguments)"' "$DATA_DIR/audit/events.jsonl"
+# Process start and stop, with the tools offered.
+jq -c 'select(.eventType=="mcp_server_started" or .eventType=="mcp_server_stopped")' "$DATA_DIR/audit/events.jsonl"
+```
+
+The services' own events (`file_read`, `content_searched`, …) are written as
+well and carry the same `taskId`. They say `actor: "assistant"` even for a
+server call; `mcp_server_call` is the record that names the client.
+
+A server running beside the app is expected. It takes no lock, writes only its
+own session, the audit log and the derived map, symbol and index caches, and
+never sweeps or stops processes. It is not in the app's process registry,
+because the client started it.
 
 ### Docker command problems
 
