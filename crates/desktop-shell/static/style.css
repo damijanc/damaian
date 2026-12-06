@@ -308,9 +308,27 @@ button:disabled {
 .projects-panel {
   min-height: 0;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
   gap: 8px;
   flex: 1 1 auto;
+}
+
+/* Spec 52 requirement 7: a list toggle, persisted in localStorage like the
+   Projects collapse state rather than in the repository's configuration. */
+.mcp-sessions-toggle {
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 8px 4px 0;
+  text-align: left;
+}
+
+.mcp-sessions-toggle:hover,
+.mcp-sessions-toggle[aria-pressed="true"] {
+  color: var(--ink);
 }
 
 .projects-heading {
@@ -4719,6 +4737,25 @@ body.workers-board-open .worker-strip {
 
 .thread-worker-meta code {
   font-size: 11px;
+}
+
+/* Spec 52 requirement 7: a server session's one-line explanation. It sits
+   under the title like a worker's parent and branch, because it is the same
+   fact about where the conversation came from. */
+.thread-mcp-meta {
+  margin: 1px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* A server session is a record, not a conversation: the composer, its mode
+   picker and its turn actions are not drawn. The repo bar stays, so the
+   folder and branch the client read are still visible. */
+body.mcp-server-session .composer .composer-context,
+body.mcp-server-session .composer #composer-status,
+body.mcp-server-session .composer .prompt-box,
+body.mcp-server-session .composer .composer-actions {
+  display: none;
 }
 
 /* A worker's composer says what its button sends (§5.7), so the round send

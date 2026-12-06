@@ -1911,6 +1911,50 @@ If it does, reuse it; otherwise add with_retry in retry.rs.</div>
     </section>
 
     <section class="sg-section">
+      <h2>MCP server sessions</h2>
+      <p class="sg-hint">
+        Spec 52 requirement 7. A session opened by an MCP server connection is hidden from the
+        sidebar until <strong>Show MCP server sessions</strong> is on. It opens as a read-only record:
+        the header names the client that read the repository, and the composer, mode picker and
+        turn actions are absent.
+      </p>
+      <div class="sg-grid">
+        <span class="sg-rowlabel">Session header</span>
+        <div class="thread-header">
+          <div class="thread-identity">
+            <h2>MCP server: Claude Code</h2>
+            <p class="thread-mcp-meta">
+              Read-only: Claude Code read this repository through MCP server mode.
+            </p>
+          </div>
+          <div class="thread-actions">
+            <button type="button" class="icon-btn" aria-label="Show terminal" title="Show terminal">
+              <span class="terminal-icon" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="icon-btn" aria-label="More session options" title="More session options">
+              <span class="dots-icon" aria-hidden="true"></span>
+            </button>
+          </div>
+        </div>
+
+        <span class="sg-rowlabel">Sidebar toggle</span>
+        <div class="sg-row" style="gap: 12px">
+          <button type="button" class="mcp-sessions-toggle" aria-pressed="false">
+            Show MCP server sessions
+          </button>
+          <button type="button" class="mcp-sessions-toggle" aria-pressed="true">
+            Hide MCP server sessions
+          </button>
+        </div>
+      </div>
+      <p class="sg-note">
+        A single line says which client read the repository; calls below it use the ordinary tool
+        rows. There is no send control to reach, and the shell refuses a turn for an
+        <code>mcp_server</code> session even if a request is sent by hand.
+      </p>
+    </section>
+
+    <section class="sg-section">
       <h2>Effective policy table</h2>
       <p class="sg-hint">
         Settings › General. Consecutive list entries from one source share a row. A refused

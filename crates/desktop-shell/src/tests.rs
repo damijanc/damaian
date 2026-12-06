@@ -3485,6 +3485,63 @@ fn app_js_draws_session_state_dots_in_the_sidebar() {
     assert!(css.contains(".session-state-dot {"));
 }
 
+/// Spec 52 requirement 7: the sidebar asks for `origin=all` only while its
+/// remembered toggle is on, names the client in the thread header, and leaves
+/// a server session without a composer or a reachable send path.
+#[test]
+fn app_js_hides_mcp_server_sessions_by_default_and_opens_them_read_only() {
+    let fetch = app_js_function("fetchProjectSessions");
+    assert!(
+        fetch.contains(r#"showMcpServerSessions ? "&origin=all" : """#),
+        "{fetch}"
+    );
+
+    assert!(
+        super::APP_JS
+            .contains(r#"const mcpServerSessionsStorageKey = "damaian:showMcpServerSessions";"#),
+        "the toggle is remembered"
+    );
+    let toggle = app_js_function("setupMcpServerSessionsToggle");
+    assert!(
+        toggle.contains("localStorage.setItem(mcpServerSessionsStorageKey"),
+        "{toggle}"
+    );
+    let label = app_js_function("renderMcpServerSessionsToggle");
+    assert!(
+        label.contains("Show MCP server sessions") && label.contains("Hide MCP server sessions"),
+        "{label}"
+    );
+    assert!(toggle.contains("projectSessionsByPath.clear()"), "{toggle}");
+
+    let header = app_js_function("renderMcpSessionHeaderMeta");
+    assert!(header.contains("MCP server mode"), "{header}");
+    assert!(
+        header.contains("meta.textContent"),
+        "escaped by textContent: {header}"
+    );
+
+    let load = app_js_function("loadSession");
+    assert!(load.contains("payload.session.origin"), "{load}");
+
+    let send = app_js_function("sendChatPrompt");
+    assert!(send.contains("isMcpServerSession()"), "{send}");
+    assert!(send.contains("read-only"), "{send}");
+
+    let lock = app_js_function("syncComposerLock");
+    assert!(lock.contains("isMcpServerSession()"), "{lock}");
+
+    let css = super::STYLE_CSS;
+    assert!(css.contains(".thread-mcp-meta {"));
+    for rule in [
+        "body.mcp-server-session .composer .prompt-box",
+        "body.mcp-server-session .composer .composer-actions",
+        "body.mcp-server-session .composer #composer-status",
+    ] {
+        assert!(css.contains(rule), "{rule}");
+    }
+    assert!(css.contains(".mcp-sessions-toggle {"));
+}
+
 /// Spec 107 Task 2, requirement 1, per kind: the card of every decision the
 /// engine can report goes to the end of `#chat-log`, not into the bubble.
 /// The match is exhaustive, so a new engine kind fails to compile here
@@ -5409,6 +5466,43 @@ fn serves_the_ui_for_manual_inspection() {
     let question_session = pending_question_session(&engine, &repository_id);
     let thinking_session = thinking_session(&engine, &repository_id);
     let status_session = status_rows_session(&engine, &repository_id, &repo_arg);
+    // Spec 52 requirement 7: a hidden server session with two ordinary call
+    // rows, so the sidebar toggle and the read-only header can be inspected.
+    let mcp_server_session = engine
+        .session_store
+        .create_session_with_origin(
+            &repository_id,
+            "MCP server: Claude Code",
+            workspace_engine::MCP_SERVER_ORIGIN,
+        )
+        .unwrap();
+    let mcp_server_task = engine
+        .session_store
+        .create_task(
+            &mcp_server_session.id,
+            "MCP server connection",
+            "mcp_server",
+            "none",
+        )
+        .unwrap();
+    engine
+        .session_store
+        .append_message(
+            &mcp_server_session.id,
+            Some(&mcp_server_task.id),
+            "assistant",
+            "Read `upload.rs`",
+        )
+        .unwrap();
+    engine
+        .session_store
+        .append_message(
+            &mcp_server_session.id,
+            Some(&mcp_server_task.id),
+            "tool",
+            "fn upload() {\n    todo!()\n}\n",
+        )
+        .unwrap();
     let (delivery_repo, delivery_session, recovery_repo, recovery_session) =
         delivery_harness_repositories(&data_dir);
 
@@ -5448,6 +5542,10 @@ fn serves_the_ui_for_manual_inspection() {
     );
     println!(
         "  status rows session (spec 116: all eight tagged kinds as quiet rows) = {status_session}"
+    );
+    println!(
+        "  MCP server session (spec 52: hidden until \"Show MCP server sessions\", then read-only) = {}",
+        mcp_server_session.id
     );
     println!("  delivery repo (spec 37: asks for the base; fake gh) = {delivery_repo}");
     println!("  delivery session = {delivery_session}");
@@ -7190,6 +7288,129 @@ fn get_sessions_for_test(
         .collect();
     sessions.sort();
     sessions
+}
+
+fn sessions_json_for_test(
+    port: u16,
+    token: &str,
+    repo: &std::path::Path,
+    origin: Option<&str>,
+) -> serde_json::Value {
+    let filter = origin
+        .map(|value| format!("&origin={value}"))
+        .unwrap_or_default();
+    let response = send_for_test(
+        port,
+        format!(
+            "GET /api/sessions?repo={}{filter} HTTP/1.1\r\nHost: 127.0.0.1\r\nx-damaian-api-token: {token}\r\nconnection: close\r\n\r\n",
+            repo.display()
+        ),
+    );
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    json_of(&response)
+}
+
+fn session_ids(sessions: &serde_json::Value) -> Vec<String> {
+    let mut ids: Vec<String> = sessions["sessions"]
+        .as_array()
+        .expect("sessions")
+        .iter()
+        .map(|session| session["id"].as_str().unwrap().to_string())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// Spec 52 requirement 7: `/api/sessions` leaves `mcp_server` sessions out
+/// unless the caller asks for `all`; `user` is explicit and anything else is
+/// refused rather than silently widening the list.
+#[test]
+fn session_list_hides_mcp_server_sessions_unless_origin_is_all() {
+    let (repo, engine, user_session_id) = findings_fixture("mcp-origin");
+    let repository_id = engine.indexer.repository_id_for_path(&repo).unwrap();
+    let server_session = engine
+        .session_store
+        .create_session_with_origin(
+            &repository_id,
+            "MCP server: Claude Code",
+            workspace_engine::MCP_SERVER_ORIGIN,
+        )
+        .unwrap();
+    let (port, token) = serve_for_test();
+
+    let default = sessions_json_for_test(port, &token, &repo, None);
+    assert_eq!(session_ids(&default), vec![user_session_id.clone()]);
+    assert!(
+        !default.to_string().contains("MCP server: Claude Code"),
+        "hidden by default: {default}"
+    );
+
+    let all = sessions_json_for_test(port, &token, &repo, Some("all"));
+    let mut expected = vec![server_session.id.clone(), user_session_id.clone()];
+    expected.sort();
+    assert_eq!(session_ids(&all), expected);
+    let server = all["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["id"] == server_session.id)
+        .expect("the server session is listed");
+    assert_eq!(server["origin"], workspace_engine::MCP_SERVER_ORIGIN);
+
+    let user = sessions_json_for_test(port, &token, &repo, Some("user"));
+    assert_eq!(session_ids(&user), vec![user_session_id]);
+
+    let response = send_for_test(
+        port,
+        format!(
+            "GET /api/sessions?repo={}&origin=mcp_server HTTP/1.1\r\nHost: 127.0.0.1\r\nx-damaian-api-token: {token}\r\nconnection: close\r\n\r\n",
+            repo.display()
+        ),
+    );
+    assert!(!response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(
+        response.contains("origin must be user or all"),
+        "{response}"
+    );
+}
+
+/// Spec 52 requirement 7: the route that starts a turn refuses an
+/// `mcp_server` session before it builds an adapter, so no model call or task
+/// can be started from one.
+#[test]
+fn ask_route_refuses_an_mcp_server_session() {
+    let (repo, engine, _user_session_id) = findings_fixture("mcp-turn-refusal");
+    let repository_id = engine.indexer.repository_id_for_path(&repo).unwrap();
+    let server_session = engine
+        .session_store
+        .create_session_with_origin(
+            &repository_id,
+            "MCP server: Claude Code",
+            workspace_engine::MCP_SERVER_ORIGIN,
+        )
+        .unwrap();
+    let (port, token) = serve_for_test();
+
+    let response = post_form_for_test(
+        port,
+        &token,
+        "/api/ask",
+        &format!(
+            "repo={}&session_id={}&prompt=hello",
+            repo.display(),
+            server_session.id
+        ),
+    );
+    assert!(!response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.contains("read-only"), "{response}");
+    assert!(
+        engine
+            .session_store
+            .read_messages_with_seq(&server_session.id)
+            .unwrap()
+            .is_empty(),
+        "the refused turn recorded no message"
+    );
 }
 
 /// Spec 108 D3: archive and unarchive go through their routes, the

@@ -5,6 +5,13 @@ let currentSessionId = "";
 // `/api/session-mode`. The session list carries no mode, so this is the only
 // copy; `sessionId` says which session it belongs to.
 let currentSessionMode = { sessionId: "", mode: "code" };
+// The open session's origin (spec 52). A `mcp_server` session was opened by a
+// client reading this repository through the CLI's server mode: it renders
+// read-only and cannot start a turn.
+let currentSessionOrigin = "user";
+let currentSessionTitle = "";
+// Whether the sidebar lists MCP server sessions; off by default.
+let showMcpServerSessions = false;
 // Whether the open session has recorded browser diagnostics; see
 // `appendWebDiagnosticArtifacts`.
 let sessionHasRecordedDiagnostics = false;
@@ -66,6 +73,7 @@ const projectsStorageKey = "damaian:projects";
 const projectDisplayNamesStorageKey = "damaian:projectDisplayNames";
 const expandedProjectsStorageKey = "damaian:expandedProjects";
 const projectsCollapsedStorageKey = "damaian:projectsCollapsed";
+const mcpServerSessionsStorageKey = "damaian:showMcpServerSessions";
 const pinnedContextStoragePrefix = "damaian:pinnedContextFiles";
 const chatModelPrefsStoragePrefix = "damaian:chatModelPrefs";
 
@@ -436,18 +444,23 @@ function renderThreadHeader() {
   renderRepoBar();
   renderWorkerHeaderMeta();
 
-  // One board for every project (spec 95), so it names none.
+  // One board for every project (spec 95), so it names none. It is not a
+  // conversation, so no server-session header belongs on it either.
   if (workersBoardOpen) {
+    syncMcpServerSessionView(false);
     sessionLine.textContent = "Workers";
     sessionLine.removeAttribute("title");
     return;
   }
 
   if (!repoPath) {
+    syncMcpServerSessionView(false);
     sessionLine.textContent = "";
     sessionLine.removeAttribute("title");
     return;
   }
+
+  syncMcpServerSessionView();
 
   // A worker opened from its parent is not in this project's session list:
   // its sessions are keyed by its worktree (spec 57 §5.7).
@@ -465,6 +478,85 @@ function currentSession() {
     (projectSessionsByPath.get(repoPath) || []).find((entry) => entry.id === currentSessionId) ||
     null
   );
+}
+
+function isMcpServerSession() {
+  // The list is the freshest copy once it holds the open session; the origin
+  // recorded by `loadSession` covers the moment before the list catches up.
+  const listed = currentSession();
+  return (listed ? listed.origin : currentSessionOrigin) === "mcp_server";
+}
+
+// A server session is a record, not a conversation: the composer and its
+// actions are hidden, and the thread header says which client read here.
+function syncMcpServerSessionView(active = isMcpServerSession()) {
+  document.body.classList.toggle("mcp-server-session", active);
+  renderMcpSessionHeaderMeta(active);
+}
+
+// Spec 52 requirement 7: the one-line header above a server session's calls.
+// The client name is the one the server recorded in the session title; a
+// user-renamed title falls back to naming it as an MCP client.
+function renderMcpSessionHeaderMeta(active = isMcpServerSession()) {
+  const identity = document.querySelector(".thread-identity");
+  if (!identity) return;
+  let meta = identity.querySelector(".thread-mcp-meta");
+  if (!active) {
+    meta?.remove();
+    return;
+  }
+  if (!meta) {
+    meta = document.createElement("p");
+    meta.className = "thread-mcp-meta";
+    identity.append(meta);
+  }
+  const title = currentSession()?.title || currentSessionTitle || "";
+  const client = /^MCP server:\s*(.+)$/i.exec(title)?.[1] || "An MCP client";
+  meta.textContent = `Read-only: ${client} read this repository through MCP server mode.`;
+  meta.title = meta.textContent;
+}
+
+// Spec 52 requirement 7: "Show MCP server sessions" is a list toggle like
+// Projects, so its state lives in localStorage rather than in the repository's
+// configuration. Turning it on refetches with `origin=all`; turning it off while
+// a server session is open returns to a new session instead of leaving a hidden
+// read-only view behind.
+function setupMcpServerSessionsToggle() {
+  const panel = document.querySelector(".projects-panel");
+  if (!panel || $("mcp-sessions-toggle")) return;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.id = "mcp-sessions-toggle";
+  button.className = "mcp-sessions-toggle";
+  button.addEventListener("click", () => {
+    const leavingServerSession = isMcpServerSession() && showMcpServerSessions;
+    showMcpServerSessions = !showMcpServerSessions;
+    localStorage.setItem(mcpServerSessionsStorageKey, showMcpServerSessions ? "true" : "false");
+    renderMcpServerSessionsToggle();
+    if (!repo()) {
+      renderProjectList();
+      return;
+    }
+    // The cached lists came from the other origin filter. The fetch counter is
+    // left alone: it is monotonic, so the refetch below still outranks any
+    // request already in flight.
+    projectSessionsByPath.clear();
+    void loadSessions(
+      leavingServerSession ? "__new__" : currentSessionId,
+      leavingServerSession,
+    ).catch((error) => toast(error.message));
+  });
+  panel.append(button);
+  renderMcpServerSessionsToggle();
+}
+
+function renderMcpServerSessionsToggle() {
+  const button = $("mcp-sessions-toggle");
+  if (!button) return;
+  button.setAttribute("aria-pressed", String(showMcpServerSessions));
+  button.textContent = showMcpServerSessions
+    ? "Hide MCP server sessions"
+    : "Show MCP server sessions";
 }
 
 const sessionModeLabels = { ask: "Ask", plan: "Plan", code: "Code", review: "Review" };
@@ -7783,6 +7875,9 @@ function clearSessionList() {
 
 function clearChat() {
   stopWorkerView();
+  currentSessionOrigin = "user";
+  currentSessionTitle = "";
+  syncMcpServerSessionView();
   $("chat-log").innerHTML = "";
   resetPendingDecision();
   sessionHasRecordedDiagnostics = false;
@@ -14001,7 +14096,8 @@ const projectSessionsApplied = new Map();
 
 async function fetchProjectSessions(projectPath) {
   const fetchNumber = ++projectSessionsFetches;
-  const payload = await api(`/api/sessions?repo=${encodeURIComponent(projectPath)}`);
+  const origin = showMcpServerSessions ? "&origin=all" : "";
+  const payload = await api(`/api/sessions?repo=${encodeURIComponent(projectPath)}${origin}`);
   if (fetchNumber > (projectSessionsApplied.get(projectPath) || 0)) {
     projectSessionsApplied.set(projectPath, fetchNumber);
     projectSessionsByPath.set(projectPath, payload.sessions || []);
@@ -15904,6 +16000,9 @@ function appendProposals(message, payload, repo) {
 let pendingDecision = null;
 // The composer's own placeholder while a pending decision has taken it over.
 let composerDecisionLock = null;
+// True while the composer was disabled only because the open session is an
+// MCP server session, so leaving it re-enables the field.
+let composerMcpLocked = false;
 
 // Which proposal of a turn's payload carries the card for each kind. A failed
 // check's baseline (spec 109) is a check card like any other.
@@ -16260,9 +16359,22 @@ function composerDecisionState(current) {
 // changes its placeholder, since typing there declines it with changes
 // (`sendChatPrompt`). It holds whether or not the card is in view.
 function syncComposerLock() {
-  const state = composerDecisionState(pendingDecisionApplies());
   const field = $("chat-prompt");
   const button = $("ask-btn");
+  // A server session has no composer to lock or unlock: it renders read-only
+  // and no request from it may start a turn (spec 52 requirement 7).
+  if (isMcpServerSession()) {
+    field.disabled = true;
+    button.disabled = true;
+    composerMcpLocked = true;
+    return;
+  }
+  if (composerMcpLocked) {
+    composerMcpLocked = false;
+    field.disabled = false;
+    if (!composerStopShown) button.disabled = false;
+  }
+  const state = composerDecisionState(pendingDecisionApplies());
   if (state) {
     if (composerDecisionLock === null) composerDecisionLock = field.placeholder;
     field.disabled = state.locked;
@@ -18434,6 +18546,9 @@ async function loadSession(sessionId) {
   if (!sessionId) {
     swapComposerDraft("");
     currentSessionId = "";
+    currentSessionOrigin = "user";
+    currentSessionTitle = "";
+    syncMcpServerSessionView();
     localStorage.removeItem(lastSessionStorageKey());
     loadPinnedContextFiles("");
     sessionCheckpoints = [];
@@ -18453,6 +18568,8 @@ async function loadSession(sessionId) {
   if (!current()) return;
   swapComposerDraft(payload.session.id);
   currentSessionId = payload.session.id;
+  currentSessionOrigin = payload.session.origin || "user";
+  currentSessionTitle = payload.session.title || "";
   currentSessionMode = { sessionId: payload.session.id, mode: payload.session.mode || "code" };
   localStorage.setItem(lastSessionStorageKey(), currentSessionId);
   $("session-select").value = currentSessionId;
@@ -19794,6 +19911,10 @@ async function declinePendingPlanWithChanges(decline) {
 }
 
 async function sendChatPrompt(options = {}) {
+  if (isMcpServerSession()) {
+    toast("This MCP server session is read-only: no turn can start in it.");
+    return false;
+  }
   let streamError = null;
   // Hoisted out of the `try` so the `catch` can write the failure into the
   // bubble this turn already added to the log.
@@ -20403,6 +20524,8 @@ $("composer-attach-btn").replaceChildren(icon("paperclip"));
 $("pick-folder-btn").replaceChildren(icon("folderPlus"));
 
 $("ask-btn").disabled = true;
+showMcpServerSessions = localStorage.getItem(mcpServerSessionsStorageKey) === "true";
+setupMcpServerSessionsToggle();
 syncProviderCatalogFromPolicy("");
 applyChatModelOptions(modelOptionsFromPolicy(""));
 renderProviderConfigSelect();

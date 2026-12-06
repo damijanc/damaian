@@ -1027,9 +1027,16 @@ pub(crate) fn handle_sessions(stream: &mut dyn Write, request: &Request) -> Resu
             .ok_or_else(|| format!("archived must be include, exclude or only, not {value}"))?,
         None => workspace_engine::ArchivedFilter::Include,
     };
+    // Spec 52 requirement 7: MCP server sessions stay out of the sidebar's
+    // default view and are returned only when the caller asks for `all`.
+    let origin = match request.param("origin") {
+        Some(value) => OriginFilter::parse(&value)
+            .ok_or_else(|| format!("origin must be user or all, not {value}"))?,
+        None => OriginFilter::default(),
+    };
     let sessions = engine
         .session_store
-        .list_sessions_filtered(Some(&repository_id), archived)
+        .list_sessions_filtered_by_origin(Some(&repository_id), archived, origin)
         .map_err(|error| error.to_string())?;
     write_response(
         stream,

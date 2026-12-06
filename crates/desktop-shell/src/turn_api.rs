@@ -26,6 +26,25 @@ pub(crate) fn handle_ask_stream(stream: &mut dyn Write, request: &Request) -> Re
     })
 }
 
+/// Spec 52 requirement 7: a session an MCP server opened is a record of reads,
+/// not a conversation. No turn may start in it however the request arrives.
+fn refuse_mcp_server_turn(engine: &WorkspaceEngine, session_id: &str) -> Result<(), String> {
+    let Some(session) = engine
+        .session_store
+        .read_session(session_id)
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(());
+    };
+    if session.origin != workspace_engine::USER_ORIGIN {
+        return Err(
+            "This session is read-only: it was opened by an MCP server connection, and no turn can start in it."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn handle_resume_command_stream(
     stream: &mut dyn Write,
     request: &Request,
@@ -381,7 +400,7 @@ pub(crate) fn run_fetch_decision_request_with(
 ) -> Result<ChatTurnResult, String> {
     let repo = required_form(form, "repo")?;
     let proposal_id = required_form(form, "proposal_id")?;
-    let _session_id = required_form(form, "session_id")?;
+    let session_id = required_form(form, "session_id")?;
     let decision = match required_form(form, "decision")?.as_str() {
         "once" => FetchDecision::Once,
         "always" => FetchDecision::Always,
@@ -393,6 +412,7 @@ pub(crate) fn run_fetch_decision_request_with(
         }
     };
     let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
+    refuse_mcp_server_turn(&engine, &session_id)?;
     let mut adapter = adapter_for(&engine.config)?;
     let mut on_token = |token: &str| {
         let _ = events.send(TurnEvent::Token(token.to_string()));
@@ -433,6 +453,7 @@ fn run_verify_request(
     let repo = required_form(form, "repo")?;
     let session_id = required_form(form, "session_id")?;
     let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
+    refuse_mcp_server_turn(&engine, &session_id)?;
     let mut adapter = chat_model_adapter(&engine.config, || {
         resolve_shell_model_api_key(&engine.config)
     })?;
@@ -470,6 +491,7 @@ fn run_continue_repair_request(
     let repo = required_form(form, "repo")?;
     let session_id = required_form(form, "session_id")?;
     let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
+    refuse_mcp_server_turn(&engine, &session_id)?;
     let mut adapter = chat_model_adapter(&engine.config, || {
         resolve_shell_model_api_key(&engine.config)
     })?;
@@ -530,6 +552,7 @@ pub(crate) fn run_continue_task_request_with(
         .map(|note| note.trim())
         .filter(|note| !note.is_empty());
     let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
+    refuse_mcp_server_turn(&engine, &session_id)?;
     let mut adapter = adapter_for(&engine.config)?;
     let mut on_token = |token: &str| {
         let _ = events.send(TurnEvent::Token(token.to_string()));
@@ -1233,6 +1256,7 @@ pub(crate) fn run_continue_worker_result_request_with(
     if session.repository_id != repository_id_for_root(&repo) {
         return Err("Session belongs to a different repository".to_string());
     }
+    refuse_mcp_server_turn(&engine, &parent_session_id)?;
     let pending = store
         .pending_worker_returns(&parent_session_id)
         .map_err(|error| error.to_string())?;
@@ -1334,6 +1358,9 @@ pub(crate) fn run_chat_request_with(
         .map(String::as_str)
         .filter(|value| !value.is_empty());
     let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
+    if let Some(session_id) = session_id {
+        refuse_mcp_server_turn(&engine, session_id)?;
+    }
     // The *Ask again* prompt is built by the engine from the stopped task's own
     // request (spec 61 §5.7), not by the client: the original request may have
     // scrolled out of what the client can see, and only `task.user_prompt` still

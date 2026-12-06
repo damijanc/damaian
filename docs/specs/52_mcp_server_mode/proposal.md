@@ -1,6 +1,6 @@
 # Feature Spec: MCP Server Mode
 
-Status: In progress (planned 2026-12-03 as a folder spec, started 2026-12-03; Tasks 1–6 and 8 of 9 done in [tasks.md](tasks.md))
+Status: In progress (planned 2026-12-03 as a folder spec, started 2026-12-03; Tasks 1–8 of 9 done in [tasks.md](tasks.md))
 Order: 52 of 53
 Plan: `docs/PLAN/04_phase_4_customization_and_extensibility.md`, Phase 4,
 Work Package 6 (Could). That directory is local-only and not committed, so the

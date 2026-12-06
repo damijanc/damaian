@@ -231,10 +231,11 @@ gate that proves the sequence works as one system (Done, 2026-11-09).
   status line streams live into an ordinary bubble and becomes a row on the
   next draw, because the `done` payload carries no `kind`.
 - **In progress:** [#52](52_mcp_server_mode/proposal.md) was planned on
-  2026-12-03 as a nine-task folder spec and started on 2026-12-03 (Tasks 1–6
-  and 8: the `allow_mcp_server` capability, the stdio JSON-RPC core, the
-  computed read set and its dispatch, the two server-only tools, server
-  sessions with audit, the `damaian mcp-serve` CLI, and the CLI bundled in the
+  2026-12-03 as a nine-task folder spec and started on 2026-12-03 (Tasks 1–8:
+  the `allow_mcp_server` capability, the stdio JSON-RPC core, the computed read
+  set and its dispatch, the two server-only tools, server sessions with audit,
+  the `damaian mcp-serve` CLI, server sessions in the desktop app with the
+  hidden-by-default toggle and read-only view, and the CLI bundled in the
   app). It shares
   files only with #37: its Task 1
   never runs beside #37 Task 1 (`config.rs`, `profile.rs`), its Task 3
