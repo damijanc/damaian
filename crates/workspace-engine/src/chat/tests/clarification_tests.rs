@@ -257,7 +257,9 @@ fn the_definition_restates_the_bounds() {
     }))
     .unwrap();
     assert!(parsed.allow_free_text);
-    assert!(properties.get("allowFreeText").is_some());
+    // The model can no longer turn a typed answer off (spec 50 §5.1,
+    // 2026-12-06): the key still parses for old calls but is not offered.
+    assert!(properties.get("allowFreeText").is_none());
     assert!(definition.description.contains("authorises nothing"));
 }
 

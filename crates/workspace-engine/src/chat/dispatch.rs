@@ -1287,7 +1287,12 @@ impl ChatOrchestrator {
                         .iter()
                         .map(|option| self.scanner.redact(option).text)
                         .collect(),
-                    allow_free_text: input.allow_free_text,
+                    // Spec 50 §5.1 (2026-12-06): the user can always type
+                    // their own answer, whatever the model sent. The
+                    // composer is locked while a question waits, so options
+                    // alone could leave the user no way to say "none of
+                    // these".
+                    allow_free_text: true,
                 };
                 if let Err(error) = redacted_input.validate() {
                     // Redaction can lengthen a question enough

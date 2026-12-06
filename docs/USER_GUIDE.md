@@ -1037,7 +1037,7 @@ If the request is ambiguous and guessing would spend the turn on the wrong
 reading, the assistant can pause and ask you one short question — "Did you mean
 the CLI or the shell?" — instead of ending the turn. The question appears as a
 card with two to four suggested answers, plus a
-free-text field when the question allows one. The card appears at the end of
+field where you can type your own answer if none of them fits. The card appears at the end of
 the conversation, above the prompt box, and the prompt box is disabled until you
 answer (see [When Damaian is waiting for you](#when-damaian-is-waiting-for-you)).
 Answer by clicking an option or typing a reply in the card and selecting

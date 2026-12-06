@@ -144,7 +144,8 @@ pub struct AskUserInput {
     pub question: String,
     /// 2–4 suggested answers. Short labels, not paragraphs.
     pub options: Vec<String>,
-    /// Whether a free-text answer is accepted alongside the options.
+    /// Whether a free-text answer is accepted alongside the options. Forced
+    /// on for the model's questions since 2026-12-06 (see below).
     pub allow_free_text: bool,
 }
 ```
@@ -157,6 +158,17 @@ exceeding a limit.
 
 Options are required. A question with no options is an essay prompt, and the
 value of this tool is that answering it takes one click.
+
+**A typed answer is always accepted (changed 2026-12-06).** The model's question
+is recorded with `allow_free_text: true` whatever the model sent, and the tool
+schema no longer offers `allowFreeText` (the key still parses, so an older call
+is not a decode error). The reason is §5.2's composer lock: while a question
+waits, the prompt box is disabled, so a card with options only left the user no
+way to say "none of these". That happened on 2026-12-05, when a model asked how
+to verify a page with three options and free text off, and the user wanted none
+of them. The answer is still information only and never an approval. Questions
+Damaian asks itself, such as the repair question in `chat/repair.rs`, keep
+their own setting.
 
 ### 5.2 A question is not an approval, and the types make that true
 

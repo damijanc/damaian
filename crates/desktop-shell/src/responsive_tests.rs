@@ -950,8 +950,10 @@ fn an_answer_refused_before_the_turn_resumes_still_waits() {
             &[
                 ("repo", repo_arg.as_str()),
                 ("question_id", question_id.as_str()),
+                // Refused: option 0 is "README", not this text. A typed
+                // answer alone is always accepted now (spec 50 §5.1).
                 ("answer", "Neither"),
-                ("selected_option", ""),
+                ("selected_option", "0"),
                 ("model", model.as_str()),
             ],
         )

@@ -3125,11 +3125,12 @@ content = "Done."
     );
 }
 
-/// The other half of "by option label when one matches": an answer that names
-/// no option is free text, and the engine refuses it when the question does not
-/// accept free text. The runner must not quietly pick an option instead.
+/// The scripted answer matches no option, so the runner sends it as free text.
+/// The model asked with `allowFreeText = false`, but a typed answer is always
+/// accepted now (spec 50 §5.1, 2026-12-06): the run completes with the answer
+/// the scenario gave, and the runner never quietly picks an option instead.
 #[test]
-fn an_answer_that_matches_no_option_is_refused_when_free_text_is_off() {
+fn an_answer_that_matches_no_option_is_accepted_as_free_text() {
     let loaded = temp_scenario(
         "unmatched_answer",
         r#"
@@ -3151,15 +3152,7 @@ content = "Done."
     );
 
     let run = eval_harness::runner::run(&loaded).expect("the run itself should complete");
-    assert_eq!(
-        run.record.final_status, "failed",
-        "an unanswerable question is a failed run, not a completed one"
-    );
-    assert!(
-        run.response.contains("only one of its options"),
-        "the engine's refusal should say why, got: {}",
-        run.response
-    );
+    assert_eq!(run.record.final_status, "completed", "{}", run.response);
 }
 
 /// A question paused for a human is a clean stop, like a command waiting for

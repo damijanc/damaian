@@ -1094,7 +1094,8 @@ fn a_question_is_answered_and_the_turn_continues() {
         .expect("the pause carries the question");
     assert_eq!(proposal.question, "Did you mean the CLI or the shell?");
     assert_eq!(proposal.options, vec!["The CLI", "The shell"]);
-    assert!(!proposal.allow_free_text);
+    // A typed answer is always accepted (spec 50 §5.1, 2026-12-06).
+    assert!(proposal.allow_free_text);
     assert!(proposal.question_id.starts_with("question_"));
     assert_eq!(paused.task.status, TaskStatus::WaitingForApproval);
     assert_eq!(
@@ -1302,50 +1303,44 @@ fn an_answered_question_resumes_with_the_recorded_answer_and_is_not_asked_again(
     fs::remove_dir_all(repo).unwrap();
 }
 
+/// The other Mac's session on 2026-12-05: a model sent `allowFreeText: false`,
+/// the composer was locked behind the question, and the user had no way to say
+/// "none of these". The engine now ignores the flag, so the typed answer is
+/// recorded and the turn resumes with it.
 #[test]
-fn a_free_text_answer_is_refused_when_not_allowed() {
-    let repo = temp_repo("free-text-refused");
+fn a_typed_answer_is_accepted_even_when_the_model_turned_free_text_off() {
+    let repo = temp_repo("free-text-forced-on");
     let engine = engine_for(&repo, 2);
-    let paused = paused_on_question(&engine, &repo, CLI_OR_SHELL_CALL);
-    let question_id = paused
-        .question_proposal
-        .as_ref()
-        .unwrap()
-        .question_id
-        .clone();
-
-    let error = resume_after_answer(
+    let paused = paused_on_question(
         &engine,
-        &question_id,
-        "Both, actually",
-        None,
-        &mut MockModelAdapter::new("unused"),
-    )
-    .expect_err("free text needs allowFreeText");
-    assert!(
-        error.to_string().contains("option"),
-        "the refusal should name the options: {error}"
+        &repo,
+        r#"{"question":"Did you mean the CLI or the shell?","options":["The CLI","The shell"],"allowFreeText":false}"#,
     );
-
-    // The pause was put back, so the question can still be answered.
-    assert_eq!(pending_turns(&repo), 1);
-    let state = engine
-        .session_store
-        .question_state(&paused.session.id, &question_id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(state.answer, None, "a refused answer records nothing");
+    let proposal = paused.question_proposal.clone().unwrap();
+    assert!(
+        proposal.allow_free_text,
+        "the card must offer a typed answer"
+    );
 
     let mut resumed_adapter = MockModelAdapter::new("Understood.");
     let resumed = resume_after_answer(
         &engine,
-        &question_id,
-        "The shell",
-        Some(1),
+        &proposal.question_id,
+        "Neither, I meant the eval harness",
+        None,
         &mut resumed_adapter,
     )
-    .expect("the question is still resumable");
+    .expect("a typed answer is accepted");
     assert_eq!(resumed.task.status, TaskStatus::Complete);
+    let state = engine
+        .session_store
+        .question_state(&paused.session.id, &proposal.question_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        state.answer,
+        Some(("Neither, I meant the eval harness".to_string(), None))
+    );
 
     fs::remove_dir_all(repo).unwrap();
 }

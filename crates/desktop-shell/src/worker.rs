@@ -2811,14 +2811,14 @@ mod tests {
             "a question must not be projected as an approval: {events:?}"
         );
 
-        // An answer the engine refuses (free text where only options are
-        // allowed) leaves the same durable question waiting. The host must not
-        // drop it and report idle.
+        // An answer the engine refuses (a selected option whose label does
+        // not match the answer) leaves the same durable question waiting. The
+        // host must not drop it and report idle.
         assert_eq!(
             host.dispatch(ControlCommand::AnswerQuestion {
                 question_id: question_id.clone(),
                 answer: "Both, actually".to_string(),
-                selected_option: None,
+                selected_option: Some(0),
             })
             .0["ok"],
             true
