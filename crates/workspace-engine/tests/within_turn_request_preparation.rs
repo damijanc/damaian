@@ -677,6 +677,13 @@ fn preparation_is_deterministic() {
 // Live agent-loop integration
 // ---------------------------------------------------------------------------
 
+/// The window for tests that need the turn to reach a pausing tool after a
+/// compacted read. The smallest provable request (system prompt plus every
+/// tool definition) was within 27 tokens of 10,000, so adding one tool
+/// (`propose_pull_request`) made these turns end "cannot fit" instead. The
+/// huge read is ~55k tokens, so it is still compacted at this size.
+const PAUSE_TEST_WINDOW: u32 = 12_000;
+
 fn huge_file(repo: &Path, name: &str, marker: &str) -> String {
     // The read tool caps at 400 lines, so make each line large enough that a
     // single bounded read crosses a realistic window share.
@@ -838,7 +845,7 @@ fn a_request_that_cannot_fit_sends_nothing() {
 fn a_patch_proposal_still_pauses_after_a_compacted_read() {
     let repo = temp_repo("patch-boundary");
     huge_file(&repo, "big.txt", "MARKER");
-    let engine = engine(&repo, Some(10_000), 100);
+    let engine = engine(&repo, Some(PAUSE_TEST_WINDOW), 100);
     let mut adapter = MockModelAdapter::new_sequence_with_tool_calls(
         vec![
             "Reading.".to_string(),
@@ -867,7 +874,7 @@ fn a_patch_proposal_still_pauses_after_a_compacted_read() {
 fn a_question_still_pauses_after_a_compacted_read() {
     let repo = temp_repo("question-boundary");
     huge_file(&repo, "big.txt", "MARKER");
-    let engine = engine(&repo, Some(10_000), 100);
+    let engine = engine(&repo, Some(PAUSE_TEST_WINDOW), 100);
     let mut adapter = MockModelAdapter::new_sequence_with_tool_calls(
         vec![
             "Reading.".to_string(),
@@ -1453,7 +1460,7 @@ fn a_command_approval_still_pauses_after_a_compacted_read() {
     let repo = temp_repo("command-boundary");
     huge_file(&repo, "big.txt", "MARKER");
     fs::write(repo.join("src_file.txt"), "contents\n").unwrap();
-    let engine = engine(&repo, Some(10_000), 100);
+    let engine = engine(&repo, Some(PAUSE_TEST_WINDOW), 100);
     let mut adapter = MockModelAdapter::new_sequence_with_tool_calls(
         vec![
             "Reading.".to_string(),
@@ -1486,7 +1493,7 @@ fn a_reload_reconstructs_the_same_next_request_without_rewriting_the_transcript(
     let repo = temp_repo("reload-request");
     huge_file(&repo, "big.txt", "MARKER");
     let note = "Approvals are decided in command_policy.rs.";
-    let live = engine(&repo, Some(10_000), 100);
+    let live = engine(&repo, Some(PAUSE_TEST_WINDOW), 100);
     let mut adapter = MockModelAdapter::new_sequence_with_tool_calls(
         vec!["Reading.".to_string(), "Asking.".to_string()],
         vec![
@@ -1579,7 +1586,7 @@ fn a_reload_reconstructs_the_same_next_request_without_rewriting_the_transcript(
     let copy_root = temp_repo("reload-request-copy");
     let copy_data_dir = copy_root.join(".damaian");
     copy_dir_all(&live.config.data_dir, &copy_data_dir);
-    let fresh = engine_with_data_dir(&copy_data_dir, Some(10_000), 100);
+    let fresh = engine_with_data_dir(&copy_data_dir, Some(PAUSE_TEST_WINDOW), 100);
     assert_eq!(
         fresh
             .session_store
