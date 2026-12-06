@@ -1638,7 +1638,12 @@ fn reveal_in_finder_endpoint_opens_the_requested_repository_root() {
     spawn_with_shell_stack("test-shell", move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
-            let _ = handle_connection(&mut stream, &options);
+            // As in production: an error is a 500 naming it, not a silently
+            // closed connection a failing assertion can only print as "".
+            if let Err(error) = handle_connection(&mut stream, &options) {
+                let _ =
+                    write_basic_response(&mut stream, 500, "application/json", &json_error(&error));
+            }
         }
     })
     .expect("spawn the test shell");
@@ -1736,7 +1741,12 @@ fn apply_patch_endpoint_warns_then_applies_when_the_user_accepts() {
     spawn_with_shell_stack("test-shell", move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
-            let _ = handle_connection(&mut stream, &options);
+            // As in production: an error is a 500 naming it, not a silently
+            // closed connection a failing assertion can only print as "".
+            if let Err(error) = handle_connection(&mut stream, &options) {
+                let _ =
+                    write_basic_response(&mut stream, 500, "application/json", &json_error(&error));
+            }
         }
     })
     .expect("spawn the test shell");
@@ -5046,7 +5056,12 @@ fn checkpoint_routes_list_and_rewind_over_http() {
     spawn_with_shell_stack("test-shell", move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
-            let _ = handle_connection(&mut stream, &options);
+            // As in production: an error is a 500 naming it, not a silently
+            // closed connection a failing assertion can only print as "".
+            if let Err(error) = handle_connection(&mut stream, &options) {
+                let _ =
+                    write_basic_response(&mut stream, 500, "application/json", &json_error(&error));
+            }
         }
     })
     .expect("spawn the test shell");
@@ -6395,7 +6410,12 @@ fn render_markdown_endpoint_returns_syntax_highlighted_html() {
     spawn_with_shell_stack("test-shell", move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
-            let _ = handle_connection(&mut stream, &options);
+            // As in production: an error is a 500 naming it, not a silently
+            // closed connection a failing assertion can only print as "".
+            if let Err(error) = handle_connection(&mut stream, &options) {
+                let _ =
+                    write_basic_response(&mut stream, 500, "application/json", &json_error(&error));
+            }
         }
     })
     .expect("spawn the test shell");
