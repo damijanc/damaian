@@ -1,6 +1,6 @@
 # Feature Spec: Pull-Request Creation
 
-Status: In progress (planned 2026-12-02 as a folder spec, started 2026-12-03; Tasks 1–7 of 8 done in [tasks.md](tasks.md); Task 8 waits on the owner)
+Status: Done 2026-12-09 (planned 2026-12-02 as a folder spec, started 2026-12-03; all eight tasks in [tasks.md](tasks.md); the owner's GitHub rehearsal ran 2026-12-07 to 2026-12-09, results in §7)
 Order: 37 of 37
 Plan: `docs/PLAN/05_phase_5_delivery_workflows.md`, Phase 5, Work
 Package 4 (Must). That directory is local-only and not committed, so the
@@ -9,11 +9,10 @@ survey and the owner's decisions are in [context.md](context.md).
 Depends on: [#33](../33_mcp_management_and_deferred_discovery/proposal.md) (the MCP client
 it publishes through) — built (Done 2026-11-30); [#35](../35_commit_preparation/proposal.md) (commit
 preparation) — built (Done 2026-10-26); [#36](../36_branch_and_worktree_delivery/proposal.md) (branch
-delivery) — built (Done 2026-10-28). **Nothing here is unbuilt, so this spec
-is ready to start.** Its tasks share files with
+delivery) — built (Done 2026-10-28). All three were built before this spec
+started. Its tasks shared files with
 [#116](../116_quiet_conversation_and_thinking/proposal.md) (`chat/`, `app.js`,
-`style.css`), which is Done (2026-12-03), so that order rule no longer holds
-any task back. Everything else
+`style.css`), which was Done (2026-12-03) before those tasks ran. Everything else
 named below is a cross-reference, not a prerequisite.
 Related spec sections: `ai_coding_assistant_specification.md` section 7.4
 (command approval), section 7.8 (risk classification and approval), section 7.10
@@ -655,8 +654,16 @@ prominently, as above).
 
 ### Rehearsal results
 
-**In progress (owner, 2026-12-07)**, Damaian 0.88.0, on the private throwaway
-repository `damijanc/damaian-rehearsal`, Full profile, Code mode.
+**Done (owner, 2026-12-07 to 2026-12-09)**, Damaian 0.88.0 and, from the
+blocker fix on, a local build of the working tree, on the private throwaway
+repository `damijanc/damaian-rehearsal`, Full profile, Code mode. Every
+checklist item passed. The base question never fired: `origin/HEAD` named
+`main` in every run, so the base was pre-selected. The MCP server's
+`list_pull_requests` was enough for the duplicate search (M2) and for
+**Open PR #N** (M3). Problems 0–18 below were found on the way; 0 is fixed,
+17 and 18 are behavior defects outside this spec's design (17 in command
+approval, 18 in spec 60's git reads), and the rest are usability work for a
+follow-up.
 
 | Item | G4 (`rehearsal/gh-1`, #1) | G4 repeat (`rehearsal/gh-2`, #2) |
 |---|---|---|
@@ -718,7 +725,34 @@ Keychain reference, and `pull_request_mcp_server=github`:
   It did not fall back to `gh`, although `gh` was signed in; *Review push…*
   was still offered. Nothing was created.
 
-**Problems found so far:**
+Model-started (C, 2026-12-09, `deepseek-v4-flash`):
+
+- C1 (`rehearsal/model-1`): asked to open a pull request, the model called
+  `propose_pull_request`, and the "Pull request proposed" card showed the
+  title, `rehearsal/model-1 → origin`, base `main` and "1 commit to push",
+  with "Nothing has been pushed or published"; the bar's *Create PR…* stayed
+  alongside it.
+- C2: *Review push and pull request…* opened the same dialog as *Create PR…*
+  with the model's title and its `## Summary` / `## Changes by area` /
+  `## Validation` body; the push and the creation were separate approvals, and
+  draft `#5` was created through MCP server `github`. The model's next turn
+  knew the result was `#5` (and asked to run `gh pr view 5`, which hit
+  problem 0).
+- C3 (`rehearsal/model-2`): after correcting the model past problem 18,
+  *Close without a pull request* settled the proposal `closed` and cancelled
+  the task; the card read "Closed. No pull request was created from this
+  card." Nothing was pushed (`ls-remote` has no `rehearsal/model-2`), no
+  pull request exists for the branch, and the audit log has
+  `git_push_prepared`, `pull_request_proposed` and
+  `pull_request_proposal_settled closed` with no `git_pushed` or
+  `pull_request_created`. The push record stays `prepared`, never applied.
+
+After the runs (2026-12-09): `audit/events.jsonl` has no `github_pat_`,
+`ghp_`, `gho_` or `ghs_` token and no body text (neither `## Changes by area`,
+the Validation sentence nor the pasted test key); the pull request events
+carry the body only as `bodyBytes` and `bodySha256`.
+
+**Problems found:**
 
 0. **Blocker, a regression in 0.88.0:** approving or rejecting any command
    proposal fails with "Can't find variable: closeApprovalMenu", and the turn
@@ -726,11 +760,12 @@ Keychain reference, and `pull_request_mcp_server=github`:
    command card (`resolveCommandProposal`) and the host-read card (`decide`)
    still call it. Found in C2, when the model's next turn asked to run
    `gh pr view 5 …`. Neither `node --check` nor the web lint reports an
-   undeclared function, so the gate passed. **Fixed in the working tree
-   2026-12-09** (not yet in an installed build): the function is back beside
+   undeclared function, so the gate passed. **Fixed 2026-12-09**: the function is back beside
    `toggleApprovalMenu`, and `biome.json` turns on
    `correctness.noUndeclaredVariables` as an error, which flags both calls in
    the broken `app.js`, so `npm run lint:web` now fails on this kind of loss.
+   Confirmed in a rebuilt app the same day: *Approve* on the waiting
+   `gh pr view 5` card ran the command with no error (but see problem 17).
 
 1. *Create PR…* appears only once the session exists: in a new session with
    no message sent there is no session id, so the bar shows nothing
@@ -789,6 +824,27 @@ Keychain reference, and `pull_request_mcp_server=github`:
     `## Validation`, so the model's `## Summary` and `## Changes by area`
     above it looked missing until the box was scrolled up. The box is three
     lines tall for a body of a dozen; it should open at the top, and be taller.
+17. **An approved command proposal can run twice.** The `gh pr view 5` card
+    stayed approvable after its first *Approve*, and a second click ran the
+    same stored proposal again: two `stored_command_executed` events for one
+    `proposalId`, the first within the task, the second with no `taskId`.
+    `run_proposal` (`validation.rs`) loads and runs a stored proposal without
+    checking whether it already ran, so the server does not refuse a repeat.
+    Harmless for a read; a command with side effects would run twice. Not
+    specific to pull requests (the same path runs every approved command
+    card); the card half is problem 7's.
+18. **`read_git_log` says "No commits." on a branch that has some** (spec 60,
+    not this work package, but it derails C3). In a session on the main
+    checkout with `rehearsal/model-2` one commit ahead of `main`, the model's
+    `read_git_log` returned "No commits." twice, and the worktree listing
+    compared against `rehearsal/model-2`. `log_in` (`git_service.rs`)
+    defaults its base to the main worktree's branch, which in the main
+    checkout is the current branch itself, so it reads the empty
+    `<branch>..HEAD`. The model concluded the repository had no commits at
+    all and asked whether to commit `README.md` instead of proposing the
+    pull request. The default base should be the repository's base branch
+    (`origin/HEAD`, as *Create PR…* already picks), and an empty range should
+    name it ("No commits in `main..HEAD`").
 
 **Checked by an agent, 2026-12-07** (local and read-only, nothing pushed or
 published):
