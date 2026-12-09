@@ -1422,6 +1422,10 @@ function toggleApprovalMenu(items, anchorEl) {
   });
 }
 
+function closeApprovalMenu() {
+  approvalMenu.close();
+}
+
 // The composer's mode pill (spec 58 §1 req 18). It sits at the bottom of the
 // window, so its menu prefers to open above.
 const sessionModeMenu = createContextMenu({ align: "start", placement: "above" });
