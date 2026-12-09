@@ -655,4 +655,148 @@ prominently, as above).
 
 ### Rehearsal results
 
-Not yet run: the owner's step.
+**In progress (owner, 2026-12-07)**, Damaian 0.88.0, on the private throwaway
+repository `damijanc/damaian-rehearsal`, Full profile, Code mode.
+
+| Item | G4 (`rehearsal/gh-1`, #1) | G4 repeat (`rehearsal/gh-2`, #2) |
+|---|---|---|
+| Transport | `gh`; the dialog names "GitHub CLI (gh)" | same |
+| Base | `main`, pre-selected: "`origin/HEAD` points at it"; not asked | same |
+| Push | landed: `ls-remote` = local `HEAD` | landed |
+| Summary | model ("written from the commit messages and a redacted diff stat") | model |
+| Published body | the unedited draft (no edit was made); has `## Validation`: "No checks were run by Damaian for these changes." | identical to the edited text, marker included, key removed |
+| Result | `#1`, link, "Reported by GitHub CLI (gh)", draft | `#2`, same |
+| Open PR #N afterwards | yes, **Open PR #1** on `rehearsal/gh-1`; switching to `rehearsal/gh-2` replaced it with **Create PR…** | — |
+
+Secret check (G4): with `AKIAIOSFODNN7EXAMPLE` pasted into the body, the
+engine refused each click with `pull_request_secrets_require_override`
+("… (aws_access_key). Nothing was sent; …"); nothing reached GitHub, and the
+audit log holds neither the key nor the body text (only its size and hash).
+
+Interrupted creation (I, `rehearsal/gh-interrupt`, 2026-12-08): a force-quit by
+hand cannot land inside `gh`'s ~2 s creation, so for the run the owner put a
+temporary `~/.local/bin/gh` ahead of Homebrew's that slept 30 s before
+`gh pr create` only and passed everything else through, and restarted Damaian.
+
+- A first attempt (2026-12-07) quit too early: the record stayed `prepared`
+  with no create event, and the reopen showed no card, which is correct.
+- I2/I3: `gh pr create` was proposed, Damaian was force-quit about 10 s into the
+  pause, and the reopen showed the "After a crash" card "A pull request
+  creation was in progress and its outcome is unknown", with *Check whether the
+  pull request exists* and *Mark failed*; the record was `applying` and
+  nothing was re-run on its own. The paused `gh` died with Damaian, so nothing
+  reached GitHub.
+- I4: *Check whether the pull request exists* ran `gh pr list --head`, logged
+  `pull_request_search none_found`, moved the record to `not_created`, and
+  said "No pull request from `rehearsal/gh-interrupt` into `main` was found, so
+  it was not created. Creating it needs a new preparation and your approval
+  again." No duplicate appeared.
+- I5: the retry through *Create PR…* skipped the push ("The remote already has
+  this commit") and created draft `#3`, the only pull request on that branch.
+
+MCP transport (M, `rehearsal/mcp-1`, 2026-12-09), GitHub's remote MCP server
+`https://api.githubcopilot.com/mcp` as server `github`, a fine-grained token
+for this repository only (Pull requests read/write, Contents read) as a
+Keychain reference, and `pull_request_mcp_server=github`:
+
+- M2: the dialog read "via MCP server github" and "Transport: MCP server
+  github"; the push went through `git` as before; the duplicate search found
+  none, a second search ran just before creating, and draft `#4` was created,
+  "Reported by MCP server github". Clicking *Create pull request* was the only
+  approval: no separate tool-call prompt appeared although the server has
+  `require_approval=true`.
+- M3: after a restart the bar showed **Open PR #4** on `rehearsal/mcp-1`.
+  `delivery_status` gets this from the transport's live `find`, here the
+  server's `list_pull_requests`; that read writes no audit event by design
+  (`delivery/status.rs`), so the audit log shows no search for it.
+- M4: with `list_pull_requests` unticked under the server's tools
+  (`mcp_server.github.tool.list_pull_requests.enabled=false`), *Create PR…* on
+  `rehearsal/mcp-2` read "with no pull-request transport", "Transport: No
+  transport", and "No pull-request transport: The MCP server `github` has
+  `list_pull_requests` turned off. Pull requests need both
+  `create_pull_request` and `list_pull_requests`. The push below still works."
+  It did not fall back to `gh`, although `gh` was signed in; *Review push…*
+  was still offered. Nothing was created.
+
+**Problems found so far:**
+
+0. **Blocker, a regression in 0.88.0:** approving or rejecting any command
+   proposal fails with "Can't find variable: closeApprovalMenu", and the turn
+   cannot continue. The change that added *Create PR* to `app.js` lost `function closeApprovalMenu() { approvalMenu.close(); }`, but the
+   command card (`resolveCommandProposal`) and the host-read card (`decide`)
+   still call it. Found in C2, when the model's next turn asked to run
+   `gh pr view 5 …`. Neither `node --check` nor the web lint reports an
+   undeclared function, so the gate passed. **Fixed in the working tree
+   2026-12-09** (not yet in an installed build): the function is back beside
+   `toggleApprovalMenu`, and `biome.json` turns on
+   `correctness.noUndeclaredVariables` as an error, which flags both calls in
+   the broken `app.js`, so `npm run lint:web` now fails on this kind of loss.
+
+1. *Create PR…* appears only once the session exists: in a new session with
+   no message sent there is no session id, so the bar shows nothing
+   (`createPrAction` returns early). The checklist's "open a session" needs
+   "and send one message".
+2. An edited body is not scanned in the dialog: `secretFindings` come from the
+   composed draft only, so a pasted secret shows no warning and *Create pull
+   request* stays enabled.
+3. The server's refusal is invisible: it is written to `.delivery-error` at the
+   very bottom of the scrolling dialog, so clicking *Create pull request*
+   appears to do nothing until the user scrolls.
+4. The override cannot be reached for an edit: the checkbox is shown only when
+   the composed draft needed it, so the refusal's "or confirm it is safe to
+   publish" has no control. Safe (nothing is sent), but the checklist's
+   "blocked until the override is ticked" does not hold.
+5. Cosmetic: the push card lists the commit as a sibling bullet of
+   "Commits (1):" rather than under it; git's push output is joined onto one
+   line; the finished dialog still offers *Cancel* and an editable draft box
+   (changing it after creation changed nothing on GitHub).
+6. The recovery check's result is lost on the first click: the lookup runs and
+   the record becomes `not_created`, but the session refresh about 3 s later
+   redraws the card without the message; a second click runs the lookup again
+   and only then does the message stay. On reopen the same lookup ran three
+   times before anything was clicked.
+7. The recovery card stays actionable once resolved: with the record
+   `not_created` it still offers *Check whether the pull request exists* and
+   *Mark failed* instead of closing or showing only the result.
+8. While *Create pull request* is working there is no sign of it: the button
+   is disabled with no spinner or "Creating…" text, and the dialog does not
+   scroll to its progress or result, so it looks broken (worse with a slow
+   transport; the same placement as problem 3).
+9. Actions do not look clickable: *Review push…* and *Push* are plain text,
+   unlike the green *Create pull request*, and so are the recovery card's
+   *Inspect*, *Check whether the pull request exists* and *Mark failed*; a
+   user may not know they can click them.
+10. Once the pull request exists the only control left is *Cancel*, which
+    reads as undoing it; a finished dialog should offer *Close* (extends the
+    remark in problem 5).
+11. A resolved recovery card comes back after a restart: the `gh-interrupt`
+    record is `not_created`, yet on the next start the task was recovered
+    again as `unknown_external_outcome` and the same "outcome is unknown"
+    card reappeared, with nothing to say it was already checked.
+12. Settings does not see the delivery transport's use of a server: after `#4`
+    was created and found through `github`, **Settings › MCP Servers** still
+    read "tools not listed yet" and "Not contacted yet" until *Check* was
+    clicked, so the per-tool switches (needed for M4) were not reachable.
+13. The server form shows *Command*, *Arguments* and *Environment* while the
+    transport is *Remote (HTTP)*, where they do not apply.
+14. Unticking a tool's *Offered* box re-renders the tool list scrolled back to
+    the top, so the user loses their place in a long list (46 tools here).
+15. The model-started card's *Review push and pull request…* shows no progress
+    after the click: the dialog takes a moment to prepare and nothing
+    acknowledges the click meanwhile, so it looks broken (the same gap as
+    problem 8, on the card).
+16. The *Body* box opens scrolled to its end: in C2 it showed only
+    `## Validation`, so the model's `## Summary` and `## Changes by area`
+    above it looked missing until the box was scrolled up. The box is three
+    lines tall for a body of a dozen; it should open at the top, and be taller.
+
+**Checked by an agent, 2026-12-07** (local and read-only, nothing pushed or
+published):
+
+- G5: `GH_CONFIG_DIR="$(mktemp -d)" gh auth status --hostname=github.com`
+  with `gh` 2.106.0 exits **1** and prints "You are not logged into any GitHub
+  hosts. To log in, run: gh auth login". 1 is neither 0 nor 127, so Damaian
+  reads it as "signed out", as §7 *How `gh` is found* expects.
+- `gh` discovery: `gh` is `/opt/homebrew/bin/gh`, and `zsh -lc 'command -v gh'`
+  finds it, so the login shell's `PATH` reaches it; with the real
+  configuration `gh auth status --hostname=github.com` exits 0 (signed in).
