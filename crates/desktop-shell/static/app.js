@@ -18450,6 +18450,13 @@ function createCommandApprovalPreview(
         running.end();
         output.hidden = false;
       }
+      // Answered, so the sweep's copy goes before anything redraws: a resumed
+      // turn skips `onResolved` below, and the reload it triggers redrew this
+      // card with Approve, which ran the command a second time (spec 37
+      // rehearsal problem 17).
+      reattachedApprovals = reattachedApprovals.filter(
+        (entry) => entry.kind !== "command" || entry.payload?.proposalId !== proposal.proposalId,
+      );
       // A resumable turn answers with the turn's result rather than the
       // command's exit; its messages are in the session, so reload it.
       const resumedTurn = typeof payload.response === "string";

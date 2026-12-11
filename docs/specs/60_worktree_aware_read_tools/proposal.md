@@ -216,9 +216,19 @@ extra git spawn per call that names a worktree.
 | `read_git_diff` | `worktree?`, `paths?`, `stat?`, `base?` | As today, or `--stat`, or against `merge-base(base, HEAD)`, limited to `paths`, bounded (§5.4) |
 | `read_git_log` (new) | `worktree?`, `base?`, `max_count?` | `base..HEAD` as `short-sha subject` lines, newest first, capped |
 
-`base` defaults to the branch checked out in the main worktree, which is what
-"how far ahead of main" means in practice; when the main worktree is detached
-the default is absent and `ahead`/`behind` are omitted rather than guessed.
+`base` defaults to the repository's default branch, resolved in spec 36's
+order (D11): `origin/HEAD`'s target (`origin/main`), then local `main`, then
+`master`, and only then the branch checked out in the main worktree, skipped
+when it is the session's own current branch. That is what "how far ahead of
+main" means in practice. When nothing resolves, the default is absent: the log
+reads `HEAD`'s whole history and `ahead`/`behind` are omitted rather than
+guessed. An empty `read_git_log` names the range it read ("No commits in
+`origin/main..HEAD`.").
+
+*Changed 2026-12-09.* The default was the main worktree's branch alone. In a
+session on the main checkout that is the current branch, so `read_git_log`
+read `<branch>..HEAD`, always empty, and answered a bare "No commits."; in
+spec 37's rehearsal the model took that to mean the repository had no history.
 
 `list_worktrees` puts ahead and behind counts in one result because the session
 spent a round, and an approval, per worktree to get them. With `n` worktrees it
@@ -340,7 +350,7 @@ and why: not registered, outside the allowed roots, or prunable), and
 
 - `list_worktrees` on this repository lists every worktree `git worktree list`
   shows inside the repository root, except the main one, with branch, `HEAD`,
-  dirty count and ahead/behind against the main worktree's branch. Every other
+  dirty count and ahead/behind against the default base (§5.2). Every other
   registered worktree but the session's own checkout is named after them with
   branch, `HEAD`, ahead/behind and its refusal, and without a dirty count. From
   a session whose own checkout is a linked worktree it reads none unless

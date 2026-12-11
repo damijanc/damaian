@@ -660,10 +660,9 @@ repository `damijanc/damaian-rehearsal`, Full profile, Code mode. Every
 checklist item passed. The base question never fired: `origin/HEAD` named
 `main` in every run, so the base was pre-selected. The MCP server's
 `list_pull_requests` was enough for the duplicate search (M2) and for
-**Open PR #N** (M3). Problems 0–18 below were found on the way; 0 is fixed,
-17 and 18 are behavior defects outside this spec's design (17 in command
-approval, 18 in spec 60's git reads), and the rest are usability work for a
-follow-up.
+**Open PR #N** (M3). Problems 0–18 below were found on the way; 0, 17 and 18
+are fixed (17 in command approval and 18 in spec 60's git reads, both outside
+this spec's design), and the rest are usability work for a follow-up.
 
 | Item | G4 (`rehearsal/gh-1`, #1) | G4 repeat (`rehearsal/gh-2`, #2) |
 |---|---|---|
@@ -832,7 +831,11 @@ carry the body only as `bodyBytes` and `bodySha256`.
     checking whether it already ran, so the server does not refuse a repeat.
     Harmless for a read; a command with side effects would run twice. Not
     specific to pull requests (the same path runs every approved command
-    card); the card half is problem 7's.
+    card); the card half is problem 7's. **Fixed 2026-12-09:** `run_proposal` first claims the
+    proposal (`CommandStore::claim_run`, a `create_new` marker in
+    `commands/executed/`), so a repeat is refused with "has already run";
+    and the reattached card leaves the sweep's list as soon as it is
+    answered, so the reload no longer redraws it (spec 45 §5 records it).
 18. **`read_git_log` says "No commits." on a branch that has some** (spec 60,
     not this work package, but it derails C3). In a session on the main
     checkout with `rehearsal/model-2` one commit ahead of `main`, the model's
@@ -844,7 +847,10 @@ carry the body only as `bodyBytes` and `bodySha256`.
     all and asked whether to commit `README.md` instead of proposing the
     pull request. The default base should be the repository's base branch
     (`origin/HEAD`, as *Create PR…* already picks), and an empty range should
-    name it ("No commits in `main..HEAD`").
+    name it ("No commits in `main..HEAD`"). **Fixed 2026-12-09** that way:
+    `list_worktrees` and `read_git_log` default to `origin/HEAD`'s target,
+    then `main`, then `master` (spec 36 D11's order), and the main worktree's
+    branch only when it is not the current one; spec 60 §5.2 records it.
 
 **Checked by an agent, 2026-12-07** (local and read-only, nothing pushed or
 published):

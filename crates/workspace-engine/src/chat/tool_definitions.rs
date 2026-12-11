@@ -180,7 +180,7 @@ pub(super) fn list_worktrees_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "list_worktrees".to_string(),
         description: "List this repository's git worktrees: each one's path, branch (or `detached`), short HEAD, count of changed files, and how far it is ahead of and behind a base branch. Use this to discover the worktrees, then pass one's path as `worktree` to the read tools. Worktrees this session cannot read (for example outside the repository root and `allowed_roots`) are listed after them with branch, HEAD, ahead/behind and why, so the list is every registered worktree but this session's own checkout. Restricted files are not counted. Prefer this over running git in a shell: it needs no approval.".to_string(),
-        parameters_json: "{\"type\":\"object\",\"properties\":{\"base\":{\"type\":\"string\",\"description\":\"A branch name to measure ahead/behind against; defaults to the main worktree's branch, and is omitted when it is detached\"}},\"required\":[]}".to_string(),
+        parameters_json: "{\"type\":\"object\",\"properties\":{\"base\":{\"type\":\"string\",\"description\":\"A branch name to measure ahead/behind against; defaults to the repository's default branch (origin/HEAD, else main, else master), and is omitted when none can be found\"}},\"required\":[]}".to_string(),
     }
 }
 
@@ -188,7 +188,7 @@ pub(super) fn read_git_log_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "read_git_log".to_string(),
         description: "Read the commits a branch (or a git worktree with `worktree`) has that a base branch does not, as `short-sha subject` lines, newest first. Prefer this over running git in a shell: it needs no approval.".to_string(),
-        parameters_json: "{\"type\":\"object\",\"properties\":{\"worktree\":{\"type\":\"string\",\"description\":\"A git worktree of this repository to read instead of the repository itself, as its path relative to the repository root (for example .claude/worktrees/x) or absolute; paths are then relative to the worktree. Only worktrees git has registered for this repository are accepted; any other path is refused with the list of reachable worktrees\"},\"base\":{\"type\":\"string\",\"description\":\"A branch name; list only the commits `base..HEAD`, i.e. what this branch has that `base` does not. Defaults to the main worktree's branch\"},\"max_count\":{\"type\":\"integer\",\"description\":\"Maximum number of commits to return; cannot exceed the configured read cap\"}},\"required\":[]}".to_string(),
+        parameters_json: "{\"type\":\"object\",\"properties\":{\"worktree\":{\"type\":\"string\",\"description\":\"A git worktree of this repository to read instead of the repository itself, as its path relative to the repository root (for example .claude/worktrees/x) or absolute; paths are then relative to the worktree. Only worktrees git has registered for this repository are accepted; any other path is refused with the list of reachable worktrees\"},\"base\":{\"type\":\"string\",\"description\":\"A branch name; list only the commits `base..HEAD`, i.e. what this branch has that `base` does not. Defaults to the repository's default branch (origin/HEAD, else main, else master); the result names the range it read\"},\"max_count\":{\"type\":\"integer\",\"description\":\"Maximum number of commits to return; cannot exceed the configured read cap\"}},\"required\":[]}".to_string(),
     }
 }
 
