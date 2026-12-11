@@ -4283,6 +4283,77 @@ impl SessionStore {
             .collect())
     }
 
+    /// Records one skill selection in the session log (proposal §5.8).
+    ///
+    /// The payload is the package identity and who selected it; the
+    /// instructions themselves are context, never a log field.
+    pub fn record_skill_selected(
+        &self,
+        session_id: &str,
+        selection: &crate::skills::SkillSelection,
+    ) -> Result<()> {
+        let payload = serde_json::to_string(selection).map_err(|error| {
+            crate::error::ClientError::Io(format!("skill selection serialization: {error}"))
+        })?;
+        self.append_session_event(session_id, "skill_selected", &payload)
+    }
+
+    /// Records a refused selection in the session log. The record carries the
+    /// name and reason, never the instructions (proposal §5.8).
+    pub fn record_skill_refused(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        refusal: &crate::skills::SkillRefusal,
+    ) -> Result<()> {
+        let record = refusal.record(task_id);
+        let payload = serde_json::to_string(&record).map_err(|error| {
+            crate::error::ClientError::Io(format!("skill refusal serialization: {error}"))
+        })?;
+        self.append_session_event(session_id, "skill_refused", &payload)
+    }
+
+    /// The skill a task continues, read from its explicit continuation
+    /// ancestry (spec 118 D11).
+    ///
+    /// A new task starts with no skill. Only a task connected to an earlier one
+    /// by a continuation edge (`plan_resumed` or a verification) inherits the
+    /// selection; a new user-started task in the same session inherits
+    /// nothing. A later `skill_refused` in the chain clears it, so a dropped
+    /// skill is not resurrected by a further continuation.
+    pub fn selected_skill_for_task_chain(
+        &self,
+        session_id: &str,
+        task_id: &str,
+    ) -> Result<Option<crate::skills::SkillSelection>> {
+        let Ok(content) = fs::read_to_string(self.session_log_path(session_id)) else {
+            return Ok(None);
+        };
+        let events = active_events(&content);
+        let ancestry = continuation_ancestry(&events, task_id);
+        let mut selected: Option<crate::skills::SkillSelection> = None;
+        for event in &events {
+            let Some(event_task) = event.text("taskId") else {
+                continue;
+            };
+            if !ancestry.contains(&event_task) {
+                continue;
+            }
+            match event.event_type.as_str() {
+                "skill_selected" => {
+                    if let Ok(selection) = serde_json::from_value::<crate::skills::SkillSelection>(
+                        event.payload.clone(),
+                    ) {
+                        selected = Some(selection);
+                    }
+                }
+                "skill_refused" => selected = None,
+                _ => {}
+            }
+        }
+        Ok(selected)
+    }
+
     /// Every decision this task recorded, in log order. The caller filters by
     /// patch to decide whether that patch is settled.
     pub fn read_patch_file_decisions(

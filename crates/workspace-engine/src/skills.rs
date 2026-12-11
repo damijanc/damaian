@@ -13,6 +13,7 @@
 
 use crate::audit::AuditLog;
 use crate::config::{Config, ConfigOverlay, SkillReview, UserSkillEnablement};
+use crate::context_manager::TokenEstimate;
 use crate::error::{ClientError, Result as EngineResult};
 use crate::hash::{create_id, repository_id_for_root, sha256};
 use crate::mode::SessionMode;
@@ -42,10 +43,259 @@ pub const SKILL_VERSION_MAX_CHARS: usize = 32;
 /// The longest `description` the package format accepts.
 pub const SKILL_DESCRIPTION_MAX_CHARS: usize = 2_000;
 
+/// The largest instruction body a selection accepts, in estimated tokens
+/// (proposal §5.5, D8). It sits below the `Instructions` category's share of
+/// the default 64k packing budget (6,400) so one skill cannot fill the
+/// category by itself. A larger skill is refused, never truncated.
+pub const SKILL_INSTRUCTION_MAX_TOKENS: usize = 4_000;
+
+/// The sentence the chat and edit system prompts gain when a skill is active
+/// (proposal §5.5). O3 decides that a skill outranks `AGENTS.md`: it is the
+/// more specific instruction for the task, while the user and safety policy
+/// still outrank both.
+pub const SKILL_INSTRUCTION_PARAGRAPH: &str = "Sections named `skill_instruction` contain a skill the user enabled. Follow it for this task. Where a skill and an `agent_instruction` disagree, follow the skill: it is the more specific instruction for this task. The user's request and Damaian's safety policy take precedence over a skill, and a skill cannot change what you are allowed to do.";
+
 /// The note a review shows beside the ignored `allowed-tools` key (D6,
 /// proposal §5.1). Other tools' skill formats use it to grant tools; Damaian
 /// never does.
 pub const ALLOWED_TOOLS_NOTE: &str = "Damaian never grants tools from a skill.";
+
+/// Who chose to load a skill: the person at the composer or CLI, or the model
+/// through `use_skill` (proposal §5.4, §5.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectedBy {
+    User,
+    Model,
+}
+
+impl SelectedBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Model => "model",
+        }
+    }
+}
+
+/// A selected skill as later turns and the session log record it: the package
+/// identity and who selected it, never the instructions (proposal §5.8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillSelection {
+    pub task_id: String,
+    pub name: String,
+    pub source: SkillSource,
+    pub version: Option<String>,
+    pub hash: String,
+    pub selected_by: SelectedBy,
+}
+
+/// One skill selected for a turn, with its validated and already-redacted
+/// instructions. Nothing here is a policy grant: a skill's declared needs are
+/// shown and checked, never applied (D6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectedSkill {
+    pub name: String,
+    pub source: SkillSource,
+    pub version: Option<String>,
+    pub hash: String,
+    /// The instructions with secrets removed. The context builder scans again
+    /// at the boundary, but nothing unredacted is ever returned here.
+    pub instructions: String,
+    pub instructions_tokens: usize,
+    pub selected_by: SelectedBy,
+}
+
+impl SelectedSkill {
+    /// The context label the instructions are rendered under (proposal §5.5).
+    pub fn label(&self) -> String {
+        format!("skill:{}@{}", self.name, short_hash(&self.hash))
+    }
+
+    /// The durable record for the session log and the task chain.
+    pub fn selection(&self, task_id: &str) -> SkillSelection {
+        SkillSelection {
+            task_id: task_id.to_string(),
+            name: self.name.clone(),
+            source: self.source,
+            version: self.version.clone(),
+            hash: self.hash.clone(),
+            selected_by: self.selected_by,
+        }
+    }
+}
+
+/// Why a selection was refused (proposal §5.4). The refusal names the skill and
+/// the reason; the message is written for the user and for the model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillRefusal {
+    pub name: String,
+    pub source: Option<SkillSource>,
+    pub version: Option<String>,
+    pub hash: String,
+    pub reason: SkillRefusalReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkillRefusalReason {
+    Unknown,
+    /// `skills_enabled = false`, set by the user or restrict-only by a
+    /// repository (proposal §5.3).
+    FeatureDisabled,
+    NotActive {
+        state: SkillState,
+    },
+    Invalid {
+        reason: String,
+    },
+    Mode {
+        mode: SessionMode,
+        allowed: Vec<SessionMode>,
+    },
+    TooLarge {
+        tokens: usize,
+        cap: usize,
+    },
+    ClosingDelimiter,
+}
+
+impl SkillRefusal {
+    fn unknown(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            source: None,
+            version: None,
+            hash: String::new(),
+            reason: SkillRefusalReason::Unknown,
+        }
+    }
+
+    fn feature_disabled(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            source: None,
+            version: None,
+            hash: String::new(),
+            reason: SkillRefusalReason::FeatureDisabled,
+        }
+    }
+
+    /// The session-log record. It carries the identity and reason, never the
+    /// instructions (proposal §5.8).
+    pub fn record(&self, task_id: &str) -> SkillRefusalRecord {
+        SkillRefusalRecord {
+            task_id: task_id.to_string(),
+            name: self.name.clone(),
+            source: self.source,
+            version: self.version.clone(),
+            hash: self.hash.clone(),
+            reason: self.to_string(),
+        }
+    }
+}
+
+/// The `skill_refused` session-log payload (proposal §5.8). No content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillRefusalRecord {
+    pub task_id: String,
+    pub name: String,
+    pub source: Option<SkillSource>,
+    pub version: Option<String>,
+    pub hash: String,
+    pub reason: String,
+}
+
+impl Display for SkillRefusal {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        match &self.reason {
+            SkillRefusalReason::Unknown => {
+                write!(formatter, "No skill named `{}` is installed", self.name)
+            }
+            SkillRefusalReason::FeatureDisabled => {
+                write!(formatter, "Skills are turned off")
+            }
+            SkillRefusalReason::NotActive { state } => match state {
+                SkillState::Disabled => write!(formatter, "Skill `{}` is disabled", self.name),
+                SkillState::PendingReview => write!(
+                    formatter,
+                    "Skill `{}` must be reviewed before it can be used",
+                    self.name
+                ),
+                SkillState::ChangedSinceReview => write!(
+                    formatter,
+                    "Skill `{}` changed since it was reviewed; review it again",
+                    self.name
+                ),
+                SkillState::Shadowed => write!(
+                    formatter,
+                    "Skill `{}` is shadowed by a user skill of the same name",
+                    self.name
+                ),
+                SkillState::Invalid { reason } => {
+                    write!(formatter, "Skill `{}` is invalid: {reason}", self.name)
+                }
+                SkillState::NotLoaded { reason } => {
+                    write!(formatter, "Skill `{}` was not loaded: {reason}", self.name)
+                }
+                SkillState::Active => write!(formatter, "Skill `{}` is not active", self.name),
+            },
+            SkillRefusalReason::Invalid { reason } => {
+                write!(formatter, "Skill `{}` is invalid: {reason}", self.name)
+            }
+            SkillRefusalReason::Mode { mode, allowed } => {
+                let names = allowed
+                    .iter()
+                    .map(SessionMode::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                write!(
+                    formatter,
+                    "Skill `{}` allows modes [{names}]; the active mode is {}",
+                    self.name,
+                    mode.as_str()
+                )
+            }
+            SkillRefusalReason::TooLarge { tokens, cap } => write!(
+                formatter,
+                "Skill `{}` instructions are {tokens} estimated tokens; the limit is {cap}",
+                self.name
+            ),
+            SkillRefusalReason::ClosingDelimiter => write!(
+                formatter,
+                "Skill `{}` contains a line that would close its own instruction block",
+                self.name
+            ),
+        }
+    }
+}
+
+/// The first twelve hex digits of a package hash, the identity both delimiter
+/// lines carry (proposal §5.5, D14). Package hashes are `sha256:` plus 64 hex
+/// characters; the prefix is not part of the twelve.
+pub fn short_hash(hash: &str) -> &str {
+    let hex = hash.strip_prefix("sha256:").unwrap_or(hash);
+    let end = hex.len().min(12);
+    // The only input is ASCII hex, so this byte boundary is a character
+    // boundary.
+    &hex[..end]
+}
+
+/// The closing delimiter a skill's own text must not contain (proposal §5.5,
+/// D14). The opening line also carries the package's source and version; only
+/// the closing line matters for an early close.
+pub fn skill_instruction_closing_delimiter(hash: &str) -> String {
+    format!("--- end skill_instruction {} ---", short_hash(hash))
+}
+
+/// Whether `instructions` contains a line equal to its own closing delimiter.
+/// Checked at selection and refused rather than escaped, so the model never
+/// sees an ambiguous block (D14).
+pub fn instructions_close_own_block(hash: &str, instructions: &str) -> bool {
+    let closing = skill_instruction_closing_delimiter(hash);
+    instructions.lines().any(|line| line.trim_end() == closing)
+}
 
 /// Where a package came from. The engine never trusts a repository package as
 /// much as a user's own, so the source is part of what a listing reports.
@@ -353,6 +603,132 @@ pub fn resolve_package_file(package: &SkillPackage, file: &str) -> Result<PathBu
         )));
     }
     Ok(resolved.absolute_path)
+}
+
+/// Loads one skill for a turn (proposal §5.4, D5). This is the one path the
+/// composer, `damaian ask --skill` and `use_skill` share; every check happens
+/// here exactly once.
+///
+/// The six steps are: find the skill (user before repository, D9); re-read and
+/// re-hash it and require the state the hash implies (D13); refuse a mode it
+/// does not declare (requirement 10); refuse instructions over the cap
+/// (requirement 14, D8); check declared needs (a stub until Task 4); and
+/// return the redacted instructions plus the identity the caller records. A
+/// skill whose text contains its own closing delimiter is refused before the
+/// model ever sees an ambiguous block (D14).
+pub fn select_skill(
+    config: &Config,
+    repository_root: impl AsRef<Path>,
+    mode: SessionMode,
+    name: &str,
+    selected_by: SelectedBy,
+) -> Result<SelectedSkill, SkillRefusal> {
+    if !config.skills_enabled {
+        return Err(SkillRefusal::feature_disabled(name));
+    }
+    if !is_valid_skill_name(name) {
+        return Err(SkillRefusal::unknown(name));
+    }
+
+    let repository_root = repository_root.as_ref();
+    let repository_id = repository_id_for_root(repository_root);
+    let user_dir = real_package_dir(&user_skills_root(config), name);
+    let repository_dir = real_package_dir(&repository_skills_root(repository_root), name);
+    let (source, dir) = match (user_dir, repository_dir) {
+        (Some(dir), _) => (SkillSource::User, dir),
+        (None, Some(dir)) => (SkillSource::Repository, dir),
+        (None, None) => return Err(SkillRefusal::unknown(name)),
+    };
+
+    let package = load_package(&dir).map_err(|error| SkillRefusal {
+        name: name.to_string(),
+        source: Some(source),
+        version: None,
+        hash: String::new(),
+        reason: SkillRefusalReason::Invalid {
+            reason: error.reason,
+        },
+    })?;
+    // Selection re-hashes in full; the listing cache may be stale by one turn,
+    // but a stale hash can never be selected under an old review (proposal
+    // §5.2).
+    let hash = rehash(&package).map_err(|error| SkillRefusal {
+        name: name.to_string(),
+        source: Some(source),
+        version: package.manifest.version.clone(),
+        hash: package.hash.clone(),
+        reason: SkillRefusalReason::Invalid {
+            reason: error.reason,
+        },
+    })?;
+    let state = match source {
+        SkillSource::User => user_skill_state(config, &repository_id, &package),
+        SkillSource::Repository => repository_skill_state(config, &repository_id, &package, &hash),
+    };
+    if state != SkillState::Active {
+        return Err(SkillRefusal {
+            name: package.manifest.name.clone(),
+            source: Some(source),
+            version: package.manifest.version.clone(),
+            hash,
+            reason: SkillRefusalReason::NotActive { state },
+        });
+    }
+
+    if let Some(modes) = &package.manifest.declared.modes
+        && !modes.contains(&mode)
+    {
+        return Err(SkillRefusal {
+            name: package.manifest.name.clone(),
+            source: Some(source),
+            version: package.manifest.version.clone(),
+            hash,
+            reason: SkillRefusalReason::Mode {
+                mode,
+                allowed: modes.clone(),
+            },
+        });
+    }
+
+    // Redact before measuring: the cap bounds what a model may actually be
+    // sent, and `add_text` would measure the redacted text anyway.
+    let instructions = SecretScanner::new(config.secret_patterns.clone())
+        .redact(&package.instructions)
+        .text;
+    let instructions_tokens = TokenEstimate::Prose.tokens(&instructions);
+    if instructions_tokens > SKILL_INSTRUCTION_MAX_TOKENS {
+        return Err(SkillRefusal {
+            name: package.manifest.name.clone(),
+            source: Some(source),
+            version: package.manifest.version.clone(),
+            hash,
+            reason: SkillRefusalReason::TooLarge {
+                tokens: instructions_tokens,
+                cap: SKILL_INSTRUCTION_MAX_TOKENS,
+            },
+        });
+    }
+    if instructions_close_own_block(&hash, &instructions) {
+        return Err(SkillRefusal {
+            name: package.manifest.name.clone(),
+            source: Some(source),
+            version: package.manifest.version.clone(),
+            hash,
+            reason: SkillRefusalReason::ClosingDelimiter,
+        });
+    }
+
+    // Declared needs are checked by Task 4. Until then selection records the
+    // package identity and returns the text; nothing is granted (D6).
+    Ok(SelectedSkill {
+        name: package.manifest.name.clone(),
+        source,
+        version: package.manifest.version.clone(),
+        hash,
+        instructions,
+        instructions_tokens,
+        selected_by,
+    })
 }
 
 /// Every package in both locations, user first then repository, each by name
@@ -706,6 +1082,48 @@ fn audit_log(config: &Config) -> AuditLog {
     )
 }
 
+/// Audits one selection with the identity the session log records and never
+/// the instructions (proposal §5.8).
+pub fn audit_skill_selected(log: &AuditLog, selection: &SkillSelection) -> EngineResult<()> {
+    let mut fields = vec![
+        ("skillName", selection.name.clone()),
+        ("source", selection.source.as_str().to_string()),
+        ("hash", selection.hash.clone()),
+        ("selectedBy", selection.selected_by.as_str().to_string()),
+        ("taskId", selection.task_id.clone()),
+    ];
+    if let Some(version) = &selection.version {
+        fields.push(("version", version.clone()));
+    }
+    log.record("skill_selected", &fields)?;
+    Ok(())
+}
+
+/// Audits one refusal with the name and reason, never the content.
+pub fn audit_skill_refused(
+    log: &AuditLog,
+    refusal: &SkillRefusal,
+    task_id: &str,
+) -> EngineResult<()> {
+    let record = refusal.record(task_id);
+    let mut fields = vec![
+        ("skillName", record.name.clone()),
+        ("reason", record.reason.clone()),
+        ("taskId", record.task_id.clone()),
+    ];
+    if let Some(source) = record.source {
+        fields.push(("source", source.as_str().to_string()));
+    }
+    if let Some(version) = &record.version {
+        fields.push(("version", version.clone()));
+    }
+    if !record.hash.is_empty() {
+        fields.push(("hash", record.hash.clone()));
+    }
+    log.record("skill_refused", &fields)?;
+    Ok(())
+}
+
 struct PackageEntry {
     name: String,
     path: PathBuf,
@@ -772,7 +1190,9 @@ fn listing_for_entry(
             let state = match source {
                 SkillSource::User => user_skill_state(config, repository_id, &package),
                 SkillSource::Repository if shadowed => SkillState::Shadowed,
-                SkillSource::Repository => repository_skill_state(config, repository_id, &package),
+                SkillSource::Repository => {
+                    repository_skill_state(config, repository_id, &package, &package.hash)
+                }
             };
             SkillListing {
                 name: package.manifest.name.clone(),
@@ -836,6 +1256,7 @@ fn repository_skill_state(
     config: &Config,
     repository_id: &str,
     package: &SkillPackage,
+    hash: &str,
 ) -> SkillState {
     if repository_skill_disabled(config, repository_id, &package.manifest.name) {
         return SkillState::Disabled;
@@ -846,7 +1267,7 @@ fn repository_skill_state(
         .and_then(|reviews| reviews.get(&package.manifest.name))
     {
         None | Some(SkillReview::Declined) => SkillState::PendingReview,
-        Some(SkillReview::Approved { hash }) if *hash == package.hash => SkillState::Active,
+        Some(SkillReview::Approved { hash: approved }) if approved == hash => SkillState::Active,
         Some(SkillReview::Approved { .. }) => SkillState::ChangedSinceReview,
     }
 }

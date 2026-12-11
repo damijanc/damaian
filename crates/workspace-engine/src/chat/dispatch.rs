@@ -82,7 +82,7 @@ impl CallContext<'_, '_> {
             messages: self.messages.clone(),
             matched_tool_call,
             last_content: self.redacted.clone(),
-            turn_options: self.turn_options,
+            turn_options: self.turn_options.clone(),
             reasoning_content: self.reasoning_content.clone(),
             round_calls_fed_back: self.round_message.is_some(),
             mcp_call: None,
@@ -410,7 +410,7 @@ impl ChatOrchestrator {
             cx.repository_root,
             cx.session,
             cx.task,
-            cx.turn_options,
+            cx.turn_options.clone(),
             &patch,
         )?;
         patch.repair_scope = repair_scope;

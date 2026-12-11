@@ -746,7 +746,7 @@ pub(super) struct TurnProposals {
     pub(super) response_kind: Option<&'static str>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ChatTurnOptions {
     /// This turn has already been offered — and has approved — a provider
     /// fallback, so a second refusal fails rather than offering again
@@ -801,6 +801,14 @@ pub struct ChatTurnOptions {
     /// batch; the ordinary turn path must not write a second resume edge.
     #[serde(default)]
     pub plan_already_carried: bool,
+    /// The skill the user chose for this turn (spec 118 §5.4), by name. The
+    /// engine re-reads and re-hashes the package before using it; a refusal is
+    /// recorded and the field cleared, so the system prompt's skill sentence
+    /// is present only when a skill is actually in the request. `#[serde(default)]`
+    /// keeps a paused turn written before skills existed loadable, and the
+    /// missing field when unset keeps a no-skill pending turn byte-identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill: Option<String>,
 }
 
 impl ChatTurnOptions {

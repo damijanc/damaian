@@ -149,7 +149,7 @@ impl ChatOrchestrator {
         notice: Option<&str>,
         model_adapter: &mut dyn ModelAdapter,
         sink: &mut TurnSink<'_>,
-        options: ChatTurnOptions,
+        mut options: ChatTurnOptions,
     ) -> Result<ChatTurnResult> {
         let repository_root = repository_root.as_ref();
         let index = crate::index_cache::IndexCache::get_or_build(&self.indexer, repository_root)?;
@@ -427,6 +427,44 @@ impl ChatOrchestrator {
         };
         hook_context.extend(before_context);
 
+        // Spec 118 §5.4/§5.8, D5: the user's choice and the model's `use_skill`
+        // reach the same `select_skill`. A continuation inherits the selection
+        // from its explicit continuation ancestry (D11); a new user task does
+        // not. A refusal is recorded and the turn goes on without the skill.
+        let mode = self.session_store.session_mode(&session.id);
+        let requested = match options.skill.clone() {
+            Some(name) => Some((name, crate::skills::SelectedBy::User)),
+            None => self
+                .session_store
+                .selected_skill_for_task_chain(&session.id, &task.id)?
+                .map(|selection| (selection.name, selection.selected_by)),
+        };
+        let mut selected_skill: Option<crate::skills::SelectedSkill> = None;
+        if let Some((name, selected_by)) = requested {
+            match crate::skills::select_skill(
+                &self.config,
+                repository_root,
+                mode,
+                &name,
+                selected_by,
+            ) {
+                Ok(selected) => {
+                    let selection = selected.selection(&task.id);
+                    self.session_store
+                        .record_skill_selected(&session.id, &selection)?;
+                    crate::skills::audit_skill_selected(&self.audit_log, &selection)?;
+                    options.skill = Some(selected.name.clone());
+                    selected_skill = Some(selected);
+                }
+                Err(refusal) => {
+                    self.session_store
+                        .record_skill_refused(&session.id, &task.id, &refusal)?;
+                    crate::skills::audit_skill_refused(&self.audit_log, &refusal, &task.id)?;
+                    options.skill = None;
+                }
+            }
+        }
+
         // The plan a resumed turn carries (`carry_plan_from_the_previous_turn`
         // above). Read once here and handed to assembly so the model sees where
         // the previous turn got to. `run_agentic_turn` reads the same plan again
@@ -457,23 +495,26 @@ impl ChatOrchestrator {
             prompt,
             explicit_paths,
         )?;
-        let mut context = self.context_manager.build_context(ContextRequest {
-            repository_root,
-            repository_id: &index.repository_id,
-            task_id: &task.id,
-            prompt,
-            index: Some(&index),
-            explicit_paths,
-            limit: self.config.context_token_budget(),
-            window: self.config.context_window(),
-            hook_context: &hook_context,
-            plan: carried_plan.as_ref(),
-            pinned: &context_pins,
-            restriction: context_restriction.as_deref(),
-            conversation_summary: conversation.summary.as_ref(),
-            external_references: &external_references,
-            memory: &recalled,
-        })?;
+        let mut context = self.context_manager.build_context_with_skill(
+            ContextRequest {
+                repository_root,
+                repository_id: &index.repository_id,
+                task_id: &task.id,
+                prompt,
+                index: Some(&index),
+                explicit_paths,
+                limit: self.config.context_token_budget(),
+                window: self.config.context_window(),
+                hook_context: &hook_context,
+                plan: carried_plan.as_ref(),
+                pinned: &context_pins,
+                restriction: context_restriction.as_deref(),
+                conversation_summary: conversation.summary.as_ref(),
+                external_references: &external_references,
+                memory: &recalled,
+            },
+            selected_skill.as_ref(),
+        )?;
         // Spec 30 §5.6: the world can change between assembly and the call.
         // This drops an entry that is no longer sendable and its manifest row,
         // before the manifest is streamed, so what the user is shown is what
@@ -504,7 +545,6 @@ impl ChatOrchestrator {
         );
         let model_prompt =
             build_model_prompt_with_conversation(&context, &prompt_conversation, None);
-        let mode = self.session_store.session_mode(&session.id);
         // A worker is never invited to hand off further work (spec 57 §5.0).
         let offer_handoffs = self.config.enable_worker_sessions
             && self.session_store.worker_record(&session.id)?.is_none();

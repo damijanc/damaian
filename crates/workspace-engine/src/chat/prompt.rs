@@ -9,12 +9,18 @@ pub(super) fn system_prompt_for_session(
     offer_handoffs: bool,
     shell: &str,
 ) -> String {
-    let prompt = system_prompt_with_capabilities(
+    let mut prompt = system_prompt_with_capabilities(
         mode,
         options.question_route(),
         options.synchronous_user_present,
         shell,
     );
+    // Spec 118 §5.5, O3: the sentence is sent only when a skill is active, so
+    // with no skill the prompt is byte-identical to today's.
+    if options.skill.is_some() {
+        prompt.push_str("\n\n");
+        prompt.push_str(crate::skills::SKILL_INSTRUCTION_PARAGRAPH);
+    }
     if offer_handoffs {
         format!("{prompt}\n\n{WORKTREE_TASK_PARAGRAPH}\n\n{WORKER_HANDOFF_PARAGRAPH}")
     } else {
