@@ -158,9 +158,31 @@ pub enum SkillRefusalReason {
         cap: usize,
     },
     ClosingDelimiter,
+    /// A continuation found the package at a different hash from the one
+    /// selected for its task (D11). The new version may well be active (a
+    /// re-reviewed repository skill, or a user skill whose instructions
+    /// changed without its declared needs), but it is not what this task
+    /// chose, so it is dropped rather than swapped in.
+    ChangedDuringTask {
+        selected_hash: String,
+    },
 }
 
 impl SkillRefusal {
+    /// The refusal for a continuation whose skill no longer has the hash its
+    /// task selected (D11).
+    pub fn changed_during_task(selected: &SelectedSkill, selected_hash: &str) -> Self {
+        Self {
+            name: selected.name.clone(),
+            source: Some(selected.source),
+            version: selected.version.clone(),
+            hash: selected.hash.clone(),
+            reason: SkillRefusalReason::ChangedDuringTask {
+                selected_hash: selected_hash.to_string(),
+            },
+        }
+    }
+
     fn unknown(name: &str) -> Self {
         Self {
             name: name.to_string(),
@@ -266,6 +288,14 @@ impl Display for SkillRefusal {
                 formatter,
                 "Skill `{}` contains a line that would close its own instruction block",
                 self.name
+            ),
+            SkillRefusalReason::ChangedDuringTask { selected_hash } => write!(
+                formatter,
+                "Skill `{}` changed since this task selected it (@{} is now @{}); it was dropped \
+                 for the rest of the task",
+                self.name,
+                short_hash(selected_hash),
+                short_hash(&self.hash)
             ),
         }
     }

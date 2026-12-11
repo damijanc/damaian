@@ -432,22 +432,32 @@ impl ChatOrchestrator {
         // from its explicit continuation ancestry (D11); a new user task does
         // not. A refusal is recorded and the turn goes on without the skill.
         let mode = self.session_store.session_mode(&session.id);
+        // An inherited selection carries the hash its task chose, so the
+        // continuation can drop a package that changed since (D11) rather than
+        // load whatever is installed under that name now.
         let requested = match options.skill.clone() {
-            Some(name) => Some((name, crate::skills::SelectedBy::User)),
+            Some(name) => Some((name, crate::skills::SelectedBy::User, None)),
             None => self
                 .session_store
                 .selected_skill_for_task_chain(&session.id, &task.id)?
-                .map(|selection| (selection.name, selection.selected_by)),
+                .map(|selection| (selection.name, selection.selected_by, Some(selection.hash))),
         };
         let mut selected_skill: Option<crate::skills::SelectedSkill> = None;
-        if let Some((name, selected_by)) = requested {
-            match crate::skills::select_skill(
+        if let Some((name, selected_by, selected_hash)) = requested {
+            let selection = crate::skills::select_skill(
                 &self.config,
                 repository_root,
                 mode,
                 &name,
                 selected_by,
-            ) {
+            )
+            .and_then(|selected| match selected_hash {
+                Some(selected_hash) if selected_hash != selected.hash => Err(
+                    crate::skills::SkillRefusal::changed_during_task(&selected, &selected_hash),
+                ),
+                _ => Ok(selected),
+            });
+            match selection {
                 Ok(selected) => {
                     let selection = selected.selection(&task.id);
                     self.session_store

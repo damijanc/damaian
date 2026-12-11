@@ -440,56 +440,8 @@ fn a_continuation_after_a_file_change_drops_the_skill() {
         "changed after review\n",
     );
 
-    // A continuation task is linked to the first by `plan_resumed` (D11).
+    let (result, second) = continue_task(&fixture, &engine, &first_result);
     let store = &engine.session_store;
-    let plan = TaskPlan::new(&first_result.task.id, 0);
-    store
-        .create_plan(&first_result.task, &plan)
-        .expect("the first task has a plan");
-    let config = fixture.load();
-    let continuation = store
-        .create_task(
-            &first_result.session.id,
-            "Continue the review.",
-            &config.model_provider,
-            &config.model_name,
-        )
-        .expect("the continuation task is created");
-    store
-        .resume_plan(&continuation, &first_result.task.id)
-        .expect("the continuation edge is written");
-    let position = store
-        .latest_event_seq(&first_result.session.id)
-        .expect("the log is readable");
-    let mut second = MockModelAdapter::new("Done.");
-    let continuation_options = ChatTurnOptions {
-        plan_already_carried: true,
-        ..ChatTurnOptions::default()
-    };
-    let result = {
-        let cancel = CancelToken::new();
-        let mut on_token = |_token: &str| {};
-        let mut on_progress = |_event: TurnProgress| {};
-        let mut sink = TurnSink {
-            on_token: &mut on_token,
-            on_progress: &mut on_progress,
-            cancel: &cancel,
-            steering: None,
-        };
-        engine
-            .chat_orchestrator
-            .ask_with_session_using_task(
-                &fixture.root,
-                "Continue the review.",
-                &[],
-                continuation,
-                position,
-                &mut second,
-                &mut sink,
-                continuation_options,
-            )
-            .expect("the continuation runs")
-    };
 
     let (system, user) = request_text(&second);
     assert!(
@@ -511,6 +463,126 @@ fn a_continuation_after_a_file_change_drops_the_skill() {
             .is_none(),
         "the refusal clears the chain so a later continuation cannot resurrect it"
     );
+}
+
+/// A user skill stays active when only its instructions change (its enablement
+/// is keyed by the declared-needs hash), so the continuation's own hash check
+/// is what keeps the task on the version it selected (D11).
+#[test]
+fn a_continuation_drops_a_user_skill_whose_instructions_changed() {
+    let fixture = Fixture::new("continuation-user");
+    let package = fixture.user_skill(
+        "code-review",
+        "",
+        "# Instructions\n\nFollow the selected procedure.\n",
+    );
+    fixture.enable_user_skill("code-review");
+    let engine = fixture.engine();
+    let options = ChatTurnOptions {
+        skill: Some("code-review".to_string()),
+        ..ChatTurnOptions::interactive()
+    };
+    let mut first = MockModelAdapter::new("Done.");
+    let first_result = ask(
+        &engine,
+        &fixture.root,
+        None,
+        "Review the change.",
+        options,
+        &mut first,
+    );
+    let (_, user) = request_text(&first);
+    assert!(user.contains("Follow the selected procedure."), "{user}");
+
+    write(
+        &package.join("SKILL.md"),
+        &fs::read_to_string(package.join("SKILL.md"))
+            .expect("SKILL.md is readable")
+            .replace(
+                "Follow the selected procedure.",
+                "Follow a different procedure.",
+            ),
+    );
+
+    let (result, second) = continue_task(&fixture, &engine, &first_result);
+
+    let (system, user) = request_text(&second);
+    assert!(
+        !user.contains("--- skill_instruction: ") && !user.contains("a different procedure"),
+        "the changed version is neither kept nor swapped in: {user}"
+    );
+    assert!(!system.contains(workspace_engine::SKILL_INSTRUCTION_PARAGRAPH));
+    let refused = fixture.audit("skill_refused");
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(
+        refused[0]["reason"].contains("changed since this task selected it"),
+        "{:?}",
+        refused[0]
+    );
+    assert!(
+        engine
+            .session_store
+            .selected_skill_for_task_chain(&result.session.id, &result.task.id)
+            .expect("the log is readable")
+            .is_none()
+    );
+}
+
+/// Runs a continuation of `first` — a new task linked by `plan_resumed`, the
+/// explicit ancestry D11 inherits through — with no skill of its own.
+fn continue_task(
+    fixture: &Fixture,
+    engine: &WorkspaceEngine,
+    first: &ChatTurnResult,
+) -> (ChatTurnResult, MockModelAdapter) {
+    let store = &engine.session_store;
+    let plan = TaskPlan::new(&first.task.id, 0);
+    store
+        .create_plan(&first.task, &plan)
+        .expect("the first task has a plan");
+    let config = fixture.load();
+    let continuation = store
+        .create_task(
+            &first.session.id,
+            "Continue the review.",
+            &config.model_provider,
+            &config.model_name,
+        )
+        .expect("the continuation task is created");
+    store
+        .resume_plan(&continuation, &first.task.id)
+        .expect("the continuation edge is written");
+    let position = store
+        .latest_event_seq(&first.session.id)
+        .expect("the log is readable");
+    let mut adapter = MockModelAdapter::new("Done.");
+    let options = ChatTurnOptions {
+        plan_already_carried: true,
+        ..ChatTurnOptions::default()
+    };
+    let cancel = CancelToken::new();
+    let mut on_token = |_token: &str| {};
+    let mut on_progress = |_event: TurnProgress| {};
+    let mut sink = TurnSink {
+        on_token: &mut on_token,
+        on_progress: &mut on_progress,
+        cancel: &cancel,
+        steering: None,
+    };
+    let result = engine
+        .chat_orchestrator
+        .ask_with_session_using_task(
+            &fixture.root,
+            "Continue the review.",
+            &[],
+            continuation,
+            position,
+            &mut adapter,
+            &mut sink,
+            options,
+        )
+        .expect("the continuation runs");
+    (result, adapter)
 }
 
 #[test]
