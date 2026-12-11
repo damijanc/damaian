@@ -5996,6 +5996,39 @@ fn proposes_command_and_requires_approval_for_risky_execution() {
     fs::remove_dir_all(repo).unwrap();
 }
 
+/// One approval runs a command once: approving a proposal that already ran is
+/// refused and runs nothing (spec 37 rehearsal problem 17, where a card that
+/// stayed approvable ran `gh pr view` a second time).
+#[test]
+fn an_approved_proposal_runs_once() {
+    let repo = temp_dir("command-run-once");
+    let engine = WorkspaceEngine::new(test_config(&repo));
+    let proposal = engine
+        .validation_orchestrator
+        .propose_command(&repo, "echo ran >> runs.txt", "Append a line")
+        .unwrap();
+    let run = || {
+        engine.validation_orchestrator.run_proposal(
+            &proposal.id,
+            true,
+            "tester",
+            None,
+            &CancelToken::new(),
+            &mut |_line: &str| {},
+        )
+    };
+
+    run().unwrap();
+    let error = run().expect_err("a second approval must not run the command again");
+    assert!(
+        matches!(&error, ClientError::InvalidInput(message) if message.contains("already run")),
+        "{error:?}"
+    );
+    assert_eq!(fs::read_to_string(repo.join("runs.txt")).unwrap(), "ran\n");
+
+    fs::remove_dir_all(repo).unwrap();
+}
+
 #[test]
 fn executes_stored_command_and_persists_redacted_output() {
     let repo = temp_dir("command-run");

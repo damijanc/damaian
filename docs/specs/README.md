@@ -243,9 +243,9 @@ gate that proves the sequence works as one system (Done, 2026-11-09).
   finished on 2026-12-09, after the owner's rehearsal on a throwaway GitHub
   repository through `gh` and through a GitHub MCP server. No spec's
   `Depends on:` names it, so it promotes nothing, and #117 and #118 no longer
-  need to keep their tasks apart from it. The rehearsal left two behavior
-  defects open in the local observations (an approved command proposal can
-  be run twice; `read_git_log` in the main checkout reports "No commits.")
+  need to keep their tasks apart from it. The rehearsal found two behavior
+  defects, both fixed on 2026-12-09 (an approved command proposal could be
+  run twice; `read_git_log` in the main checkout reported "No commits."),
   and a set of usability problems for a follow-up (proposal §7).
 - **In progress:** [#117](117_provider_capability_validation/proposal.md)
   provider capability validation (Phase 1 WP3), specified on 2026-12-04 as an

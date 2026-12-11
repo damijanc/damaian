@@ -764,20 +764,25 @@ impl ChatOrchestrator {
             ToolAction::ReadGitLog {
                 base, max_count, ..
             } => {
-                let (content, outcome) =
-                    match self
-                        .git
-                        .log_in(repository_root, worktree, base.as_deref(), *max_count)
-                    {
-                        Ok(log) if log.trim().is_empty() => {
-                            (format!("No commits{scope}."), ActionOutcome::Ok)
-                        }
-                        Ok(log) => (log, ActionOutcome::Ok),
-                        Err(error) => (
-                            format!("Cannot read git log: {error}"),
-                            ActionOutcome::Failed,
-                        ),
-                    };
+                let (content, outcome) = match self.git.log_range_in(
+                    repository_root,
+                    worktree,
+                    base.as_deref(),
+                    *max_count,
+                ) {
+                    // Names the range: a bare "No commits." read as "this
+                    // repository has no history" (spec 37 rehearsal
+                    // problem 18).
+                    Ok((log, range)) if log.trim().is_empty() => (
+                        format!("No commits in `{range}`{scope}."),
+                        ActionOutcome::Ok,
+                    ),
+                    Ok((log, _)) => (log, ActionOutcome::Ok),
+                    Err(error) => (
+                        format!("Cannot read git log: {error}"),
+                        ActionOutcome::Failed,
+                    ),
+                };
                 (format!("Read git log{scope}"), content, outcome)
             }
             other => unreachable!("not a read-only action: {other:?}"),

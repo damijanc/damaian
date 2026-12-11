@@ -1369,8 +1369,11 @@ fn the_list_worktrees_tool_names_unreadable_worktrees_and_why() {
 }
 
 #[test]
-fn list_worktrees_omits_ahead_behind_when_the_main_worktree_is_detached() {
+fn list_worktrees_omits_ahead_behind_when_no_default_branch_resolves() {
+    // No `origin/HEAD`, no `main` or `master`, and a detached main worktree:
+    // nothing to measure against, so the counts are omitted, not guessed.
     let fixture = fixture("list-detached");
+    fixture.run(&["branch", "-m", "main", "trunk"]);
     fixture.run(&["checkout", "--quiet", "--detach"]);
     let listing = fixture.git.list_worktrees(&fixture.repo, None).unwrap();
     assert_eq!(listing.base, None);
@@ -1434,6 +1437,52 @@ fn read_git_log_returns_short_sha_subject_lines_newest_first() {
         .map(|line| line.split(' ').nth(1).unwrap())
         .collect();
     assert_eq!(subjects, vec!["third", "second", "first"]);
+}
+
+/// Spec 37 rehearsal problem 18: a session on the main checkout, on a branch
+/// with commits ahead of `main`. The default base used to be the main
+/// worktree's branch, which there is the current branch itself, so the log
+/// read `<branch>..HEAD` and came back empty. It is now the default branch.
+#[test]
+fn read_git_log_in_the_main_checkout_defaults_to_the_default_branch() {
+    let fixture = fixture("log-main-checkout-default");
+    fixture.run_in(&fixture.repo, &["switch", "-q", "-c", "feature"]);
+    std::fs::write(fixture.repo.join("feature.txt"), "x\n").unwrap();
+    fixture.run_in(&fixture.repo, &["add", "-A"]);
+    fixture.run_in(&fixture.repo, &["commit", "-q", "-m", "feature work"]);
+
+    let (log, range) = fixture
+        .git
+        .log_range_in(&fixture.repo, None, None, None)
+        .unwrap();
+    assert_eq!(range, "main..HEAD");
+    assert_eq!(
+        log,
+        fixture.git_out(&fixture.repo, &["log", "--oneline", "main..HEAD"])
+    );
+    assert!(log.contains("feature work"), "{log}");
+
+    let listing = fixture.git.list_worktrees(&fixture.repo, None).unwrap();
+    assert_eq!(listing.base.as_deref(), Some("main"), "{listing:?}");
+
+    // `origin/HEAD` comes first, as for *Create PR…* (spec 36 D11).
+    fixture.run_in(
+        &fixture.repo,
+        &["update-ref", "refs/remotes/origin/main", "main"],
+    );
+    fixture.run_in(
+        &fixture.repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    let (_, range) = fixture
+        .git
+        .log_range_in(&fixture.repo, None, None, None)
+        .unwrap();
+    assert_eq!(range, "origin/main..HEAD");
 }
 
 #[test]
