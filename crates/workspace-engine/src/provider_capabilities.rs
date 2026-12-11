@@ -148,6 +148,30 @@ pub struct PublishedLimits {
     /// Which endpoint supplied the figures, so a surface can say where they
     /// came from. `None` when nothing was published.
     pub source: Option<String>,
+    /// What the loopback Ollama over-length check found (proposal §5.5).
+    /// `None` when it did not run. Typed rather than folded into `source`, so
+    /// the warning reads a recorded fact instead of matching a sentence whose
+    /// wording may change; omitted when absent, so a profile without it reads
+    /// back unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncation: Option<TruncationCheck>,
+}
+
+/// The outcome of the Ollama over-length check (proposal §5.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "outcome",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum TruncationCheck {
+    /// The over-length request was answered with its start intact.
+    NotTruncated { estimated_tokens: u64 },
+    /// The prompt was cut to `limit` tokens without an error.
+    TruncatedSilently { limit: u32 },
+    /// Neither could be established, typically because the provider returned
+    /// an error instead of truncating; §5.5 shows no warning then.
+    Inconclusive { reason: Reason },
 }
 
 /// What one probe run recorded, keyed by `(provider, model, base_url)`.

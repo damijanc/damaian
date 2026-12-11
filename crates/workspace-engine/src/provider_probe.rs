@@ -22,7 +22,8 @@ use crate::model::{
     supported_reasoning_levels,
 };
 use crate::provider_capabilities::{
-    Capability, ModelCapabilityProfile, Observation, PublishedLimits, Reason, normalize_base_url,
+    Capability, ModelCapabilityProfile, Observation, PublishedLimits, Reason, TruncationCheck,
+    normalize_base_url,
 };
 use crate::secret_scanner::SecretScanner;
 use crate::web_diagnostics::is_loopback_url;
@@ -395,8 +396,13 @@ pub fn probe<T: ModelTransport>(
         let limit = metadata
             .ollama_num_ctx
             .unwrap_or(OLLAMA_DEFAULT_CONTEXT_WINDOW);
-        let (outcome, estimate) = check_ollama_truncation(&mut adapter, provider, model, limit);
-        metadata.limits.source = Some(truncation_source(outcome, estimate, &scanner));
+        metadata.limits.truncation = Some(check_ollama_truncation(
+            &mut adapter,
+            provider,
+            model,
+            limit,
+            &scanner,
+        ));
     }
 
     finish(provider, model, base_url, results, metadata.limits)
@@ -504,6 +510,7 @@ pub fn parse_openrouter_limits(body: &str, model: &str) -> PublishedLimits {
         context_window,
         max_output_tokens,
         source: Some(OPENROUTER_LIMITS_SOURCE.to_string()),
+        truncation: None,
     }
 }
 
@@ -535,6 +542,7 @@ fn parse_ollama_show(body: &str) -> OllamaLimits {
             context_window,
             max_output_tokens: None,
             source: Some(OLLAMA_LIMITS_SOURCE.to_string()),
+            truncation: None,
         }
     } else {
         PublishedLimits::default()
@@ -560,24 +568,13 @@ fn parse_num_ctx(parameters: &str) -> Option<u32> {
     })
 }
 
-/// What the loopback over-length check established (proposal §5.5).
-///
-/// The names mirror [`Observation`]: `Observed` means the check ran and found
-/// no truncation; `Unsupported` means the prompt was cut silently;
-/// `Inconclusive` means it could not establish either — typically a provider
-/// that errored instead of truncating, which §5.5 says records no warning.
-enum TruncationOutcome {
-    Observed,
-    Unsupported { limit: u32 },
-    Inconclusive { reason: String },
-}
-
 fn check_ollama_truncation<T: ModelTransport>(
     adapter: &mut OpenAICompatibleAdapter<ProbeTransport<'_, T>>,
     provider: &str,
     model: &str,
     limit: u32,
-) -> (TruncationOutcome, usize) {
+    scanner: &SecretScanner,
+) -> TruncationCheck {
     let (prompt, estimate) = truncation_prompt(limit);
     let mut over_length = request(
         provider,
@@ -587,7 +584,7 @@ fn check_ollama_truncation<T: ModelTransport>(
         false,
     );
     over_length.stream = false;
-    let outcome = match run_step(adapter, &over_length) {
+    match run_step(adapter, &over_length) {
         Ok(run) => {
             // `input_tokens` clamped below the estimate is direct evidence that
             // the provider cut the prompt to its window, even if the marker
@@ -597,16 +594,19 @@ fn check_ollama_truncation<T: ModelTransport>(
                 && run.usage.input_tokens < estimate as u64;
             let answered = run.content.contains(OLLAMA_TRUNCATION_MARKER);
             if clamped || !answered {
-                TruncationOutcome::Unsupported { limit }
+                TruncationCheck::TruncatedSilently { limit }
             } else {
-                TruncationOutcome::Observed
+                TruncationCheck::NotTruncated {
+                    estimated_tokens: estimate as u64,
+                }
             }
         }
-        Err(error) => TruncationOutcome::Inconclusive {
-            reason: error.to_string(),
+        // Reasons pass through [`Reason`], so a provider error body is
+        // redacted and truncated like every other probe reason.
+        Err(error) => TruncationCheck::Inconclusive {
+            reason: Reason::new(error.to_string(), scanner),
         },
-    };
-    (outcome, estimate)
+    }
 }
 
 /// Builds the over-length prompt and its token estimate. The marker is at the
@@ -626,39 +626,18 @@ fn truncation_prompt(limit: u32) -> (String, usize) {
     (prompt, estimate)
 }
 
-/// Records the check's outcome in [`PublishedLimits::source`], the profile
-/// field available to this task; reasons pass through [`Reason`], so a provider
-/// error body is redacted and truncated like every other probe reason.
-fn truncation_source(
-    outcome: TruncationOutcome,
-    estimate: usize,
-    scanner: &SecretScanner,
-) -> String {
-    let text = match outcome {
-        TruncationOutcome::Observed => format!(
-            "{OLLAMA_LIMITS_SOURCE}; the over-length request ({estimate} estimated tokens) was \
-             answered, so no silent truncation was observed"
-        ),
-        TruncationOutcome::Unsupported { limit } => format!(
-            "{OLLAMA_LIMITS_SOURCE}; the over-length request was truncated silently at {limit} \
-             tokens"
-        ),
-        TruncationOutcome::Inconclusive { reason } => {
-            format!("{OLLAMA_LIMITS_SOURCE}; the over-length request was inconclusive: {reason}")
-        }
-    };
-    Reason::new(text, scanner).as_str().to_string()
-}
-
 /// The warning to show when a stored profile recorded silent Ollama
-/// truncation (requirement 10). The outcome is carried in
-/// [`PublishedLimits::source`]; `None` when no over-length check ran or it
-/// found no truncation.
+/// truncation (requirement 10); `None` when no over-length check ran, it found
+/// no truncation, or it was inconclusive (§5.5 shows no warning then).
 pub fn ollama_truncation_warning(profile: &ModelCapabilityProfile) -> Option<String> {
-    let source = profile.limits.source.as_deref()?;
-    source
-        .contains("truncated silently at")
-        .then(|| source.to_string())
+    match profile.limits.truncation {
+        Some(TruncationCheck::TruncatedSilently { limit }) => Some(format!(
+            "Ollama cut an over-length request to {limit} tokens without an error, so a \
+             larger context is truncated silently. Raise the model's num_ctx, or lower \
+             Damaian's context budget below it."
+        )),
+        _ => None,
+    }
 }
 
 fn usage_observation(run: &ModelRun, scanner: &SecretScanner) -> Observation {

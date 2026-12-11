@@ -304,7 +304,7 @@ default.** Native tool calling is not one of them. Concretely:
 
 Where a provider publishes per-model limits, the probe reads them with one GET
 and records them in `PublishedLimits { context_window, max_output_tokens,
-source }`:
+source, truncation }` (`truncation` is §5.5's result):
 
 - **OpenRouter:** `GET /api/v1/models` gives `context_length` and
   `top_provider.max_completion_tokens` per model.
@@ -326,7 +326,9 @@ Ollama's documented default when none is set), with a marker at the start and a
 question about it at the end, and compares the provider-reported prompt tokens
 with the estimate. Truncation is recorded when the reported count is clamped
 at the context size or the marker is not answered. It never runs against a
-non-loopback URL. Whether Ollama actually behaves this way is unverified until
+non-loopback URL. The result is a typed `TruncationCheck` (`NotTruncated`,
+`TruncatedSilently { limit }` or `Inconclusive { reason }`) in
+`PublishedLimits::truncation`. Whether Ollama actually behaves this way is unverified until
 Task 8's live run; if it errors instead of truncating, the check records that
 and the warning is not shown.
 

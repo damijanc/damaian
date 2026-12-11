@@ -14,7 +14,7 @@ use workspace_engine::provider_probe::{
 };
 use workspace_engine::{
     Capability, Config, CurlModelTransport, MockModelTransport, ModelTransport, Observation,
-    PROBE_TOKEN, PROBE_VERSION, ProbeStep, ProcessRegistry, probe,
+    PROBE_TOKEN, PROBE_VERSION, ProbeStep, ProcessRegistry, TruncationCheck, probe,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -468,9 +468,15 @@ fn ollama_limits_come_from_model_info_and_parameters() {
         "num_ctx is the runtime window; model_info is the trained maximum"
     );
     assert_eq!(profile.limits.max_output_tokens, None);
-    let source = profile.limits.source.as_deref().expect("a recorded source");
-    assert!(source.starts_with("ollama /api/show"), "{source}");
-    assert!(source.contains("no silent truncation"), "{source}");
+    assert_eq!(profile.limits.source.as_deref(), Some("ollama /api/show"));
+    assert!(
+        matches!(
+            profile.limits.truncation,
+            Some(TruncationCheck::NotTruncated { .. })
+        ),
+        "{:?}",
+        profile.limits.truncation
+    );
     assert!(ollama_truncation_warning(&profile).is_none());
     assert_eq!(
         transport.metadata_requests,
@@ -525,7 +531,11 @@ fn the_truncation_check_never_runs_against_a_non_loopback_url() {
     assert_eq!(
         profile.limits.source.as_deref(),
         Some("ollama /api/show"),
-        "limits only; no truncation result is recorded"
+        "limits only"
+    );
+    assert_eq!(
+        profile.limits.truncation, None,
+        "no truncation result is recorded"
     );
     assert_eq!(
         transport.metadata_requests,
@@ -563,6 +573,40 @@ fn a_loopback_endpoint_whose_show_did_not_answer_is_not_truncation_checked() {
     assert_eq!(profile.limits.source, None);
 }
 
+/// §5.5: a provider that errors on the over-length request rather than
+/// truncating it records that, and no truncation warning is shown.
+#[test]
+fn an_over_length_request_that_errors_is_inconclusive_and_warns_nothing() {
+    let mut responses: Vec<(String, Option<u16>, Option<u64>)> = full_sequence()
+        .into_iter()
+        .map(|body| (body, None, None))
+        .collect();
+    responses.push((
+        r#"{"error":{"message":"the input length exceeds the context length","type":"invalid_request_error"}}"#
+            .to_string(),
+        Some(400),
+        None,
+    ));
+    let mut transport = MockModelTransport::sequence_with_status(responses);
+    transport.metadata_response = Some(json!({"parameters": "num_ctx 4096"}).to_string());
+
+    let profile = probe(
+        "openai-compatible",
+        MODEL,
+        OLLAMA_BASE_URL,
+        &mut transport,
+        &config(),
+    );
+
+    match &profile.limits.truncation {
+        Some(TruncationCheck::Inconclusive { reason }) => {
+            assert!(reason.as_str().contains("context length"), "{reason}");
+        }
+        other => panic!("expected an inconclusive check, got {other:?}"),
+    }
+    assert!(ollama_truncation_warning(&profile).is_none());
+}
+
 #[test]
 fn a_clamped_prompt_token_count_is_reported_as_truncation() {
     let mut responses = full_sequence();
@@ -582,10 +626,9 @@ fn a_clamped_prompt_token_count_is_reported_as_truncation() {
         &config(),
     );
 
-    let source = profile.limits.source.as_deref().expect("a recorded check");
-    assert!(
-        source.contains("truncated silently at 4096 tokens"),
-        "{source}"
+    assert_eq!(
+        profile.limits.truncation,
+        Some(TruncationCheck::TruncatedSilently { limit: 4096 })
     );
     let warning = ollama_truncation_warning(&profile).expect("a warning is available");
     assert!(warning.contains("4096"), "{warning}");
@@ -605,9 +648,10 @@ fn a_clamped_prompt_token_count_is_reported_as_truncation() {
 /// ```
 ///
 /// Expected: the printed profile's `limits.contextWindow` is the model's
-/// `num_ctx` (or its `model_info` context length), and `limits.source` says
-/// either that no silent truncation was observed or the limit it truncated
-/// at. No key is needed. Only the temporary data directory is written.
+/// `num_ctx` (or its `model_info` context length), and `limits.truncation`
+/// records `notTruncated`, `truncatedSilently` with the limit, or
+/// `inconclusive` with the provider's error. No key is needed. Only the
+/// temporary data directory is written.
 #[test]
 #[ignore = "needs a local Ollama with a pulled model; see the doc comment for the command"]
 fn ollama_truncation_check_runs_against_a_local_ollama() {
