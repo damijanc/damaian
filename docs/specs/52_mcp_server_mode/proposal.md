@@ -1,6 +1,6 @@
 # Feature Spec: MCP Server Mode
 
-Status: In progress (planned 2026-12-03 as a folder spec, started 2026-12-03; Tasks 1–8 of 9 done in [tasks.md](tasks.md); Task 9 waits on the owner)
+Status: Done 2026-12-07 (planned 2026-12-03 as a folder spec, started 2026-12-03; all nine tasks in [tasks.md](tasks.md); the full seven-check gate passed in CI on 2026-12-07, in the v0.88.0 DMG run)
 Order: 52 of 53
 Plan: `docs/PLAN/04_phase_4_customization_and_extensibility.md`, Phase 4,
 Work Package 6 (Could). That directory is local-only and not committed, so the
@@ -8,10 +8,10 @@ reference is a name rather than a link; this spec is self-contained. The code
 survey and the owner's decisions are in [context.md](context.md).
 Depends on: [#31](../31_permission_profiles/proposal.md) (the profile the exposed set
 narrows) — built (Done 2026-10-06); [#33](../33_mcp_management_and_deferred_discovery/proposal.md)
-(the MCP runtime) — built (Done 2026-11-30). **Nothing here is unbuilt, so this
-spec is ready to start.** Some tasks share files with
+(the MCP runtime) — built (Done 2026-11-30). Both were built before this spec
+started. While it was in progress some tasks shared files with
 [#37](../37_pull_request_creation/proposal.md) (`config.rs`, `profile.rs`,
-`chat/`, `app.js`, `style.css`); tasks.md's order rule says when each may run.
+`chat/`, `app.js`, `style.css`); tasks.md's order rule kept them apart.
 Everything else named below is a cross-reference, not a prerequisite.
 Related implementation specs:
 [`06_mcp_support.md`](../06_mcp_support.md) (the client half, whose protocol
@@ -388,13 +388,49 @@ To be completed during implementation. Record:
 
 ### Clients tested (context Q2)
 
-**Not yet done: the owner's step.** No real MCP client has been connected.
-Task 9's real-client check stays open until the owner connects one or two
-clients they use and records here which ones, and any protocol behaviour that
-did not carry over. The scripted check below stands in for the protocol until
-then; it is not a client.
+**Done 2026-12-07** against the installed app (server `0.88.0`, the bundled
+`/Applications/Damaian.app/Contents/MacOS/damaian`, signed with team
+`2U557HMVJG`). Setup matched the scripted check below: a scratch Git
+repository with `AKIAIOSFODNN7EXAMPLE` in `src/lib.rs`, a file beside it, its
+own `DAMAIAN_DATA_DIR` with `allowed_roots=<repository>`, and a wrapper script
+that logged both directions of stdio. Each client was configured only for that
+run, without changing its own settings.
 
-To run it: point the client at
+| | Claude Code 2.1.220 | opencode 2.4.3 (`deepseek/deepseek-flash`) |
+|---|---|---|
+| Asked for | `2025-11-25`; server answered `2025-06-18`, accepted | First a `server/discover` probe (`2026-07-28` in `_meta`), answered `-32601`; then `initialize` with `2025-11-25`, answered `2025-06-18`, accepted |
+| Capabilities sent | `roots` (`listChanged: true`), `elicitation` | `roots`, `elicitation` (form, url), `extensions.io.modelcontextprotocol/events` |
+| `roots/list` | Never needed: the server does not ask | Same |
+| Calls made | Handshake and `tools/list` only: the headless run then failed on its own expired sign-in, before any model turn | `read_file`, `search_content`, `search_codebase`, `repository_map`, `find_symbol`, and `read_file` with `../outside.txt` and its absolute path |
+| `isError` results | Not reached | Shown to the model as errors (opencode wraps tools in a code-mode `execute`; a refusal threw) |
+| `-32600` | None | None |
+
+What opencode saw: the key as `[REDACTED_AWS_ACCESS_KEY_…]` in `read_file`,
+`search_content` and `search_codebase`; `find_symbol` gave
+`retry_with_backoff function src/lib.rs:3 . heuristic`; `repository_map` one
+root `.` (`Cargo.toml`); both outside paths came back `isError` with "Path
+resolves outside the selected repository". A `search_content` call with the
+wrong argument name (`query` for `pattern`) was rejected by opencode's own
+schema check and never reached the server. Afterwards: the raw key appeared
+nowhere under the data directory or in the server's stdout; `git status` was
+empty; stderr was empty; one session `MCP server: opencode` with
+`origin: "mcp_server"`; and in the audit log, `mcp_server_call` per call with
+`clientName`, outcome `success` or `error`, the services' `file_read` and
+`content_searched`, and a `mcp_server_started`/`mcp_server_stopped` pair per
+process. The session's place in the app's sidebar (the **Show MCP server
+sessions** toggle) was not rechecked, because the check used its own data
+directory; Task 7's route test and live check cover it.
+
+Not portable, but handled: opencode's `server/discover` probe before
+`initialize` (the `-32601` answer is what it expects, and it falls back), and a
+long-lived client host. `opencode mcp list` without `--standalone` handed the
+configuration to the user's background OpenCode service, which started a
+server and held its stdin open after the CLI exited. The server stayed up, as
+it should while its client holds the pipe, and logged `mcp_server_stopped`
+when stdin closed. A user who points a background service at Damaian should
+expect one server process per repository for as long as that service runs.
+
+To repeat it: point the client at
 `/Applications/Damaian.app/Contents/MacOS/damaian mcp-serve --repository <scratch repo>`
 (the user guide's configuration example), with a scratch repository holding a
 seeded fake secret such as `AKIAIOSFODNN7EXAMPLE` (AWS's documented example
@@ -491,7 +527,8 @@ because it is not a model turn.
 ### Still open after Task 9
 
 - Context **Q1** (symbol references for a client) and **Q3** (truthful actors
-  in the services' audit events) are still open. They belong in the local
+  in the services' audit events) are still open, and recorded in the local
   planning observations; neither changes v1.
-- The bundled CLI inside a signed DMG is unverified until the owner's DMG
-  workflow run (Task 8).
+- The bundled CLI inside a signed DMG: verified 2026-12-07. The v0.88.0 DMG
+  run succeeded, and the installed app holds `Contents/MacOS/damaian` signed
+  with team `2U557HMVJG`; *Clients tested* above used it.

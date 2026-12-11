@@ -3016,7 +3016,10 @@ fn fake_language_server_helper() {
             .append(true)
             .open(&log_path)
             .unwrap();
-        writeln!(file, "{line}").unwrap();
+        // One write per line: `writeln!` may issue several, and servers started
+        // at once append to the same log, so their lines could interleave and
+        // a `start` line be lost to `spawns()`.
+        file.write_all(format!("{line}\n").as_bytes()).unwrap();
     };
     let pid = std::process::id();
     log(&format!("start {pid}"));

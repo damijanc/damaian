@@ -152,6 +152,41 @@ impl CommandStore {
         })
     }
 
+    /// Claims `proposal_id`'s one run: one approval runs a command once. The
+    /// marker is created with `create_new`, so a second approval, or two
+    /// clicks racing, finds it and is refused instead of running the command
+    /// again. It is claimed before the run starts, so a run that is
+    /// interrupted still counts: its outcome is unknown, and repeating a
+    /// command with side effects needs a new proposal and a new approval.
+    pub fn claim_run(&self, proposal_id: &str) -> Result<()> {
+        let path = self
+            .data_dir
+            .join("commands")
+            .join("executed")
+            .join(format!("{proposal_id}.dcmd"));
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                use std::io::Write as _;
+                file.write_all(format!("CLAIMED_AT_MS={}\n", now_millis()).as_bytes())?;
+                Ok(())
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(ClientError::InvalidInput(format!(
+                    "Command proposal {proposal_id} has already run. One approval runs a \
+                     command once; ask for it again to run it again."
+                )))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub fn mark_rejected(&self, proposal_id: &str, rejected_by: &str) -> Result<PathBuf> {
         let proposal = self.load_proposal(proposal_id)?;
         let path = self
@@ -536,6 +571,7 @@ impl ValidationOrchestrator {
         // Spec 109 D5: a run a session approval covers — one that runs
         // without a card because of it, or the run the user approved for
         // the session — is checked before and after.
+        self.command_store.claim_run(&proposal.id)?;
         let covered = self.covering_session_approval(&proposal);
         let approved_by = match &covered {
             Some(_) if !approved => "session_approval",

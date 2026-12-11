@@ -273,6 +273,18 @@ close-out landed after it and cancelled the task with "the turn did not
 continue". Covered by
 `recovery::tests::a_close_out_after_the_turn_continued_leaves_the_task_alone`.
 
+*Changed 2026-12-09 (spec 37 rehearsal problem 17).* Skipping the close-out
+also skipped removing the card from the sweep's memoized `reattachedApprovals`,
+so the session reload the resumed turn triggers drew the same card again with
+*Approve*, and a second click ran the command a second time through
+`/api/run-command`'s plain path. The card now drops its entry from
+`reattachedApprovals` as soon as the run answers, whichever path it took, and
+the engine enforces the rule underneath: `CommandStore::claim_run` creates
+`commands/executed/<proposal-id>.dcmd` with `create_new` before
+`run_proposal` runs anything, so a proposal that already ran, or two clicks
+racing, is refused with "has already run" and runs nothing. Covered by
+`foundation::an_approved_proposal_runs_once`.
+
 That endpoint writes a status and audits it; it authorizes nothing, which is why
 it does not go through the engine's recovery operations. None of them fit a task
 the classifier deliberately skips.

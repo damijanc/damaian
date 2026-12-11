@@ -1119,12 +1119,35 @@ impl GitService {
     /// (spec 60 §5.2). Git lists the main worktree first, and `git worktree
     /// list` resolves it from any worktree of the repository. `None` when it
     /// is detached or bare, so callers omit `ahead`/`behind` rather than guess.
-    fn main_worktree_branch(&self, repository_root: &Path) -> Result<Option<String>> {
+    /// The base `list_worktrees` and `read_git_log` compare against when the
+    /// model names none (spec 60 §5.2): the repository's default branch in
+    /// spec 36's order (D11): `origin/HEAD`'s target, then local `main`,
+    /// then `master`, and only then the main worktree's branch. A candidate
+    /// that is `root`'s own current branch is skipped unless it is the
+    /// default branch itself: in the main checkout the main worktree's branch
+    /// *is* the current one, and comparing a branch with itself reported
+    /// "No commits." for a branch that had some (spec 37 rehearsal problem
+    /// 18). `None` reads the whole history.
+    fn default_base(&self, root: &Path) -> Result<Option<String>> {
+        if let Some(target) = git_line(root, &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])?
+            && let Some(short) = target.strip_prefix("refs/remotes/")
+            && git_line(root, &["rev-parse", "--verify", "-q", &target])?.is_some()
+        {
+            return Ok(Some(short.to_string()));
+        }
+        for candidate in ["main", "master"] {
+            let reference = format!("refs/heads/{candidate}");
+            if git_line(root, &["rev-parse", "--verify", "-q", &reference])?.is_some() {
+                return Ok(Some(candidate.to_string()));
+            }
+        }
+        let current = git_line(root, &["symbolic-ref", "--short", "-q", "HEAD"])?;
         Ok(self
-            .worktrees(repository_root)?
+            .worktrees(root)?
             .into_iter()
             .next()
-            .and_then(|entry| entry.branch))
+            .and_then(|entry| entry.branch)
+            .filter(|branch| current.as_deref() != Some(branch.as_str())))
     }
 
     /// `(ahead, behind)` of `rev` against `base`, read in `root`, the two
@@ -1177,7 +1200,7 @@ impl GitService {
 
     /// Every reachable worktree, as `list_worktrees` reports them (spec 60
     /// §5.2). `base` is the model's override, validated before any git process
-    /// runs; the default is the main worktree's branch, and when there is no
+    /// runs; the default is [`Self::default_base`], and when there is no
     /// base the ahead/behind fields are `None`. One git process for the list,
     /// then `status`, `rev-parse` and `rev-list` per listed worktree, capped at
     /// 20 with the rest counted, then `rev-parse` and `rev-list` per
@@ -1191,9 +1214,11 @@ impl GitService {
         if let Some(base) = base {
             validate_base(base)?;
         }
+        let base = match base {
+            Some(base) => Some(base.to_string()),
+            None => self.default_base(repository_root)?,
+        };
         let entries = self.worktrees(repository_root)?;
-        let default_base = entries.first().and_then(|entry| entry.branch.clone());
-        let base = base.map(str::to_string).or(default_base);
         let classified = crate::worktree_access::classify_worktrees(
             &self.path_policy,
             repository_root,
@@ -1301,7 +1326,7 @@ impl GitService {
 
     /// The commits `base..HEAD` (or `HEAD`'s history without a base) as
     /// `short-sha subject` lines, newest first, capped (spec 60 §5.2). `base`
-    /// defaults to the main worktree's branch; when there is none, the whole
+    /// defaults to [`Self::default_base`]; when there is none, the whole
     /// history is read. `max_count` narrows the configured line cap, never
     /// raises it. A `--oneline` log names no paths, so nothing restricted can
     /// leak; drivers and fsmonitor stay off (spec 60 §5.4).
@@ -1312,13 +1337,26 @@ impl GitService {
         base: Option<&str>,
         max_count: Option<usize>,
     ) -> Result<String> {
+        self.log_range_in(root_path, worktree, base, max_count)
+            .map(|(log, _)| log)
+    }
+
+    /// [`Self::log_in`], with the revision range it read (`main..HEAD`, or
+    /// `HEAD`), so an empty result can say what it was empty for.
+    pub fn log_range_in(
+        &self,
+        root_path: impl AsRef<Path>,
+        worktree: Option<&str>,
+        base: Option<&str>,
+        max_count: Option<usize>,
+    ) -> Result<(String, String)> {
         let root = root_path.as_ref();
         if let Some(base) = base {
             validate_base(base)?;
         }
         let base = match base {
             Some(base) => Some(base.to_string()),
-            None => self.main_worktree_branch(root)?,
+            None => self.default_base(root)?,
         };
         let revision = match &base {
             Some(base) => format!("{base}..HEAD"),
@@ -1363,7 +1401,7 @@ impl GitService {
         let raw = String::from_utf8_lossy(&output.stdout);
         // Redact before cutting, so a cut cannot leave a secret's prefix.
         let redacted = self.scanner.redact(raw.as_ref()).text;
-        Ok(self.cap_log(redacted))
+        Ok((self.cap_log(redacted), revision))
     }
 
     /// `log` cut to the read caps when they bind, ending in a line that says

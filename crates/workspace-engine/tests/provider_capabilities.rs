@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use workspace_engine::{
     Capability, CapabilityState, CapabilityStore, Config, ModelCapabilityProfile, Observation,
-    PublishedLimits, SecretScanner,
+    PublishedLimits, SecretScanner, TruncationCheck,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -70,6 +70,7 @@ fn a_profile_round_trips_through_the_store() {
         context_window: Some(128_000),
         max_output_tokens: Some(16_384),
         source: Some("openrouter/models".to_string()),
+        truncation: Some(TruncationCheck::TruncatedSilently { limit: 4096 }),
     };
     let expected = CapabilityStore::new(vec![stored.clone()]);
 
