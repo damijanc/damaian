@@ -8,9 +8,13 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use workspace_engine::model::MetadataRequest;
+use workspace_engine::provider_probe::{
+    OLLAMA_TRUNCATION_MARKER, ollama_truncation_warning, parse_openrouter_limits,
+};
 use workspace_engine::{
-    Capability, Config, CurlModelTransport, MockModelTransport, Observation, PROBE_TOKEN,
-    PROBE_VERSION, ProbeStep, ProcessRegistry, probe,
+    Capability, Config, CurlModelTransport, MockModelTransport, ModelTransport, Observation,
+    PROBE_TOKEN, PROBE_VERSION, ProbeStep, ProcessRegistry, probe,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -18,6 +22,8 @@ static COUNTER: AtomicU64 = AtomicU64::new(1);
 const PROVIDER: &str = "openai";
 const MODEL: &str = "gpt-4.1";
 const BASE_URL: &str = "https://api.example.test";
+const OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
+const OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434";
 const SENTINEL_KEY: &str = "sk-live-abcdefghijklmnopqrstuvwxyz";
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -60,6 +66,16 @@ fn message(content: &str, tool_calls: Option<Value>, reasoning: Option<&str>) ->
         message["reasoning_content"] = json!(reasoning);
     }
     json!({"choices":[{"message":message}]}).to_string()
+}
+
+/// A non-streaming answer carrying the provider-reported prompt tokens the
+/// Ollama truncation check compares against its estimate.
+fn message_with_usage(content: &str, input: u64, output: u64) -> String {
+    json!({
+        "choices": [{"message": {"role": "assistant", "content": content}}],
+        "usage": {"prompt_tokens": input, "completion_tokens": output},
+    })
+    .to_string()
 }
 
 fn tool_call(id: &str, value: &str) -> Value {
@@ -356,6 +372,337 @@ fn a_sentinel_key_never_reaches_the_profile_or_a_reason() {
         assert!(!reason.contains(SENTINEL_KEY), "{reason}");
     }
     assert!(serialised.contains("REDACTED"), "{serialised}");
+}
+
+#[test]
+fn openrouter_publishes_limits_for_the_requested_model() {
+    let mut transport = MockModelTransport::sequence(full_sequence());
+    transport.metadata_response = Some(
+        json!({
+            "data": [
+                {"id": "someone-else/model", "context_length": 4096},
+                {
+                    "id": MODEL,
+                    "context_length": 1_047_576,
+                    "top_provider": {"max_completion_tokens": 32_768},
+                },
+            ],
+        })
+        .to_string(),
+    );
+
+    let profile = probe(
+        "openrouter",
+        MODEL,
+        OPENROUTER_BASE_URL,
+        &mut transport,
+        &config(),
+    );
+
+    assert_eq!(profile.limits.context_window, Some(1_047_576));
+    assert_eq!(profile.limits.max_output_tokens, Some(32_768));
+    assert_eq!(
+        profile.limits.source.as_deref(),
+        Some("openrouter /api/v1/models")
+    );
+    assert_eq!(
+        transport.metadata_requests,
+        vec![MetadataRequest::OpenRouterModels]
+    );
+    assert_eq!(
+        transport.requests.len(),
+        5,
+        "reading metadata is not a completion step"
+    );
+}
+
+#[test]
+fn an_unparsable_metadata_body_leaves_limits_unknown() {
+    let mut transport = MockModelTransport::sequence(full_sequence());
+    transport.metadata_response = Some("<html>not the models endpoint</html>".to_string());
+
+    let profile = probe(
+        "openrouter",
+        MODEL,
+        OPENROUTER_BASE_URL,
+        &mut transport,
+        &config(),
+    );
+
+    assert_eq!(profile.limits.context_window, None);
+    assert_eq!(profile.limits.max_output_tokens, None);
+    assert_eq!(profile.limits.source, None);
+}
+
+#[test]
+fn ollama_limits_come_from_model_info_and_parameters() {
+    let mut responses = full_sequence();
+    responses.push(message(
+        &format!("The marker was {OLLAMA_TRUNCATION_MARKER}."),
+        None,
+        None,
+    ));
+    let mut transport = MockModelTransport::sequence(responses);
+    transport.metadata_response = Some(
+        json!({
+            "model_info": {
+                "general.architecture": "llama",
+                "llama.context_length": 131_072,
+            },
+            "parameters": "num_ctx 8192\nstop \"<|eot_id|>\"",
+        })
+        .to_string(),
+    );
+
+    let profile = probe(
+        "openai-compatible",
+        MODEL,
+        OLLAMA_BASE_URL,
+        &mut transport,
+        &config(),
+    );
+
+    assert_eq!(
+        profile.limits.context_window,
+        Some(8192),
+        "num_ctx is the runtime window; model_info is the trained maximum"
+    );
+    assert_eq!(profile.limits.max_output_tokens, None);
+    let source = profile.limits.source.as_deref().expect("a recorded source");
+    assert!(source.starts_with("ollama /api/show"), "{source}");
+    assert!(source.contains("no silent truncation"), "{source}");
+    assert!(ollama_truncation_warning(&profile).is_none());
+    assert_eq!(
+        transport.metadata_requests,
+        vec![MetadataRequest::OllamaShow {
+            model: MODEL.to_string(),
+        }]
+    );
+    assert_eq!(
+        transport.requests.len(),
+        6,
+        "five steps plus the loopback over-length request"
+    );
+}
+
+#[test]
+fn a_non_loopback_remote_provider_asks_for_no_metadata() {
+    let mut transport = MockModelTransport::sequence(full_sequence());
+    transport.metadata_response = Some(json!({"data": []}).to_string());
+
+    let profile = probe(PROVIDER, MODEL, BASE_URL, &mut transport, &config());
+
+    assert!(
+        transport.metadata_requests.is_empty(),
+        "a remote OpenAI-style endpoint publishes no limits"
+    );
+    assert_eq!(transport.requests.len(), 5);
+    assert_eq!(profile.limits.context_window, None);
+    assert_eq!(profile.limits.source, None);
+}
+
+#[test]
+fn the_truncation_check_never_runs_against_a_non_loopback_url() {
+    // Ollama's `/api/show` is still worth reading for a remote server, but an
+    // over-length request there would be billed and is not sent.
+    let mut transport = MockModelTransport::sequence(full_sequence());
+    transport.metadata_response = Some(json!({"parameters": "num_ctx 4096"}).to_string());
+
+    let profile = probe(
+        "ollama",
+        "llama3.2",
+        "https://ollama.example.test",
+        &mut transport,
+        &config(),
+    );
+
+    assert_eq!(
+        transport.requests.len(),
+        4,
+        "no over-length request; the effort step is skipped because the provider table has no levels for `ollama`"
+    );
+    assert_eq!(profile.limits.context_window, Some(4096));
+    assert_eq!(
+        profile.limits.source.as_deref(),
+        Some("ollama /api/show"),
+        "limits only; no truncation result is recorded"
+    );
+    assert_eq!(
+        transport.metadata_requests,
+        vec![MetadataRequest::OllamaShow {
+            model: "llama3.2".to_string(),
+        }]
+    );
+}
+
+#[test]
+fn a_loopback_endpoint_whose_show_did_not_answer_is_not_truncation_checked() {
+    let mut transport = MockModelTransport::sequence(full_sequence());
+
+    let profile = probe(
+        "openai-compatible",
+        MODEL,
+        OLLAMA_BASE_URL,
+        &mut transport,
+        &config(),
+    );
+
+    assert_eq!(
+        transport.metadata_requests,
+        vec![MetadataRequest::OllamaShow {
+            model: MODEL.to_string(),
+        }],
+        "the endpoint was asked once, but did not answer"
+    );
+    assert_eq!(
+        transport.requests.len(),
+        5,
+        "no over-length request without an /api/show answer"
+    );
+    assert_eq!(profile.limits.context_window, None);
+    assert_eq!(profile.limits.source, None);
+}
+
+#[test]
+fn a_clamped_prompt_token_count_is_reported_as_truncation() {
+    let mut responses = full_sequence();
+    responses.push(message_with_usage(
+        "I cannot see the beginning of this conversation.",
+        4096,
+        12,
+    ));
+    let mut transport = MockModelTransport::sequence(responses);
+    transport.metadata_response = Some(json!({"parameters": "num_ctx 4096"}).to_string());
+
+    let profile = probe(
+        "openai-compatible",
+        MODEL,
+        OLLAMA_BASE_URL,
+        &mut transport,
+        &config(),
+    );
+
+    let source = profile.limits.source.as_deref().expect("a recorded check");
+    assert!(
+        source.contains("truncated silently at 4096 tokens"),
+        "{source}"
+    );
+    let warning = ollama_truncation_warning(&profile).expect("a warning is available");
+    assert!(warning.contains("4096"), "{warning}");
+}
+
+/// Runs the Ollama limits and truncation check against a local server. Manual
+/// only: it needs a running Ollama and a pulled model, and it sends one
+/// over-length request that is free on loopback.
+///
+/// ```text
+/// ollama pull llama3.2:1b
+/// DAMAIAN_PROBE_MODEL=llama3.2:1b \
+/// DAMAIAN_PROBE_BASE_URL=http://127.0.0.1:11434 \
+/// DAMAIAN_DATA_DIR=/tmp/damaian-probe-ollama \
+/// cargo test -p workspace-engine --test provider_probe \
+///   ollama_truncation_check_runs_against_a_local_ollama -- --ignored --nocapture
+/// ```
+///
+/// Expected: the printed profile's `limits.contextWindow` is the model's
+/// `num_ctx` (or its `model_info` context length), and `limits.source` says
+/// either that no silent truncation was observed or the limit it truncated
+/// at. No key is needed. Only the temporary data directory is written.
+#[test]
+#[ignore = "needs a local Ollama with a pulled model; see the doc comment for the command"]
+fn ollama_truncation_check_runs_against_a_local_ollama() {
+    let model = std::env::var("DAMAIAN_PROBE_MODEL")
+        .expect("set DAMAIAN_PROBE_MODEL to a model you have pulled, for example llama3.2:1b");
+    let base_url = std::env::var("DAMAIAN_PROBE_BASE_URL")
+        .unwrap_or_else(|_| "http://127.0.0.1:11434".to_string());
+
+    let custom_data_dir = std::env::var_os("DAMAIAN_DATA_DIR").is_some();
+    let data_dir = std::env::var_os("DAMAIAN_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("damaian-probe-ollama-{}", std::process::id()))
+        });
+    fs::create_dir_all(&data_dir).expect("create the temporary data directory");
+
+    let config = Config {
+        data_dir: data_dir.clone(),
+        ..Config::default()
+    };
+    let mut transport = CurlModelTransport::new(
+        &base_url,
+        "",
+        ProcessRegistry::open(&data_dir).expect("open the process registry"),
+        &data_dir,
+    );
+    let profile = probe(
+        "openai-compatible",
+        &model,
+        &base_url,
+        &mut transport,
+        &config,
+    );
+
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&profile).expect("the profile serialises")
+    );
+    let source = profile
+        .limits
+        .source
+        .as_deref()
+        .expect("Ollama's /api/show should answer");
+    assert!(source.starts_with("ollama /api/show"), "{source}");
+    if !custom_data_dir {
+        let _ = fs::remove_dir_all(data_dir);
+    }
+}
+
+/// Reads OpenRouter's published model limits. Manual only because it needs a
+/// key and the network; it sends no completion and spends nothing.
+///
+/// ```text
+/// OPENROUTER_API_KEY=... \
+/// DAMAIAN_PROBE_MODEL=anthropic/claude-sonnet-4.5 \
+/// DAMAIAN_DATA_DIR=/tmp/damaian-openrouter-models \
+/// cargo test -p workspace-engine --test provider_probe \
+///   openrouter_publishes_limits_from_its_models_endpoint -- --ignored --nocapture
+/// ```
+///
+/// Expected: a printed `contextWindow` and `maxOutputTokens` for the named
+/// model, and `source` "openrouter /api/v1/models". Only the temporary data
+/// directory is written.
+#[test]
+#[ignore = "reads OpenRouter's models endpoint with a real key; see the doc comment for the command"]
+fn openrouter_publishes_limits_from_its_models_endpoint() {
+    let key = std::env::var("OPENROUTER_API_KEY")
+        .expect("set OPENROUTER_API_KEY for OpenRouter's models endpoint");
+    let model = std::env::var("DAMAIAN_PROBE_MODEL")
+        .unwrap_or_else(|_| "anthropic/claude-sonnet-4.5".to_string());
+
+    let data_dir = std::env::var_os("DAMAIAN_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("damaian-openrouter-models-{}", std::process::id()))
+        });
+    fs::create_dir_all(&data_dir).expect("create the temporary data directory");
+
+    let mut transport = CurlModelTransport::new(
+        OPENROUTER_BASE_URL,
+        key,
+        ProcessRegistry::open(&data_dir).expect("open the process registry"),
+        &data_dir,
+    );
+    let body = transport
+        .fetch_metadata(&MetadataRequest::OpenRouterModels)
+        .expect("OpenRouter's models endpoint should answer");
+    let limits = parse_openrouter_limits(&body, &model);
+
+    println!("{limits:#?}");
+    assert!(
+        limits.context_window.is_some(),
+        "no published context length for {model}"
+    );
+    assert_eq!(limits.source.as_deref(), Some("openrouter /api/v1/models"));
 }
 
 /// Runs the real probe against a provider the developer names. Manual only:

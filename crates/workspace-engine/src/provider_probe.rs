@@ -17,13 +17,15 @@ use crate::config::Config;
 use crate::error::{ClientError, ProviderRefusal, Result};
 use crate::hash::now_millis;
 use crate::model::{
-    ModelAdapter, ModelMessage, ModelRequest, ModelRun, ModelTransport, OpenAICompatibleAdapter,
-    ResponseMeta, ToolCall, ToolDefinition, UsageSource, supported_reasoning_levels,
+    MetadataRequest, ModelAdapter, ModelMessage, ModelRequest, ModelRun, ModelTransport,
+    OpenAICompatibleAdapter, ResponseMeta, ToolCall, ToolDefinition, UsageSource,
+    supported_reasoning_levels,
 };
 use crate::provider_capabilities::{
-    Capability, ModelCapabilityProfile, Observation, PublishedLimits, normalize_base_url,
+    Capability, ModelCapabilityProfile, Observation, PublishedLimits, Reason, normalize_base_url,
 };
 use crate::secret_scanner::SecretScanner;
+use crate::web_diagnostics::is_loopback_url;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -52,6 +54,29 @@ fn tool_prompt() -> String {
 const MAX_TOKENS: u32 = 64;
 const PROBE_TOOL_NAME: &str = "probe_echo";
 const TEXTUAL_TOOL_CALL_REASON: &str = "answered with a textual tool call";
+
+/// Which endpoint supplied the figures recorded in [`PublishedLimits::source`].
+const OPENROUTER_LIMITS_SOURCE: &str = "openrouter /api/v1/models";
+const OLLAMA_LIMITS_SOURCE: &str = "ollama /api/show";
+
+/// The marker the Ollama over-length prompt starts with. If the model can see
+/// the start of its context it can repeat this; if it was truncated it cannot.
+pub const OLLAMA_TRUNCATION_MARKER: &str = "PROBE_TRUNCATION_MARKER_7C4B";
+
+/// Ollama's documented default context window, used when `/api/show` reports
+/// no `num_ctx`. Newer builds may choose a larger default from available VRAM;
+/// testing just above the documented figure is a lower bound, so a check that
+/// finds no truncation is still safe.
+pub const OLLAMA_DEFAULT_CONTEXT_WINDOW: u32 = 4096;
+
+/// Bounds the over-length prompt even when a provider reports an absurd
+/// `num_ctx`, so a malformed answer cannot make the probe allocate for ever.
+const MAX_TRUNCATION_PROMPT_TOKENS: usize = 1_000_000;
+
+/// Filler chosen to be ordinary prose: one token per few words, so the
+/// estimate below is stable across providers.
+const TRUNCATION_FILLER: &str =
+    "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ";
 
 /// The logical steps, in the order they run.
 ///
@@ -99,6 +124,12 @@ impl ProbeStep {
 
 /// Probes one provider and model and returns the profile to store.
 ///
+/// It also reads the limits the provider publishes — `GET /api/v1/models` for
+/// OpenRouter and `POST /api/show` for Ollama — and, on a loopback Ollama
+/// endpoint only, sends one over-length request to establish whether the model
+/// silently truncates (proposal §5.4–5.5). Neither read carries repository
+/// content.
+///
 /// `config` is not read: an observation must never be shaped by the
 /// declaration it is meant to check, and with no stored profile every
 /// consumer's request body stays byte-identical (spec 117 requirement 5 and
@@ -115,6 +146,9 @@ pub fn probe<T: ModelTransport>(
     let _ = config;
 
     let scanner = SecretScanner::default();
+    // Metadata is a read of what the provider publishes, not a completion: it
+    // runs before the steps and is never shaped by their results.
+    let mut metadata = fetch_limits(provider, model, base_url, transport);
     let mut results: BTreeMap<Capability, Observation> = ProbeStep::ALL
         .iter()
         .map(|step| (step.capability(), Observation::NotTested))
@@ -176,7 +210,7 @@ pub fn probe<T: ModelTransport>(
                 Observation::unsupported(reason, &scanner),
             );
             if authentication_failed {
-                return finish(provider, model, base_url, results);
+                return finish(provider, model, base_url, results, metadata.limits);
             }
         }
     }
@@ -352,7 +386,20 @@ pub fn probe<T: ModelTransport>(
         results.insert(Capability::ReasoningEffort, observation);
     }
 
-    finish(provider, model, base_url, results)
+    // The one behavioural limit check (spec 117 §5.5, D6). Ollama applies the
+    // model's `num_ctx` and may truncate an over-length prompt silently; on a
+    // loopback endpoint the request is free, so it is worth establishing
+    // rather than assuming. It never runs against a remote URL, where an
+    // over-length request would be billed.
+    if metadata.ollama_answered && is_loopback_url(base_url) {
+        let limit = metadata
+            .ollama_num_ctx
+            .unwrap_or(OLLAMA_DEFAULT_CONTEXT_WINDOW);
+        let (outcome, estimate) = check_ollama_truncation(&mut adapter, provider, model, limit);
+        metadata.limits.source = Some(truncation_source(outcome, estimate, &scanner));
+    }
+
+    finish(provider, model, base_url, results, metadata.limits)
 }
 
 fn finish(
@@ -360,6 +407,7 @@ fn finish(
     model: &str,
     base_url: &str,
     results: BTreeMap<Capability, Observation>,
+    limits: PublishedLimits,
 ) -> ModelCapabilityProfile {
     ModelCapabilityProfile {
         provider: provider.to_string(),
@@ -369,8 +417,248 @@ fn finish(
         probed_at: crate::external_reference::format_utc_timestamp(now_millis() as u64),
         damaian_version: env!("CARGO_PKG_VERSION").to_string(),
         results,
-        limits: PublishedLimits::default(),
+        limits,
     }
+}
+
+/// The limits a provider publishes plus what the Ollama check needs to know.
+#[derive(Debug, Default)]
+struct MetadataLookup {
+    limits: PublishedLimits,
+    /// `num_ctx` from Ollama's `parameters`, when the model sets one.
+    ollama_num_ctx: Option<u32>,
+    /// Whether Ollama's `/api/show` answered at all. Its absence means the
+    /// endpoint is not Ollama, so the truncation check cannot run.
+    ollama_answered: bool,
+}
+
+fn fetch_limits<T: ModelTransport>(
+    provider: &str,
+    model: &str,
+    base_url: &str,
+    transport: &mut T,
+) -> MetadataLookup {
+    if provider == "openrouter" {
+        let Some(body) = transport.fetch_metadata(&MetadataRequest::OpenRouterModels) else {
+            return MetadataLookup::default();
+        };
+        return MetadataLookup {
+            limits: parse_openrouter_limits(&body, model),
+            ..MetadataLookup::default()
+        };
+    }
+    // Ollama serves a base that looks like any other OpenAI-compatible URL, so
+    // a loopback endpoint is the reliable signal. A named `ollama` provider is
+    // accepted too, for a remote server.
+    if provider == "ollama" || is_loopback_url(base_url) {
+        let Some(body) = transport.fetch_metadata(&MetadataRequest::OllamaShow {
+            model: model.to_string(),
+        }) else {
+            return MetadataLookup::default();
+        };
+        let ollama = parse_ollama_show(&body);
+        return MetadataLookup {
+            limits: ollama.limits,
+            ollama_num_ctx: ollama.num_ctx,
+            ollama_answered: true,
+        };
+    }
+    MetadataLookup::default()
+}
+
+/// The fields of Ollama's `/api/show` the probe reads.
+struct OllamaLimits {
+    limits: PublishedLimits,
+    num_ctx: Option<u32>,
+}
+
+/// Parses `GET /api/v1/models` for one model (OpenRouter, proposal §5.4).
+///
+/// Unknown fields stay `None`; nothing is defaulted to zero, because zero is a
+/// fabricated answer rather than an absent one. Public so the ignored live
+/// test can check the endpoint without spending money on a completion.
+pub fn parse_openrouter_limits(body: &str, model: &str) -> PublishedLimits {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return PublishedLimits::default();
+    };
+    let Some(entry) = value
+        .get("data")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|models| {
+            models
+                .iter()
+                .find(|entry| entry.get("id").and_then(serde_json::Value::as_str) == Some(model))
+        })
+    else {
+        return PublishedLimits::default();
+    };
+    let context_window = entry.get("context_length").and_then(positive_u32);
+    let max_output_tokens = entry
+        .get("top_provider")
+        .and_then(|provider| provider.get("max_completion_tokens"))
+        .and_then(positive_u32);
+    if context_window.is_none() && max_output_tokens.is_none() {
+        return PublishedLimits::default();
+    }
+    PublishedLimits {
+        context_window,
+        max_output_tokens,
+        source: Some(OPENROUTER_LIMITS_SOURCE.to_string()),
+    }
+}
+
+/// Parses `POST /api/show` (Ollama, proposal §5.4).
+fn parse_ollama_show(body: &str) -> OllamaLimits {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return OllamaLimits {
+            limits: PublishedLimits::default(),
+            num_ctx: None,
+        };
+    };
+    let context_length = value
+        .get("model_info")
+        .and_then(serde_json::Value::as_object)
+        .and_then(|info| {
+            info.iter()
+                .find(|(key, _)| key.ends_with(".context_length"))
+                .and_then(|(_, value)| positive_u32(value))
+        });
+    let num_ctx = value
+        .get("parameters")
+        .and_then(serde_json::Value::as_str)
+        .and_then(parse_num_ctx);
+    // The runtime window is `num_ctx` when the model sets one; the model's
+    // trained maximum is only a fallback for display.
+    let context_window = num_ctx.or(context_length);
+    let limits = if context_window.is_some() {
+        PublishedLimits {
+            context_window,
+            max_output_tokens: None,
+            source: Some(OLLAMA_LIMITS_SOURCE.to_string()),
+        }
+    } else {
+        PublishedLimits::default()
+    };
+    OllamaLimits { limits, num_ctx }
+}
+
+fn positive_u32(value: &serde_json::Value) -> Option<u32> {
+    value
+        .as_u64()
+        .and_then(|value| u32::try_from(value).ok())
+        .filter(|value| *value > 0)
+}
+
+/// The `num_ctx` line of Ollama's `parameters` string (`num_ctx 4096`).
+fn parse_num_ctx(parameters: &str) -> Option<u32> {
+    parameters.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        if fields.next()? != "num_ctx" {
+            return None;
+        }
+        fields.next()?.parse().ok().filter(|value| *value > 0)
+    })
+}
+
+/// What the loopback over-length check established (proposal §5.5).
+///
+/// The names mirror [`Observation`]: `Observed` means the check ran and found
+/// no truncation; `Unsupported` means the prompt was cut silently;
+/// `Inconclusive` means it could not establish either — typically a provider
+/// that errored instead of truncating, which §5.5 says records no warning.
+enum TruncationOutcome {
+    Observed,
+    Unsupported { limit: u32 },
+    Inconclusive { reason: String },
+}
+
+fn check_ollama_truncation<T: ModelTransport>(
+    adapter: &mut OpenAICompatibleAdapter<ProbeTransport<'_, T>>,
+    provider: &str,
+    model: &str,
+    limit: u32,
+) -> (TruncationOutcome, usize) {
+    let (prompt, estimate) = truncation_prompt(limit);
+    let mut over_length = request(
+        provider,
+        model,
+        vec![ModelMessage::user(prompt)],
+        None,
+        false,
+    );
+    over_length.stream = false;
+    let outcome = match run_step(adapter, &over_length) {
+        Ok(run) => {
+            // `input_tokens` clamped below the estimate is direct evidence that
+            // the provider cut the prompt to its window, even if the marker
+            // happened to be repeated from the question itself.
+            let clamped = run.usage.source == UsageSource::Measured
+                && run.usage.input_tokens >= u64::from(limit)
+                && run.usage.input_tokens < estimate as u64;
+            let answered = run.content.contains(OLLAMA_TRUNCATION_MARKER);
+            if clamped || !answered {
+                TruncationOutcome::Unsupported { limit }
+            } else {
+                TruncationOutcome::Observed
+            }
+        }
+        Err(error) => TruncationOutcome::Inconclusive {
+            reason: error.to_string(),
+        },
+    };
+    (outcome, estimate)
+}
+
+/// Builds the over-length prompt and its token estimate. The marker is at the
+/// start and the question at the end, so a window that cuts either end is
+/// visible in the answer.
+fn truncation_prompt(limit: u32) -> (String, usize) {
+    let target = usize::try_from(limit)
+        .unwrap_or(MAX_TRUNCATION_PROMPT_TOKENS)
+        .saturating_add(1024)
+        .min(MAX_TRUNCATION_PROMPT_TOKENS);
+    let mut prompt = format!("{OLLAMA_TRUNCATION_MARKER}\n\n");
+    while prompt.len().div_ceil(4) < target {
+        prompt.push_str(TRUNCATION_FILLER);
+    }
+    prompt.push_str("\n\nWhat marker did this message start with? Reply with only that marker.");
+    let estimate = prompt.len().div_ceil(4);
+    (prompt, estimate)
+}
+
+/// Records the check's outcome in [`PublishedLimits::source`], the profile
+/// field available to this task; reasons pass through [`Reason`], so a provider
+/// error body is redacted and truncated like every other probe reason.
+fn truncation_source(
+    outcome: TruncationOutcome,
+    estimate: usize,
+    scanner: &SecretScanner,
+) -> String {
+    let text = match outcome {
+        TruncationOutcome::Observed => format!(
+            "{OLLAMA_LIMITS_SOURCE}; the over-length request ({estimate} estimated tokens) was \
+             answered, so no silent truncation was observed"
+        ),
+        TruncationOutcome::Unsupported { limit } => format!(
+            "{OLLAMA_LIMITS_SOURCE}; the over-length request was truncated silently at {limit} \
+             tokens"
+        ),
+        TruncationOutcome::Inconclusive { reason } => {
+            format!("{OLLAMA_LIMITS_SOURCE}; the over-length request was inconclusive: {reason}")
+        }
+    };
+    Reason::new(text, scanner).as_str().to_string()
+}
+
+/// The warning to show when a stored profile recorded silent Ollama
+/// truncation (requirement 10). The outcome is carried in
+/// [`PublishedLimits::source`]; `None` when no over-length check ran or it
+/// found no truncation.
+pub fn ollama_truncation_warning(profile: &ModelCapabilityProfile) -> Option<String> {
+    let source = profile.limits.source.as_deref()?;
+    source
+        .contains("truncated silently at")
+        .then(|| source.to_string())
 }
 
 fn usage_observation(run: &ModelRun, scanner: &SecretScanner) -> Observation {
@@ -476,5 +764,9 @@ impl<T: ModelTransport> ModelTransport for ProbeTransport<'_, T> {
 
     fn last_response_meta(&self) -> ResponseMeta {
         self.inner.last_response_meta()
+    }
+
+    fn fetch_metadata(&mut self, request: &MetadataRequest) -> Option<String> {
+        self.inner.fetch_metadata(request)
     }
 }

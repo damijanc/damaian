@@ -31,6 +31,11 @@ const STALL_TIMEOUT_SECS: u64 = 90;
 /// Backstop for the pathological case where a provider dribbles bytes forever,
 /// staying just above the stall threshold without ever finishing.
 const MAX_TIME_SECS: u64 = 900;
+/// Metadata is a small, free read, so it gets a much tighter budget than a
+/// completion: a provider that does not answer quickly simply has no published
+/// limits (spec 117 §5.4).
+const METADATA_CONNECT_TIMEOUT_SECS: u64 = 5;
+const METADATA_MAX_TIME_SECS: u64 = 15;
 
 /// Refusal retries beyond the first, per spec 48 §5.3: enough to cross a
 /// per-minute rate-limit window without turning the turn into a hang.
@@ -634,6 +639,19 @@ pub struct ResponseMeta {
     pub retry_after_secs: Option<u64>,
 }
 
+/// One metadata request a capability probe can ask a transport to perform
+/// (spec 117 §5.4–5.5).
+///
+/// These are reads of what a provider publishes about a model, not completions:
+/// they cost nothing against a remote provider and carry no repository content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetadataRequest {
+    /// `GET` OpenRouter's models endpoint — it publishes per-model limits there.
+    OpenRouterModels,
+    /// `POST {base}/api/show` carrying the model name — Ollama's model details.
+    OllamaShow { model: String },
+}
+
 pub trait ModelTransport {
     fn send(&mut self, request_body: &str) -> Result<String>;
 
@@ -652,6 +670,47 @@ pub trait ModelTransport {
     /// Metadata for the most recent `send_stream`. Default: nothing known.
     fn last_response_meta(&self) -> ResponseMeta {
         ResponseMeta::default()
+    }
+
+    /// The body of one metadata request, or `None` when this transport cannot
+    /// perform it (spec 117 §5.4). The default is `None`, so a transport that
+    /// has no metadata endpoint — and every existing test double — is
+    /// unaffected.
+    fn fetch_metadata(&mut self, request: &MetadataRequest) -> Option<String> {
+        let _ = request;
+        None
+    }
+}
+
+/// The HTTP method, URL and optional JSON body of one [`MetadataRequest`].
+///
+/// Paths are built from the base URL tolerating one that already names a
+/// version (`/v1`), so neither endpoint is sent to a doubled path.
+fn metadata_request_parts(
+    base_url: &str,
+    request: &MetadataRequest,
+) -> (&'static str, String, Option<String>) {
+    let base = base_url.trim_end_matches('/');
+    match request {
+        // OpenRouter's published base is `https://openrouter.ai/api/v1`, but a
+        // user may enter only the host. Appending `/api/v1/models` to a base
+        // that already names it would double the path.
+        MetadataRequest::OpenRouterModels => {
+            let url = if base.ends_with("/v1") {
+                format!("{base}/models")
+            } else {
+                format!("{base}/api/v1/models")
+            };
+            ("GET", url, None)
+        }
+        MetadataRequest::OllamaShow { model } => {
+            let base = base.strip_suffix("/v1").unwrap_or(base);
+            (
+                "POST",
+                format!("{base}/api/show"),
+                Some(serde_json::json!({ "model": model }).to_string()),
+            )
+        }
     }
 }
 
@@ -734,11 +793,68 @@ impl CurlModelTransport {
             escape_curl_config_value(&header_path.display().to_string())
         )
     }
+
+    /// `curl` arguments for a metadata read. `--fail` makes an HTTP error exit
+    /// non-zero, so a 404 or 401 becomes "no metadata" rather than an error
+    /// body the parsers would have to tell apart from a real answer.
+    fn metadata_curl_args() -> [&'static str; 4] {
+        ["-sS", "--fail", "--config", "-"]
+    }
+
+    /// The `curl` config for one metadata request. The key travels on stdin
+    /// exactly as it does for a completion, never in the process arguments.
+    fn metadata_curl_config(&self, request: &MetadataRequest) -> String {
+        let (method, url, body) = metadata_request_parts(&self.base_url, request);
+        let authorization = if self.api_key.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "header = \"authorization: Bearer {}\"\n",
+                escape_curl_config_value(&self.api_key)
+            )
+        };
+        // Only a POST carries JSON; a GET with a content-type and no body is
+        // legal but needlessly odd.
+        let (content_type, data) = match body {
+            Some(body) => (
+                "header = \"content-type: application/json\"\n",
+                format!("data-binary = \"{}\"\n", escape_curl_config_value(&body)),
+            ),
+            None => ("", String::new()),
+        };
+        format!(
+            "request = \"{method}\"\nurl = \"{}\"\n{content_type}{authorization}{data}connect-timeout = {METADATA_CONNECT_TIMEOUT_SECS}\nmax-time = {METADATA_MAX_TIME_SECS}\n",
+            escape_curl_config_value(&url)
+        )
+    }
 }
 
 impl ModelTransport for CurlModelTransport {
     fn send(&mut self, request_body: &str) -> Result<String> {
         self.send_stream(request_body, &CancelToken::new(), &mut |_chunk| {})
+    }
+
+    fn fetch_metadata(&mut self, request: &MetadataRequest) -> Option<String> {
+        let mut child = Command::new("curl")
+            .args(Self::metadata_curl_args())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .ok()?;
+        // Always wait, even when writing the config fails, so a curl that
+        // exits early is reaped rather than left as a zombie.
+        let written = match child.stdin.take() {
+            Some(mut stdin) => stdin
+                .write_all(self.metadata_curl_config(request).as_bytes())
+                .is_ok(),
+            None => false,
+        };
+        let output = child.wait_with_output().ok()?;
+        if !written || !output.status.success() {
+            return None;
+        }
+        String::from_utf8(output.stdout).ok()
     }
 
     fn send_stream(
@@ -1064,6 +1180,13 @@ pub struct MockModelTransport {
     statuses: Vec<Option<u16>>,
     /// Per-response `Retry-After`, parallel to [`Self::responses`].
     retry_afters: Vec<Option<u64>>,
+    /// The body this double answers a metadata request with, when a test needs
+    /// to exercise the published-limits parsers (spec 117 §5.4).
+    pub metadata_response: Option<String>,
+    /// Every metadata request this double was asked for, so a test can assert
+    /// which endpoint the probe chose and that a non-loopback URL asked for
+    /// none.
+    pub metadata_requests: Vec<MetadataRequest>,
 }
 
 impl MockModelTransport {
@@ -1079,6 +1202,8 @@ impl MockModelTransport {
             retry_after_secs: None,
             statuses: Vec::new(),
             retry_afters: Vec::new(),
+            metadata_response: None,
+            metadata_requests: Vec::new(),
         }
     }
 
@@ -1139,6 +1264,11 @@ impl ModelTransport for MockModelTransport {
             status: self.status,
             retry_after_secs: self.retry_after_secs,
         }
+    }
+
+    fn fetch_metadata(&mut self, request: &MetadataRequest) -> Option<String> {
+        self.metadata_requests.push(request.clone());
+        self.metadata_response.clone()
     }
 }
 
@@ -2627,6 +2757,83 @@ mod tests {
             let transport = CurlModelTransport::new(base, "key", test_registry(), test_data_dir());
             assert_eq!(transport.chat_completions_url(), expected, "base {base}");
         }
+    }
+
+    #[test]
+    fn a_metadata_request_targets_the_published_limits_endpoint() {
+        let api_key = "sk_test_12345678901234567890";
+        let transport = CurlModelTransport::new(
+            "https://openrouter.ai/api/v1/",
+            api_key,
+            test_registry(),
+            test_data_dir(),
+        );
+
+        let (method, url, body) =
+            metadata_request_parts(&transport.base_url, &MetadataRequest::OpenRouterModels);
+        assert_eq!(method, "GET");
+        assert_eq!(url, "https://openrouter.ai/api/v1/models");
+        assert_eq!(body, None);
+        assert_eq!(
+            metadata_request_parts("https://openrouter.ai", &MetadataRequest::OpenRouterModels).1,
+            "https://openrouter.ai/api/v1/models",
+            "a host-only base gains the published path once"
+        );
+
+        let config = transport.metadata_curl_config(&MetadataRequest::OpenRouterModels);
+        assert!(config.contains("request = \"GET\""));
+        assert!(config.contains("url = \"https://openrouter.ai/api/v1/models\""));
+        assert!(config.contains(&format!("authorization: Bearer {api_key}")));
+        assert!(!config.contains("data-binary"));
+        assert!(config.contains(&format!("max-time = {METADATA_MAX_TIME_SECS}")));
+
+        // The key travels on stdin, never in the spawned process's arguments.
+        assert!(
+            !CurlModelTransport::metadata_curl_args()
+                .iter()
+                .any(|arg| arg.contains(api_key))
+        );
+    }
+
+    #[test]
+    fn an_ollama_show_metadata_request_posts_the_model_name() {
+        let transport = CurlModelTransport::new(
+            "http://localhost:11434/v1",
+            "",
+            test_registry(),
+            test_data_dir(),
+        );
+
+        let (method, url, body) = metadata_request_parts(
+            &transport.base_url,
+            &MetadataRequest::OllamaShow {
+                model: "qwen3-coder:30b".to_string(),
+            },
+        );
+        assert_eq!(method, "POST");
+        assert_eq!(url, "http://localhost:11434/api/show");
+        assert_eq!(body.as_deref(), Some(r#"{"model":"qwen3-coder:30b"}"#));
+
+        let config = transport.metadata_curl_config(&MetadataRequest::OllamaShow {
+            model: "qwen3-coder:30b".to_string(),
+        });
+        assert!(!config.contains("authorization:"), "no key, no header");
+        assert!(config.contains("data-binary = \"{\\\"model\\\":\\\"qwen3-coder:30b\\\"}\""));
+    }
+
+    #[test]
+    fn a_mock_answers_metadata_from_its_configured_body() {
+        let mut transport = MockModelTransport::new("");
+        transport.metadata_response = Some("{\"data\":[]}".to_string());
+        let request = MetadataRequest::OllamaShow {
+            model: "llama3.2".to_string(),
+        };
+
+        assert_eq!(
+            transport.fetch_metadata(&request),
+            Some("{\"data\":[]}".to_string())
+        );
+        assert_eq!(transport.metadata_requests, vec![request]);
     }
 
     // Local runtimes such as Ollama serve without credentials. Sending
