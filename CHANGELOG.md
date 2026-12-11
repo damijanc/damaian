@@ -39,6 +39,7 @@ harness, and **Release** covers packaging, signing and distribution.
 
 | | |
 |---|---|
+| **v0.89.0** | **Engine**<br>- Run an approved command at most once and compare the git log against the default branch.<br>- Write each fake language server log line in one call so concurrent servers no longer lose a start line.<br><br>**App**<br>- Restore the approval menu's close so command cards can be approved again, lint undeclared names, and record the spec 37 rehearsal so far. |
 | **v0.88.2** | **Engine**<br>- Write each fake language server log line in one call so concurrent servers no longer lose a start line. |
 | **v0.88.1** | **App**<br>- Restore the approval menu's close so command cards can be approved again, lint undeclared names, and record the spec 37 rehearsal so far. |
 | **v0.88.0** | **Release**<br>- Update serde_json to 1.0.157 to clear RUSTSEC-2026-0649 and the stack-overflow advisory. |
