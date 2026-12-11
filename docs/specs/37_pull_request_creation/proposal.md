@@ -836,6 +836,9 @@ carry the body only as `bodyBytes` and `bodySha256`.
     `commands/executed/`), so a repeat is refused with "has already run";
     and the reattached card leaves the sweep's list as soon as it is
     answered, so the reload no longer redraws it (spec 45 §5 records it).
+    Confirmed by the owner in the 0.89.0 build on 2026-12-11: a reattached
+    card approved once ran its command once, and after a restart it showed
+    as answered with no *Approve*.
 18. **`read_git_log` says "No commits." on a branch that has some** (spec 60,
     not this work package, but it derails C3). In a session on the main
     checkout with `rehearsal/model-2` one commit ahead of `main`, the model's
