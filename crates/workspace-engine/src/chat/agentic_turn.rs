@@ -101,7 +101,7 @@ impl ChatOrchestrator {
             fetch_url_offered,
             native_tools,
             named_mcp_tools,
-        } = self.tool_offer(mode, turn_options, &session, &messages, &mut mcp);
+        } = self.tool_offer(mode, turn_options.clone(), &session, &messages, &mut mcp);
 
         // Whatever the model has produced so far, carried across rounds so a
         // stop between them still has an answer to preserve.
@@ -1291,7 +1291,7 @@ impl ChatOrchestrator {
                         // user may have just revised out of the plan.
                         matched_tool_call: None,
                         last_content: redacted.clone(),
-                        turn_options: st.turn_options,
+                        turn_options: st.turn_options.clone(),
                         reasoning_content: model_run.reasoning_content.clone(),
                         round_calls_fed_back: round_message.is_some(),
                         mcp_call: None,
@@ -1597,7 +1597,7 @@ impl ChatOrchestrator {
                         session: &st.session,
                         task: &st.task,
                         context_files: &st.context_files,
-                        turn_options: st.turn_options,
+                        turn_options: st.turn_options.clone(),
                         action_rounds: st.action_rounds,
                         exploration_rounds: st.exploration_rounds,
                         max_rounds,

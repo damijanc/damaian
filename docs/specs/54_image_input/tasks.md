@@ -1,0 +1,343 @@
+# Spec 54 tasks
+
+**Planned:** 2026-12-11. Not started.
+
+Implementation plan for [`proposal.md`](proposal.md). The code survey, the
+decisions taken while planning (D1–D12) and the owner's decisions (O1–O6,
+all accepted as recommended on 2026-12-11) are in [`context.md`](context.md).
+
+## Global constraints
+
+- One task, one session (AGENTS.md).
+- **Decisions.** O1–O6 were all decided on 2026-12-11 (context.md). Build
+  them as recorded there: Task 1 uses O1 and O2; Task 2 O3; Task 5 O4; Task 7
+  O1, O2 and O6; Task 9 O5. A task that finds a recorded decision unworkable
+  stops and asks rather than choosing another answer.
+- **No real provider in automated tests.** Tests drive `MockModelTransport` or
+  `DAMAIAN_MOCK_MODEL_RESPONSE`. A test that calls a real provider or a local
+  Ollama is `#[ignore]` with a doc comment giving the exact command, the
+  environment it needs and what it writes, and uses a temporary
+  `DAMAIAN_DATA_DIR`.
+- **Test images are generated or checked in, never real screenshots.** Fixtures
+  are small synthetic images (solid colours, gradients). None shows text that
+  looks like a credential.
+- **Security boundaries hold.**
+  - No code path accepts an image by URL (proposal §5.4). No engine function
+    in this spec takes a URL; no shell route accepts one.
+  - Image bytes never reach the audit log, the session log, stdout, stderr, a
+    paused-turn file or an export. Records carry `ImageRef`s only.
+  - The text path's redaction is unchanged. Base64 is added after every
+    scanned piece is assembled, and nothing scans or rewrites it.
+  - `supports_image_input` and `image_token_rule` are provider keys and are
+    refused from repository scope; the overlay classification names them.
+  - No configuration value, of any scope, makes an agent-captured screenshot's
+    inclusion automatic.
+- **No image, no change.** With no image attached, every request body is
+  byte-identical to today's and every estimate is unchanged. Each task that
+  touches a request or an estimate adds the assertion.
+- **No silent drop.** Where images are not allowed, the attempt fails with the
+  reason; no request is ever built with an attached image removed.
+- **Order (file overlap).** Tasks run in number order, one at a time, except:
+  - Tasks 1 and 2 may run together. Task 1 adds a new engine module, `lib.rs`
+    exports and dependencies (`Cargo.toml`, `Cargo.lock`); Task 2 edits
+    `provider_capabilities.rs`, `provider_probe.rs` (one enum variant) and
+    `config.rs`. If both edit `lib.rs`, the second rebases.
+  - Task 3 needs Tasks 2 and 4; Task 5 needs Tasks 1, 2 and 4. Tasks 3 and 5
+    may run together (Task 3 holds the probe and capability modules, Task 5
+    `chat/`, `context_manager.rs` and `session.rs`).
+  - Against other specs: Task 2 edits `config.rs` and Task 4 `model.rs`, so
+    neither runs beside #117 Task 4. Task 5 edits `chat/` and
+    `context_manager.rs`, so it never runs beside #118 Task 4 or #117 Task 4.
+    Task 3 edits `provider_probe.rs`, so not beside #117 Tasks 5 or 7. Task 6
+    edits `routes.rs` and `turn_api.rs`, so not beside #117 Task 6. Task 7
+    edits `app.js`, `index.html` and `style.css`, so not beside #117 Task 6 or
+    #118 Task 6. The README's pairing rule applies.
+  - Task 9 is the owner's live run and close-out; it needs a vision provider
+    (O5) and runs last.
+- **Checks:** scoped checks per task, listed in each task, plus
+  `scripts/quality-gate.sh fmt node lint typos deny` and
+  `npm run specs:check -- --strict`. The workspace clippy and test suite stay
+  with CI (AGENTS.md).
+- **UI changes** are checked in the running app with
+  `serves_the_ui_for_manual_inspection` on its own port
+  (`DAMAIAN_UI_INSPECTION_PORT`, never 4765) and its own data directory,
+  stopped by PID. Never write to the user's data directory.
+
+| Task | State | Durable result |
+|---|---|---|
+| 1 · Image store and normalisation (req 8; D4; O1, O2) | Not started | |
+| 2 · Capability, provider keys, combination rule and token rule (req 3, 4; D3; O3) | Not started | |
+| 3 · The probe's image step and calibration (req 3, 4; D3) | Not started | |
+| 4 · Message shape, serialisation and estimates (req 3, 4, 5; D1, D2) | Not started | |
+| 5 · Turn wiring: capability check, history, manifest, audit, export (req 3, 4, 7, 8; D7, D8, D10–D12; O4) | Not started | |
+| 6 · Shell routes (req 1, 2, 3; D5, D9) | Not started | |
+| 7 · Desktop: attach, paste, drop, preview and screenshot inclusion (req 1, 2, 4, 5, 6; D6, D9; O6) | Not started | |
+| 8 · Documentation of the limitation and the keys (req 5, 7) | Not started | |
+| 9 · Live run, calibration and close-out (req 3, 4; O5) | Not started | |
+
+## Task 1 · Image store and normalisation (req 8; D4; O1, O2)
+
+- [ ] Dependencies per O1. With (a): `image` with `default-features = false`
+      and only the four formats, and `base64`, as direct dependencies of
+      `workspace-engine`. Run `cargo deny check`; record the release build's
+      time and binary-size change in the progress row.
+- [ ] New module `crates/workspace-engine/src/images.rs`: `ImageRef` and
+      `ImageProvenance::{UserAttached, AgentCaptured}` (proposal §5.1, serde
+      camelCase), `ImageError` with a user-readable message per refusal.
+- [ ] `sniff(bytes) -> Option<ImageFormat>` by leading bytes for PNG, JPEG,
+      GIF and WebP. The extension is never consulted.
+- [ ] `normalise(bytes, provenance, caps) -> Result<Normalised, ImageError>`:
+      refuse over the input cap before decoding; decode (GIF: first frame);
+      downscale to the long-edge cap preserving aspect ratio; re-encode per
+      O2; refuse if still over the encoded cap. `Normalised` carries the
+      `ImageRef` and the original dimensions, so the UI can state a downscale.
+- [ ] `ImageStore` over `<data_dir>/images/`: `put(normalised) -> ImageRef`
+      writes `<sha256>.<ext>` atomically through `shared_file::write_replacing`
+      (no write when the hash exists); `read(&ImageRef) -> Result<Vec<u8>>`
+      validates the hash as 64 lowercase hex and checks the stored bytes' hash
+      before returning them.
+- [ ] O2's caps as constants in one place, with a comment pointing at context.md.
+- [ ] Tests (`tests/images.rs`): each format sniffed, and a PNG named `.jpg`
+      sniffed as PNG; text, SVG, PDF and a truncated header refused by type; an
+      oversize input refused before decoding; a 2880×1800 image downscaled to
+      the long-edge cap with the original dimensions reported; an animated GIF
+      yields one frame; the same bytes stored twice yield one file; a
+      tampered stored file is refused on read; a non-hex or path-like hash is
+      refused.
+
+Files: `crates/workspace-engine/{Cargo.toml,src/images.rs,src/lib.rs,tests/images.rs}`,
+`Cargo.lock`, `deny.toml` only if a licence needs adding (record why).
+Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`;
+`cargo nextest run -p workspace-engine --test images`; `cargo deny check`.
+
+## Task 2 · Capability, provider keys, combination rule and token rule (req 3, 4; D3; O3)
+
+- [ ] `Capability::ImageInput` (and its entry in `Capability::ALL`);
+      `ProbeStep::ImageInput` with its `capability()` mapping. Until Task 3
+      the probe records it `NotTested`; nothing runs.
+- [ ] `ModelProviderConfig.supports_image_input: Option<bool>` and
+      `image_token_rule: Option<ImageTokenRule>` (O3), in the overlay struct,
+      refused from repository scope in the provider-key list, and classified in
+      `classify_overlay_fields!`. Built-ins per O3 (as recommended: `deepseek`
+      sets the rule only, and no built-in declares support).
+- [ ] `ImageTokenRule::estimate(width, height) -> u64` for each variant, and
+      the default from O3 when the rule is unset.
+- [ ] One engine function for the combination rule, e.g.
+      `Config::image_input(provider, model) -> ImageInputPermission` with
+      `Allowed { source: Observed | Declared, rule }` or
+      `Refused { reason }`: observed allows; declared `true` and not observed
+      unsupported allows; everything else refuses with a reason the UI can
+      show as is (not declared and not tested; observed unsupported, with the
+      probe's reason and date; inconclusive).
+- [ ] Tests: every row of the rule (observed; declared true + not tested;
+      declared true + unsupported; declared false; not declared + not tested;
+      inconclusive); repository-scope config setting either key is refused and
+      reported like other provider keys; the overlay classification test sees
+      both keys; each rule's estimate on fixed dimensions, including the tile
+      rule's two scaling steps, the patch rule's rounding and 30,000-patch cap
+      (OpenAI's guide gives 1024×1024 at multiplier 1.2 as 1,229 tokens), and
+      the `max_tokens` cap.
+
+Files: `crates/workspace-engine/src/{provider_capabilities.rs,provider_probe.rs,config.rs}`
+and their tests (`tests/provider_capabilities.rs`,
+`tests/repository_config_trust.rs`).
+Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`;
+`cargo nextest run -p workspace-engine --test provider_capabilities --test repository_config_trust`;
+`cargo nextest run -p workspace-engine --lib config::`.
+
+## Task 3 · The probe's image step and calibration (req 3, 4; D3)
+
+- [ ] A checked-in synthetic probe image (two solid halves of distinct colours,
+      small, under 1 KiB) included with `include_bytes!`, with its colours,
+      dimensions and hash as constants and a test that they match the file.
+- [ ] `ProbeOptions { image: bool }` and a `probe_with_options` entry; `probe`
+      keeps its signature and does not run the image step. The image step sends
+      the fixed question with the probe image (Task 4's message shape, the
+      embedded bytes supplied through the serialiser's image source) and
+      records: answer naming both colours in order → `Observed`; HTTP error →
+      `Unsupported` with the redacted, truncated reason; an answer without the
+      colours → `Unsupported("the image was not seen")`; transport failure →
+      `Inconclusive`.
+- [ ] Calibration on the profile: `image_calibration: Option<ImageCalibration
+      { width, height, prompt_tokens_with_image, prompt_tokens_without }>`
+      (`#[serde(default, skip_serializing_if = "Option::is_none")]`), the
+      second figure from the same question without the image; absent when the
+      provider reports no usage. Bump `PROBE_VERSION` if a stored profile's
+      meaning changes (record the reasoning either way).
+- [ ] Whoever lands second — this task or #117 Task 5/6 — offers the image
+      step to the user: `damaian provider-check --image` and a checkbox beside
+      the provider editor's **Test** button, defaulting on when the provider
+      declares `supports_image_input: true`. Record which one did it here and
+      in #117's tasks.md.
+- [ ] Tests (`tests/provider_probe.rs`): the step is skipped by default and
+      when not asked; each outcome above over the mock; the request carries
+      exactly the embedded image and no other image; the calibration figures
+      round-trip; one `#[ignore]` live test against O5's model
+      (`deepseek-v4-flash` as recommended, or a local Ollama vision model).
+
+Files: `crates/workspace-engine/src/{provider_probe.rs,provider_capabilities.rs}`,
+the probe image file, `tests/provider_probe.rs`, `tests/provider_capabilities.rs`;
+`crates/damaian-cli/src/main.rs` and the provider editor only if #117 Task 5/6
+are already Done.
+Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`;
+`cargo nextest run -p workspace-engine --test provider_probe --test provider_capabilities`.
+
+## Task 4 · Message shape, serialisation and estimates (req 3, 4, 5; D1, D2)
+
+- [ ] `ModelMessage.images: Vec<ImageRef>` with
+      `#[serde(default, skip_serializing_if = "Vec::is_empty")]` and a
+      `ModelMessage::user_with_images` constructor. Every struct literal gets
+      the field.
+- [ ] The serialiser takes the image form: `Send(&dyn ImageSource)` reads
+      bytes (the `ImageStore`, or the probe's embedded image) and writes the
+      content array — the text as the first `text` part, then one `image_url`
+      part with a `data:<mime>;base64,…` URI per image;
+      `Estimate` writes a fixed short placeholder part per image. A message
+      with no images is written exactly as today in both forms.
+- [ ] Every estimating caller (`request_preparation.rs`,
+      `within_turn_compaction.rs`, `task_segments.rs`, the mock) uses
+      `Estimate` and adds each image's rule estimate (Task 2). Only the
+      adapter's send path uses `Send`.
+- [ ] A missing or tampered stored image fails the request with a clear
+      error; it is never sent without the image.
+- [ ] Tests: text-only bodies byte-identical to a snapshot taken before the
+      change, for a plain message, a tool-call message and a tool result; a
+      message with two images serialises to the content array and the
+      decoded payloads equal the stored files; each estimating caller is
+      unaffected by image byte size and grows by the rule's estimate; a
+      paused-turn file written before this task still loads; a missing image
+      fails the send.
+
+Files: `crates/workspace-engine/src/{model.rs,request_preparation.rs,within_turn_compaction.rs,task_segments.rs,images.rs}`
+and tests.
+Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`;
+`cargo nextest run -p workspace-engine --lib model::`;
+`cargo nextest run -p workspace-engine` (the crate, since every request path
+passes through here).
+
+## Task 5 · Turn wiring: capability check, history, manifest, audit, export (req 3, 4, 7, 8; D7, D8, D10–D12; O4)
+
+- [ ] `ChatTurnOptions.images: Vec<ImageRef>` (serde default). The turn
+      checks Task 2's permission for the active provider and model when it
+      builds the request; refused fails the turn with the reason and sends
+      nothing (D8). More images than O2's per-message cap are refused.
+- [ ] The images join the turn's user message and stay through every round
+      (D7): bounding and within-turn compaction never remove them.
+- [ ] `message_appended` gains the references (serde default); a reloaded
+      session returns them for the transcript.
+- [ ] `build_conversation` writes O4's placeholder for an earlier turn's
+      images; workers, `edit.rs` and compaction summaries get the same
+      placeholder text (D12).
+- [ ] Manifest: one row per image (provenance, dimensions, estimated tokens
+      from the rule, marked estimated); the images' estimate counts in the
+      request-size checks.
+- [ ] Audit `image_included` per image per turn: hash, bytes, dimensions,
+      MIME type, provenance, session, task (D10).
+- [ ] Export (D11): Markdown adds the not-scanned sentence and lists each image
+      by hash, dimensions and provenance; JSON adds `imagesNotScanned` and the
+      references; neither contains bytes.
+- [ ] Tests (`tests/image_turn.rs` over `MockModelTransport`): a turn with an
+      image sends it and records the event and audit; a refused model fails
+      the turn with no request; a model switched to one without image support
+      after attaching fails rather than drops; a three-round turn carries the
+      image in every request; the next turn carries the placeholder and no
+      image part; the manifest row and the estimate; export in both formats;
+      no base64 in the session log, audit log or export.
+
+Files: `crates/workspace-engine/src/{chat/,context_manager.rs,session.rs}` and
+tests.
+Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`;
+`cargo nextest run -p workspace-engine --test image_turn`;
+`cargo nextest run -p workspace-engine` (the crate);
+`cargo run -p eval-harness -- run --tier deterministic`.
+
+## Task 6 · Shell routes (req 1, 2, 3; D5, D9)
+
+- [ ] `POST /api/image` with raw bytes (pasted images): rejects a
+      `Content-Length` over O2's input cap before reading the body; normalises
+      and stores; returns the `ImageRef`, the original dimensions and the
+      estimate for the active model.
+- [ ] `POST /api/image-from-path` (picker and drop): a local absolute path,
+      read once, same normalisation.
+- [ ] `POST /api/image-from-diagnostic`: session, diagnostic and artifact
+      index; resolves the artifact with `web_diagnostic_artifact_path`'s
+      containment rule and stores it as `AgentCaptured`.
+- [ ] `GET /api/image?hash=…`: serves a stored image by validated hash with
+      its stored MIME type.
+- [ ] Image permission for the active provider and model, in the payload the
+      composer already reads for model settings or as its own route, with the
+      refusal reason.
+- [ ] The turn routes accept `images` (newline-joined hashes) and resolve each
+      through the store; an unknown hash fails the request.
+- [ ] Tests (`ds/src/tests.rs` or a new test file): each route's happy path; a
+      URL given to the path route refused; an oversize upload refused without
+      reading the body; a non-image refused by type; a diagnostic artifact
+      outside `web-diagnostics/` refused; an unknown hash refused by the turn
+      route; the permission payload for allowed and refused models.
+
+Files: `crates/desktop-shell/src/{routes.rs,turn_api.rs,http.rs,browser_diagnostics.rs}`,
+a new `crates/desktop-shell/src/image_api.rs`, tests.
+Checks: `cargo clippy -p desktop-shell --all-targets --locked -- -D warnings`;
+`cargo nextest run -p desktop-shell`.
+
+## Task 7 · Desktop: attach, paste, drop, preview and screenshot inclusion (req 1, 2, 4, 5, 6; D6, D9; O6)
+
+- [ ] Attach popover: **Add image** beside **Add file**, disabled with the
+      refusal reason as its tooltip when images are not allowed; the native
+      picker filtered to the four formats.
+- [ ] Paste into the composer: an image on the clipboard goes to
+      `/api/image`; text paste is unchanged.
+- [ ] Drop: image files go to `/api/image-from-path` (D9); other files are
+      pinned as today; an image dropped while not allowed shows why and is not
+      pinned.
+- [ ] Attachment chips: thumbnail, dimensions (and "downscaled from W×H"),
+      estimated tokens marked estimated, provenance, remove; clicking opens the
+      full-size viewer. Re-checked when the model changes, with the send
+      button disabled and the reason shown while an attachment is not allowed.
+- [ ] First-use notice (O6) before the first image is attached, stating that
+      Damaian cannot scan images for secrets; remembered as O6 decides.
+- [ ] Diagnostic card: a screenshot opens the full-size viewer, which alone
+      offers **Include in next message** (O6, D6).
+- [ ] Transcript: user messages with images show thumbnails served by
+      `/api/image`, opening full size, with **Include again** (O4).
+- [ ] Inspector: the image rows from Task 5, marked estimated.
+- [ ] Checked in the running app per Global constraints: paste, drop and picker
+      with an allowed mock provider; the refused state; a screenshot included
+      from a diagnostic card. Record what was checked in the progress row.
+
+Files: `crates/desktop-shell/static/{app.js,index.html,style.css}`.
+Checks: `node --check crates/desktop-shell/static/app.js`; `npm run lint:web`;
+the manual inspection above.
+
+## Task 8 · Documentation of the limitation and the keys (req 5, 7)
+
+- [ ] `docs/USER_GUIDE.md`: attaching images, which models accept them and how
+      to find out (the probe), the cost shown, and in plain words that images
+      are not scanned for secrets and that agent screenshots are sent only when
+      the user includes them.
+- [ ] `docs/TROUBLESHOOTING.md`: "Add image is disabled", "the turn failed
+      because the model does not accept images", where images are stored, and
+      the redaction limitation.
+- [ ] `docs/CONFIGURATION.md`: `supports_image_input` and `image_token_rule`,
+      including that repository configuration cannot set them.
+
+Files: `docs/{USER_GUIDE.md,TROUBLESHOOTING.md,CONFIGURATION.md}`.
+Checks: `typos`; `npm run specs:check -- --strict`.
+
+## Task 9 · Live run, calibration and close-out (req 3, 4; O5)
+
+- [ ] The owner runs the ignored live probe test and the desktop flow against
+      O5's provider: paste a synthetic image and ask about it; include a
+      diagnostic screenshot. Record provider, model, outcome and the
+      calibration figures in proposal §7, and whether the O3 rule matched the
+      measurement within a quarter; if not, record the rule to declare for that
+      model.
+- [ ] Close-out per AGENTS.md "When a spec becomes Done": this spec's status
+      lines, README row and **What to build next**, `Depends on:` lines naming
+      #54, CHANGELOG `Unreleased`, `npm run specs:check -- --strict`, and the
+      CI record once the Quality workflow is green.
+
+Files: `docs/specs/54_image_input/`, `docs/specs/README.md`, `CHANGELOG.md`,
+`docs/specs/117_provider_capability_validation/` (its §5.8 notes).
+Checks: the ignored live tests run by hand; `scripts/quality-gate.sh fmt node lint typos deny`;
+`npm run specs:check -- --strict`; the full gate on CI.

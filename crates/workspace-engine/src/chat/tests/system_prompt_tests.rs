@@ -95,3 +95,36 @@ fn a_mode_change_does_not_alter_the_prompt_outside_the_command_paragraph() {
         );
     }
 }
+
+/// Spec 118 §5.5, O3: the skill sentence is sent only when a skill is active.
+/// With no skill the prompt is byte-identical to the one before skills existed.
+#[test]
+fn the_skill_sentence_is_added_only_when_a_skill_is_active() {
+    for mode in [
+        SessionMode::Ask,
+        SessionMode::Plan,
+        SessionMode::Code,
+        SessionMode::Review,
+    ] {
+        let options = ChatTurnOptions {
+            synchronous_user_present: true,
+            question_route_available: true,
+            ..ChatTurnOptions::default()
+        };
+        assert_eq!(
+            system_prompt_for_session(mode, &options, false, "/bin/zsh"),
+            system_prompt(mode, true, "/bin/zsh"),
+            "{mode:?}: no skill must change nothing"
+        );
+
+        let with_skill = ChatTurnOptions {
+            skill: Some("code-review".to_string()),
+            ..options
+        };
+        let prompt = system_prompt_for_session(mode, &with_skill, false, "/bin/zsh");
+        assert!(
+            prompt.ends_with(crate::skills::SKILL_INSTRUCTION_PARAGRAPH),
+            "{mode:?}: {prompt}"
+        );
+    }
+}

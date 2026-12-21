@@ -756,7 +756,7 @@ fn offered_tools_with(
 ) -> Vec<String> {
     let engine = engine_for(repo, cap);
     let mut warm = MockModelAdapter::new("Ready.");
-    let session = turn_with_options(&engine, repo, None, options, &mut warm)
+    let session = turn_with_options(&engine, repo, None, options.clone(), &mut warm)
         .session
         .id;
     engine

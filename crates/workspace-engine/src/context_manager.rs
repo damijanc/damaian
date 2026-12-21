@@ -271,6 +271,8 @@ pub enum ContextKind {
     AgentInstruction,
     ProjectRule,
     HookContext,
+    /// The instructions of a skill selected for this task (spec 118 §5.5).
+    SkillInstruction,
     RepositoryMap,
     Symbols,
     RetrievedFile,
@@ -290,6 +292,7 @@ impl ContextKind {
             Self::AgentInstruction => "agent_instruction",
             Self::ProjectRule => "project_rule",
             Self::HookContext => "hook_context",
+            Self::SkillInstruction => "skill_instruction",
             Self::RepositoryMap => "repository_map",
             Self::Symbols => "symbols",
             Self::RetrievedFile => "retrieved_file",
@@ -309,7 +312,9 @@ impl ContextKind {
     pub fn category(self) -> ContextCategory {
         match self {
             Self::UserPrompt => ContextCategory::Required,
-            Self::AgentInstruction | Self::ProjectRule => ContextCategory::Instructions,
+            Self::AgentInstruction | Self::ProjectRule | Self::SkillInstruction => {
+                ContextCategory::Instructions
+            }
             Self::HookContext => ContextCategory::HookContext,
             Self::Pinned => ContextCategory::Pinned,
             Self::PlanState => ContextCategory::PlanState,
@@ -1478,6 +1483,18 @@ impl ContextManager {
     }
 
     pub fn build_context(&self, request: ContextRequest<'_>) -> Result<ContextPlan> {
+        self.build_context_with_skill(request, None)
+    }
+
+    /// [`Self::build_context`] with one selected skill's instructions added as
+    /// a `skill_instruction` item in the `Instructions` category (spec 118
+    /// §5.5, D8). The text is redacted and charged like every other item; no
+    /// category or share changes.
+    pub fn build_context_with_skill(
+        &self,
+        request: ContextRequest<'_>,
+        skill: Option<&crate::skills::SelectedSkill>,
+    ) -> Result<ContextPlan> {
         let ContextRequest {
             repository_root,
             repository_id,
@@ -1646,6 +1663,26 @@ impl ContextManager {
                 repository_map.as_ref(),
                 false,
                 restriction,
+            );
+        }
+
+        // A selected skill's instructions (spec 118 §5.5). They rank with
+        // `AGENTS.md` in the `Instructions` category and after the repository
+        // rule files, so the more specific skill text reads after the broader
+        // instructions. `add_text` redacts and charges them; the label carries
+        // the name and short hash so the panel and the prompt name the same
+        // package.
+        if let Some(skill) = skill {
+            push_text(
+                &mut pending,
+                add_text(
+                    &self.scanner,
+                    ContextKind::SkillInstruction,
+                    Some(skill.label()),
+                    None,
+                    None,
+                    &skill.instructions,
+                ),
             );
         }
 
@@ -2909,6 +2946,7 @@ mod tests {
             (ContextKind::AgentInstruction, "agent_instruction"),
             (ContextKind::ProjectRule, "project_rule"),
             (ContextKind::HookContext, "hook_context"),
+            (ContextKind::SkillInstruction, "skill_instruction"),
             (ContextKind::RepositoryMap, "repository_map"),
             (ContextKind::Symbols, "symbols"),
             (ContextKind::RetrievedFile, "retrieved_file"),

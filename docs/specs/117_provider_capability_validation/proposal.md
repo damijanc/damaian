@@ -15,8 +15,8 @@ outstanding, which this spec's Task 8 takes); [#26](../26_context_assembly/propo
 2026-10-25). **Nothing here is unbuilt, so this spec is ready to start.**
 Everything else named below is a cross-reference, not a prerequisite.
 Related implementation specs:
-[`54_image_input.md`](../54_image_input.md) (blocked on this spec; §5.8 names
-exactly what it needs from it),
+[`54_image_input`](../54_image_input/proposal.md) (needed this spec's Tasks 1–2,
+which are Done; §5.8 names exactly what it needs from it),
 [`49_prompt_cache_accounting_and_reuse/proposal.md`](../49_prompt_cache_accounting_and_reuse/proposal.md)
 (Done 2026-12-04 with its reuse slice withdrawn; it no longer depends on
 this spec, see §5.8),
@@ -180,7 +180,7 @@ on top of it, and the failure is always discovered by a user, mid-task.
   read from metadata endpoints or left unknown. The one exception is the
   Ollama truncation check on a loopback endpoint, which is free.
 - **Image input.** The probe gains an image step only through
-  [#54](../54_image_input.md), which owns `supports_image_input` and the image
+  [#54](../54_image_input/proposal.md), which owns `supports_image_input` and the image
   request shape (§5.8).
 - **Structured JSON output (`response_format`).** Damaian never sends it, so
   probing it would measure a capability nothing uses.

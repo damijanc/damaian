@@ -203,7 +203,7 @@ impl ChatOrchestrator {
             pending.plan_reminder_sent,
             model_adapter,
             sink,
-            pending.turn_options,
+            pending.turn_options.clone(),
             segment_pause.as_ref(),
         )?;
         if pending.turn_options.verification_turn {

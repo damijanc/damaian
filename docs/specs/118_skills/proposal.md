@@ -1,6 +1,6 @@
 # Feature Spec: Skills
 
-Status: In progress (specified 2026-12-04 as a folder spec, started 2026-12-04; Tasks 1–2 of eight in [tasks.md](tasks.md))
+Status: In progress (specified 2026-12-04 as a folder spec, started 2026-12-04; Tasks 1–3 of eight in [tasks.md](tasks.md))
 Order: 118 of 118
 Plan: `docs/PLAN/04_phase_4_customization_and_extensibility.md`, Phase 4, Work
 Package 1, "Skills" (Should). That directory is local-only and not committed,

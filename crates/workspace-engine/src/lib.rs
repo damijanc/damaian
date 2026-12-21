@@ -328,10 +328,13 @@ pub use session::{
 };
 pub use skills::{
     ALLOWED_TOOLS_NOTE, DeclaredNeeds, InvalidSkill, MemoryNeed, NetworkNeed,
-    SKILL_PACKAGES_PER_LOCATION_LIMIT, SkillListing, SkillManifest, SkillPackage,
-    SkillReviewDecision, SkillSource, SkillState, add_user_skill, is_valid_skill_name, list_skills,
-    load_package, rehash, remove_user_skill, resolve_package_file, review_skill, set_skill_enabled,
-    skill_needs_hash, skill_package_hash,
+    SKILL_INSTRUCTION_MAX_TOKENS, SKILL_INSTRUCTION_PARAGRAPH, SKILL_PACKAGES_PER_LOCATION_LIMIT,
+    SelectedBy, SelectedSkill, SkillListing, SkillManifest, SkillPackage, SkillRefusal,
+    SkillRefusalReason, SkillRefusalRecord, SkillReviewDecision, SkillSelection, SkillSource,
+    SkillState, add_user_skill, audit_skill_refused, audit_skill_selected,
+    instructions_close_own_block, is_valid_skill_name, list_skills, load_package, rehash,
+    remove_user_skill, resolve_package_file, review_skill, select_skill, set_skill_enabled,
+    short_hash, skill_instruction_closing_delimiter, skill_needs_hash, skill_package_hash,
 };
 pub use stagnation::{
     RepairStall, RepairStallReason, detect_repair_stall, proposed_patch_digest, repair_state_entry,

@@ -642,25 +642,82 @@ impl EditOrchestrator {
         } else {
             self.session_store.context_restriction(origin_session_id)?
         };
-        let context = match self.context_manager.build_context(ContextRequest {
-            repository_root: repository_root.as_ref(),
-            repository_id: &index.repository_id,
-            task_id: &task.id,
-            prompt,
-            index: Some(&index),
-            explicit_paths,
-            limit: self.config.context_token_budget(),
-            window: self.config.context_window(),
-            hook_context: &hook_context,
-            // A one-shot edit has no turn whose plan it could carry.
-            plan: None,
-            pinned: &context_pins,
-            restriction: context_restriction.as_deref(),
-            conversation_summary: None,
-            external_references: &[],
-            // A one-shot edit has no turn to recall for (spec 30 C5).
-            memory: &[],
-        }) {
+        // Spec 118 §5.5, D15: an edit proposed within a task with an active
+        // skill gets the same `skill_instruction` item and prompt sentence.
+        // The skill is re-selected against the current package, so a file
+        // changed since the user selected it is dropped rather than followed
+        // under an old review.
+        let skill = if origin_session_id.is_empty() {
+            None
+        } else {
+            let origin_mode = self.session_store.session_mode(origin_session_id);
+            let latest_task = self
+                .session_store
+                .read_tasks(origin_session_id)?
+                .last()
+                .map(|task| task.id.clone());
+            match latest_task {
+                Some(origin_task_id) => {
+                    match self
+                        .session_store
+                        .selected_skill_for_task_chain(origin_session_id, &origin_task_id)?
+                    {
+                        Some(selection) => match crate::skills::select_skill(
+                            &self.config,
+                            repository_root.as_ref(),
+                            origin_mode,
+                            &selection.name,
+                            selection.selected_by,
+                        ) {
+                            Ok(selected) => {
+                                let record = selected.selection(&task.id);
+                                self.session_store
+                                    .record_skill_selected(&session.id, &record)?;
+                                crate::skills::audit_skill_selected(&self.audit_log, &record)?;
+                                Some(selected)
+                            }
+                            Err(refusal) => {
+                                self.session_store.record_skill_refused(
+                                    &session.id,
+                                    &task.id,
+                                    &refusal,
+                                )?;
+                                crate::skills::audit_skill_refused(
+                                    &self.audit_log,
+                                    &refusal,
+                                    &task.id,
+                                )?;
+                                None
+                            }
+                        },
+                        None => None,
+                    }
+                }
+                None => None,
+            }
+        };
+        let context = match self.context_manager.build_context_with_skill(
+            ContextRequest {
+                repository_root: repository_root.as_ref(),
+                repository_id: &index.repository_id,
+                task_id: &task.id,
+                prompt,
+                index: Some(&index),
+                explicit_paths,
+                limit: self.config.context_token_budget(),
+                window: self.config.context_window(),
+                hook_context: &hook_context,
+                // A one-shot edit has no turn whose plan it could carry.
+                plan: None,
+                pinned: &context_pins,
+                restriction: context_restriction.as_deref(),
+                conversation_summary: None,
+                external_references: &[],
+                // A one-shot edit has no turn to recall for (spec 30 C5).
+                memory: &[],
+            },
+            skill.as_ref(),
+        ) {
             Ok(context) => context,
             // A required prompt that cannot fit is the user's to see, and the
             // edit task is marked failed like any other pre-model error.
@@ -672,7 +729,7 @@ impl EditOrchestrator {
             .session_store
             .task_protected_paths(&session.id, &task.id)?;
         let mut messages = vec![
-            ModelMessage::system(edit_system_prompt()),
+            ModelMessage::system(edit_system_prompt(skill.is_some())),
             ModelMessage::user(build_edit_prompt(&context)),
         ];
         apply_protected_paths_reminder(&mut messages, &active_protected, &self.scanner);
@@ -1696,10 +1753,18 @@ pub fn patch_hunk_summary(patch: &ProposedPatch) -> String {
     output
 }
 
-fn edit_system_prompt() -> String {
-    format!(
+fn edit_system_prompt(skill_active: bool) -> String {
+    let mut prompt = format!(
         "You are a coding assistant that proposes edits only. Follow repository context sections named `agent_instruction` when they apply; more specific nested AGENTS.md instructions override broader ones, while the user's request and Damaian's safety policy take precedence. Return exactly this format:\n{EDIT_FORMAT_HEADER}\nSUMMARY: short summary\nFILE: relative/path.ext\nSTATUS: modified\nCONTENT:\nfull replacement file content\nEND_FILE\nEND_PATCH\nDo not include Markdown fences. Do not include secrets. Use repository-relative paths only."
-    )
+    );
+    // Spec 118 §5.5, D15: the same sentence the chat prompt gets, only when a
+    // skill is active. With no skill the edit prompt is byte-identical to
+    // today's.
+    if skill_active {
+        prompt.push_str("\n\n");
+        prompt.push_str(crate::skills::SKILL_INSTRUCTION_PARAGRAPH);
+    }
+    prompt
 }
 
 fn build_edit_prompt(plan: &ContextPlan) -> String {
