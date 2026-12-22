@@ -674,6 +674,15 @@ impl EditOrchestrator {
                                 self.session_store
                                     .record_skill_selected(&session.id, &record)?;
                                 crate::skills::audit_skill_selected(&self.audit_log, &record)?;
+                                for notice in &selected.need_notices {
+                                    self.session_store.append_message_with_kind(
+                                        &session.id,
+                                        Some(&task.id),
+                                        "assistant",
+                                        &notice.message,
+                                        Some(crate::session::message_kind::SKILL_REFUSED),
+                                    )?;
+                                }
                                 Some(selected)
                             }
                             Err(refusal) => {

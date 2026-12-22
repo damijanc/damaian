@@ -533,13 +533,18 @@ pub fn conversation_tokens(view: &ConversationView) -> usize {
 /// a person or the model wrote. These render as system lines and are skipped by
 /// the prompt and the window.
 fn is_engine_notice(kind: Option<&str>) -> bool {
-    matches!(kind, Some("plan_reminder" | "memory_refusal"))
+    matches!(
+        kind,
+        Some("plan_reminder" | "memory_refusal" | crate::session::message_kind::SKILL_REFUSED)
+    )
 }
 
 /// The messages a request may send from the conversation: everything except
 /// the engine's own lines — the plan reminder, which is a nudge rather than the
-/// user's words (spec 66 `context.md` D10), and a memory refusal notice
-/// (spec 29 §5.5).
+/// user's words (spec 66 `context.md` D10), a memory refusal notice
+/// (spec 29 §5.5), and a skill's declared-need notice (spec 118 §5.6), which
+/// reaches the model in the tool result or context item of its own turn and
+/// would be stale in any later one.
 ///
 /// One definition, used by the prompt and by the shell's boundary counts, so
 /// the marker cannot report a different window from the one the model got.

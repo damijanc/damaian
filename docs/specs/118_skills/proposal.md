@@ -1,6 +1,6 @@
 # Feature Spec: Skills
 
-Status: In progress (specified 2026-12-04 as a folder spec, started 2026-12-04; Tasks 1–3 of eight in [tasks.md](tasks.md))
+Status: In progress (specified 2026-12-04 as a folder spec, started 2026-12-04; Tasks 1–4 of eight in [tasks.md](tasks.md))
 Order: 118 of 118
 Plan: `docs/PLAN/04_phase_4_customization_and_extensibility.md`, Phase 4, Work
 Package 1, "Skills" (Should). That directory is local-only and not committed,
@@ -343,7 +343,8 @@ Both call one engine function, `select_skill`, which:
 A selected skill stays active for the rest of the task, including its
 continuation turns, and ends with the task. Its name and hash are stored with
 the task, so a continuation re-checks the hash and drops the skill, visibly, if
-it changed.
+it changed. A skill the model loads does not replace one the user selected, and
+a refused `use_skill` call drops only the skill it names.
 
 `use_skill { name, file, offset }` with a `file` returns one bundled file
 instead, redacted, 32 KiB at a time from a line `offset`. The path is resolved
@@ -420,7 +421,8 @@ each need is checked against what the turn may do:
 Each refused need becomes one status row in the conversation: "Skill
 code-review asks for `run_command`; Review mode refuses it." The turn goes on.
 The model is told in the same words in the tool result or the context item, so
-it does not plan around a tool it cannot use. When the model later calls a
+it does not plan around a tool it cannot use. The row itself is an engine line:
+it is not sent as conversation in later turns. When the model later calls a
 refused tool, the existing refusal answers it as today.
 
 ### 5.7 Scripts

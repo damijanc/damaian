@@ -463,6 +463,7 @@ impl ChatOrchestrator {
                     self.session_store
                         .record_skill_selected(&session.id, &selection)?;
                     crate::skills::audit_skill_selected(&self.audit_log, &selection)?;
+                    self.record_declared_need_notices(&session.id, &task.id, &selected)?;
                     options.skill = Some(selected.name.clone());
                     selected_skill = Some(selected);
                 }
@@ -568,6 +569,8 @@ impl ChatOrchestrator {
             ModelMessage::user(model_prompt),
         ];
         note_turn_overhead(&mut context.manifest, &prompt_conversation, &messages);
+        context.manifest.skill_catalogue_tokens =
+            self.skill_catalogue_tokens(repository_root, mode);
         sink.context(&context.manifest);
 
         // The one interruption point between assembly and sending (spec 27

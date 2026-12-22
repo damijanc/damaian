@@ -734,6 +734,12 @@ pub mod message_kind {
     /// How a pull-request card was closed (spec 37 D15): the next turn reads
     /// the outcome here, because the turn that proposed it is not resumed.
     pub const PULL_REQUEST_OUTCOME: &str = "pull_request_outcome";
+    /// A skill was selected for the task (spec 118 §5.8); the session event of
+    /// the same name carries the identity.
+    pub const SKILL_SELECTED: &str = "skill_selected";
+    /// A skill, or one of its declared needs, was refused (spec 118 §5.6,
+    /// §5.8). The row's text says which.
+    pub const SKILL_REFUSED: &str = "skill_refused";
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -748,7 +754,8 @@ pub struct ChatMessage {
     /// `"memory_refusal"` (spec 29 §5.5), the plain reason an explicit
     /// "remember that…" became no proposal, and `"protected_path_refusal"`
     /// (spec 98), the reason a prompt's protected-path wording was not
-    /// recorded. These render as system lines and must not seed the next turn
+    /// recorded, and `"skill_refused"` (spec 118 §5.6), a skill's declared need
+    /// the turn cannot meet. These render as system lines and must not seed the next turn
     /// as the user's or the assistant's words.
     ///
     /// Spec 116 requirement 12 adds the engine's status lines, the
@@ -4319,8 +4326,10 @@ impl SessionStore {
     /// A new task starts with no skill. Only a task connected to an earlier one
     /// by a continuation edge (`plan_resumed` or a verification) inherits the
     /// selection; a new user-started task in the same session inherits
-    /// nothing. A later `skill_refused` in the chain clears it, so a dropped
-    /// skill is not resurrected by a further continuation.
+    /// nothing. A later `skill_refused` for the same skill clears it, so a
+    /// dropped skill is not resurrected by a further continuation; a refusal
+    /// of another name, such as a wrong name from the model, leaves it alone.
+    /// A skill the model loads never replaces one the user chose (D11).
     pub fn selected_skill_for_task_chain(
         &self,
         session_id: &str,
@@ -4344,14 +4353,54 @@ impl SessionStore {
                     if let Ok(selection) = serde_json::from_value::<crate::skills::SkillSelection>(
                         event.payload.clone(),
                     ) {
-                        selected = Some(selection);
+                        let keeps_the_users_choice = selection.selected_by
+                            == crate::skills::SelectedBy::Model
+                            && selected.as_ref().is_some_and(|current| {
+                                current.selected_by == crate::skills::SelectedBy::User
+                            });
+                        if !keeps_the_users_choice {
+                            selected = Some(selection);
+                        }
                     }
                 }
-                "skill_refused" => selected = None,
+                "skill_refused"
+                    if selected.as_ref().is_some_and(|current| {
+                        event.text("name") == Some(current.name.clone())
+                    }) =>
+                {
+                    selected = None;
+                }
                 _ => {}
             }
         }
         Ok(selected)
+    }
+
+    /// Whether the task's latest record for this skill is already a selection
+    /// of the same package, so reading its bundled files one by one does not
+    /// repeat the record and its status rows.
+    pub fn skill_selection_is_recorded(
+        &self,
+        session_id: &str,
+        selection: &crate::skills::SkillSelection,
+    ) -> Result<bool> {
+        let Ok(content) = fs::read_to_string(self.session_log_path(session_id)) else {
+            return Ok(false);
+        };
+        let latest = active_events(&content).into_iter().rfind(|event| {
+            matches!(
+                event.event_type.as_str(),
+                "skill_selected" | "skill_refused"
+            ) && event.text("taskId").as_deref() == Some(selection.task_id.as_str())
+                && event.text("name").as_deref() == Some(selection.name.as_str())
+        });
+        Ok(latest.is_some_and(|event| {
+            event.event_type == "skill_selected"
+                && serde_json::from_value::<crate::skills::SkillSelection>(event.payload.clone())
+                    .is_ok_and(|recorded| {
+                        recorded.source == selection.source && recorded.hash == selection.hash
+                    })
+        }))
     }
 
     /// Every decision this task recorded, in log order. The caller filters by

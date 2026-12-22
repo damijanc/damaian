@@ -327,14 +327,18 @@ pub use session::{
     WorkerRecord, WorkerReturn, validate_plan_approval,
 };
 pub use skills::{
-    ALLOWED_TOOLS_NOTE, DeclaredNeeds, InvalidSkill, MemoryNeed, NetworkNeed,
-    SKILL_INSTRUCTION_MAX_TOKENS, SKILL_INSTRUCTION_PARAGRAPH, SKILL_PACKAGES_PER_LOCATION_LIMIT,
-    SelectedBy, SelectedSkill, SkillListing, SkillManifest, SkillPackage, SkillRefusal,
-    SkillRefusalReason, SkillRefusalRecord, SkillReviewDecision, SkillSelection, SkillSource,
-    SkillState, add_user_skill, audit_skill_refused, audit_skill_selected,
-    instructions_close_own_block, is_valid_skill_name, list_skills, load_package, rehash,
-    remove_user_skill, resolve_package_file, review_skill, select_skill, set_skill_enabled,
-    short_hash, skill_instruction_closing_delimiter, skill_needs_hash, skill_package_hash,
+    ALLOWED_TOOLS_NOTE, DeclaredNeedNotice, DeclaredNeeds, InvalidSkill, MemoryNeed, NetworkNeed,
+    SKILL_BUNDLED_FILE_MAX_BYTES, SKILL_CATALOGUE_DESCRIPTION_MAX_CHARS, SKILL_CATALOGUE_INTRO,
+    SKILL_CATALOGUE_MAX_ENTRIES, SKILL_CATALOGUE_MAX_TOKENS, SKILL_INSTRUCTION_MAX_TOKENS,
+    SKILL_INSTRUCTION_PARAGRAPH, SKILL_PACKAGES_PER_LOCATION_LIMIT, SelectedBy, SelectedSkill,
+    SkillCatalogue, SkillCatalogueEntry, SkillFileRead, SkillListing, SkillManifest, SkillPackage,
+    SkillRefusal, SkillRefusalReason, SkillRefusalRecord, SkillReviewDecision, SkillSelection,
+    SkillSource, SkillState, add_user_skill, audit_skill_refused, audit_skill_selected,
+    instructions_close_own_block, is_valid_skill_name, list_skills, load_package,
+    read_selected_skill_file, rehash, remove_user_skill, render_skill_instruction_block,
+    resolve_package_file, review_skill, select_skill, set_skill_enabled, short_hash,
+    shorten_catalogue_description, skill_catalogue, skill_instruction_closing_delimiter,
+    skill_needs_hash, skill_package_hash,
 };
 pub use stagnation::{
     RepairStall, RepairStallReason, detect_repair_stall, proposed_patch_digest, repair_state_entry,

@@ -91,7 +91,7 @@ pub(crate) enum ProfileLimit {
 }
 
 impl ProfileLimit {
-    fn setting(self) -> String {
+    pub(crate) fn setting(self) -> String {
         match self {
             Self::FileEdits => "allow_file_edits=false".to_string(),
             Self::CommandAccess(access) => format!("command_access={}", access.as_str()),
@@ -181,7 +181,10 @@ pub(crate) fn profile_permits(
         // authorises anything.
         | ToolAction::AskUser(_)
         | ToolAction::TurnNotes { .. }
-        | ToolAction::ProposeMemory { .. } => None,
+        | ToolAction::ProposeMemory { .. }
+        // Spec 118 §5.4: loading a skill reads text the user enabled; it
+        // grants nothing, so no capability key covers it.
+        | ToolAction::UseSkill { .. } => None,
         // Spec 51: no capability key covers a fetch. Mode is the gate (Code
         // only), and the host allowlist is the user's, already folded into the
         // effective config — a profile may remove the tool by leaving Code, not
@@ -282,7 +285,11 @@ pub(crate) fn mode_permits(
         ToolAction::AskUser(_)
         | ToolAction::TurnNotes { .. }
         | ToolAction::ProposeMemory { .. }
-        | ToolAction::McpToolSearch { .. } => Permission::Allowed,
+        | ToolAction::McpToolSearch { .. }
+        // Spec 118 §5.4: `use_skill` only reads a skill's text or one bundled
+        // file inside the package; it is allowed in every mode, like
+        // `mcp_tool_search`.
+        | ToolAction::UseSkill { .. } => Permission::Allowed,
 
         ToolAction::ProposePatch(_) | ToolAction::EditFile { .. } => {
             if mode == Code {

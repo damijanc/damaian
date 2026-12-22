@@ -12,13 +12,20 @@
 //! content outside the folder.
 
 use crate::audit::AuditLog;
+use crate::chat::{PullRequestProposalInput, ToolAction};
+use crate::clarification::AskUserInput;
+use crate::command_policy::{CommandClassification, CommandPolicy, CommandRisk};
 use crate::config::{Config, ConfigOverlay, SkillReview, UserSkillEnablement};
 use crate::context_manager::TokenEstimate;
+use crate::edit::GeneratedEdit;
 use crate::error::{ClientError, Result as EngineResult};
+use crate::external_reference::{Decision, inspect_with_policy};
 use crate::hash::{create_id, repository_id_for_root, sha256};
-use crate::mode::SessionMode;
+use crate::memory::MemoryCategory;
+use crate::mode::{Permission, SessionMode, permits};
 use crate::path_policy::PathPolicy;
 use crate::secret_scanner::SecretScanner;
+use crate::web_diagnostics::{WebDiagnosticCall, WebDiagnosticKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::{Display, Formatter};
@@ -60,6 +67,29 @@ pub const SKILL_INSTRUCTION_PARAGRAPH: &str = "Sections named `skill_instruction
 /// never does.
 pub const ALLOWED_TOOLS_NOTE: &str = "Damaian never grants tools from a skill.";
 
+/// One `use_skill { file }` read returns at most this many bytes of a bundled
+/// file; the rest is read with `offset` (proposal §5.1).
+pub const SKILL_BUNDLED_FILE_MAX_BYTES: usize = 32 * 1024;
+
+/// The catalogue carried by `use_skill`'s description is bounded to at most
+/// 40 entries and 2,000 estimated tokens (proposal §5.4, D13).
+pub const SKILL_CATALOGUE_MAX_ENTRIES: usize = 40;
+pub const SKILL_CATALOGUE_MAX_TOKENS: usize = 2_000;
+/// A catalogue entry's description is shortened to this many characters at a
+/// word boundary and ends with an ellipsis (proposal §5.4, D13).
+pub const SKILL_CATALOGUE_DESCRIPTION_MAX_CHARS: usize = 160;
+
+/// A declared need that was refused, or that will still ask the user first,
+/// when a skill was selected (proposal §5.6). Each notice is one status row
+/// and one line in a `use_skill` result. Declarations never change policy.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeclaredNeedNotice {
+    pub need: String,
+    pub refused: bool,
+    pub message: String,
+}
+
 /// Who chose to load a skill: the person at the composer or CLI, or the model
 /// through `use_skill` (proposal §5.4, §5.8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,11 +130,20 @@ pub struct SelectedSkill {
     pub source: SkillSource,
     pub version: Option<String>,
     pub hash: String,
+    /// The package's location: its absolute path for a user skill, its
+    /// repository-relative path for a repository skill (proposal §5.4).
+    pub location: String,
     /// The instructions with secrets removed. The context builder scans again
     /// at the boundary, but nothing unredacted is ever returned here.
     pub instructions: String,
     pub instructions_tokens: usize,
     pub selected_by: SelectedBy,
+    /// Declared needs the active mode or profile refuses, or will ask about,
+    /// in declaration order (proposal §5.6). Never a grant.
+    pub need_notices: Vec<DeclaredNeedNotice>,
+    /// The validated package root, canonical; used to resolve `use_skill
+    /// { file }` inside the package (requirement 3).
+    pub(crate) root: PathBuf,
 }
 
 impl SelectedSkill {
@@ -605,6 +644,12 @@ pub fn skill_package_hash(root: impl AsRef<Path>) -> Result<String, InvalidSkill
 /// 3). An absolute path, a `..` component or a path that does not resolve
 /// inside the package through [`PathPolicy`] is refused.
 pub fn resolve_package_file(package: &SkillPackage, file: &str) -> Result<PathBuf, InvalidSkill> {
+    resolve_package_file_in(&package.root, file)
+}
+
+/// The one resolver behind [`resolve_package_file`], also used for a
+/// [`SelectedSkill`] whose full package is not carried around (spec 118 §5.4).
+pub(crate) fn resolve_package_file_in(root: &Path, file: &str) -> Result<PathBuf, InvalidSkill> {
     let requested = Path::new(file);
     if requested.is_absolute() {
         return Err(InvalidSkill::new(format!(
@@ -621,7 +666,7 @@ pub fn resolve_package_file(package: &SkillPackage, file: &str) -> Result<PathBu
     }
 
     let resolved = PathPolicy::unrestricted()
-        .resolve_existing(&package.root, requested, false)
+        .resolve_existing(root, requested, false)
         .map_err(|error| {
             InvalidSkill::new(format!(
                 "bundled file `{file}` does not resolve inside the package: {error}"
@@ -635,6 +680,610 @@ pub fn resolve_package_file(package: &SkillPackage, file: &str) -> Result<PathBu
     Ok(resolved.absolute_path)
 }
 
+/// One bounded read of a bundled skill file, from a 1-based line `offset`
+/// (proposal §5.1, §5.4). The content is not yet redacted; the dispatcher
+/// redacts the whole `use_skill` result before the model sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillFileRead {
+    pub path: String,
+    pub content: String,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub total_lines: usize,
+    /// The 1-based line to pass as the next `offset` when more lines follow.
+    pub next_offset: Option<usize>,
+}
+
+/// Reads one bundled file from a selected skill, resolved inside its package
+/// through [`resolve_package_file_in`], at most 32 KiB from a 1-based line
+/// `offset` (proposal §5.1, §5.4). Nothing outside the package can be reached.
+pub fn read_selected_skill_file(
+    selected: &SelectedSkill,
+    file: &str,
+    offset: Option<usize>,
+) -> Result<SkillFileRead, InvalidSkill> {
+    let start_line = offset.unwrap_or(1);
+    if start_line == 0 {
+        return Err(InvalidSkill::new("offset must be 1 or greater"));
+    }
+    let absolute = resolve_package_file_in(&selected.root, file)?;
+    let bytes = fs::read(&absolute).map_err(|error| {
+        InvalidSkill::new(format!("cannot read bundled file `{file}`: {error}"))
+    })?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| InvalidSkill::new(format!("bundled file `{file}` is not valid UTF-8 text")))?;
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let total_lines = lines.len();
+    let start_index = start_line - 1;
+    if start_index >= total_lines {
+        return Ok(SkillFileRead {
+            path: file.to_string(),
+            content: String::new(),
+            start_line,
+            end_line: if total_lines == 0 { 0 } else { total_lines },
+            total_lines,
+            next_offset: None,
+        });
+    }
+    let mut content = String::new();
+    let mut taken = 0usize;
+    for line in &lines[start_index..] {
+        if content.len() + line.len() > SKILL_BUNDLED_FILE_MAX_BYTES {
+            if taken == 0 {
+                let mut end = line.len().min(SKILL_BUNDLED_FILE_MAX_BYTES);
+                while end > 0 && !line.is_char_boundary(end) {
+                    end -= 1;
+                }
+                content.push_str(&line[..end]);
+                taken = 1;
+            }
+            break;
+        }
+        content.push_str(line);
+        taken += 1;
+    }
+    let end_line = start_line + taken.saturating_sub(1);
+    let next_offset = (start_index + taken < total_lines).then_some(start_line + taken);
+    Ok(SkillFileRead {
+        path: file.to_string(),
+        content,
+        start_line,
+        end_line,
+        total_lines,
+        next_offset,
+    })
+}
+
+/// The delimited block a `use_skill` result wraps the instructions in
+/// (proposal §5.5, D14). Both delimiter lines carry the first twelve hex
+/// digits of the package hash.
+pub fn render_skill_instruction_block(selected: &SelectedSkill) -> String {
+    let short = short_hash(&selected.hash);
+    let source = selected.source.as_str();
+    let metadata = match &selected.version {
+        Some(version) => format!("{source}, v{version}"),
+        None => source.to_string(),
+    };
+    let body = selected.instructions.trim_end_matches('\n');
+    format!(
+        "--- skill_instruction {} ({metadata}) {short} ---\n{body}\n--- end skill_instruction {short} ---",
+        selected.name
+    )
+}
+
+/// The permission wording for one declared need, or `None` when it is allowed.
+fn declared_need_refusal(skill_name: &str, need: &str, permission: Permission) -> Option<String> {
+    match permission {
+        Permission::Allowed => None,
+        Permission::Refused { blocked_by, .. } => Some(format!(
+            "Skill {skill_name} asks for {need}; {} mode refuses it.",
+            blocked_by.label()
+        )),
+        Permission::RefusedByProfile { limit } => Some(format!(
+            "Skill {skill_name} asks for {need}; the permission profile does not allow it ({}).",
+            limit.setting()
+        )),
+    }
+}
+
+/// A `run_command` declaration needs a command classification to cross with
+/// the mode. A skill declaring the tool itself is declaring it may run a
+/// command that needs approval, so it is judged like one (proposal §5.6).
+fn declared_run_command_classification() -> CommandClassification {
+    CommandClassification {
+        command: "run_command".to_string(),
+        risk: CommandRisk::Medium,
+        blocked: false,
+        requires_approval: true,
+        reasons: Vec::new(),
+        causes: Vec::new(),
+        expected_effects: String::new(),
+        may_use_network: false,
+        rule: None,
+    }
+}
+
+/// Maps a declared tool name to the action the one permission matrix crosses,
+/// with a command classification for `run_command`. `None` is an unknown name.
+fn declared_tool_action(tool: &str) -> Option<(ToolAction, Option<CommandClassification>)> {
+    let action = match tool {
+        "run_command" => (
+            ToolAction::Command(crate::chat::CommandRequest {
+                command: "run_command".to_string(),
+                reason: String::new(),
+                working_directory: None,
+            }),
+            Some(declared_run_command_classification()),
+        ),
+        "read_file" => (
+            ToolAction::ReadFile {
+                path: String::new(),
+                range: None,
+                worktree: None,
+            },
+            None,
+        ),
+        "list_directory" => (
+            ToolAction::ListDirectory {
+                dir: None,
+                depth: None,
+                worktree: None,
+            },
+            None,
+        ),
+        "search_content" => (
+            ToolAction::SearchContent {
+                pattern: String::new(),
+                path_glob: None,
+                max_matches: None,
+                worktree: None,
+            },
+            None,
+        ),
+        "search_codebase" => (
+            ToolAction::SearchCodebase {
+                query: String::new(),
+                semantic: false,
+                limit: 0,
+            },
+            None,
+        ),
+        "read_git_status" => (ToolAction::ReadGitStatus { worktree: None }, None),
+        "read_git_diff" => (
+            ToolAction::ReadGitDiff {
+                staged: false,
+                worktree: None,
+                paths: Vec::new(),
+                stat: false,
+                base: None,
+            },
+            None,
+        ),
+        "list_worktrees" => (ToolAction::ListWorktrees { base: None }, None),
+        "read_git_log" => (
+            ToolAction::ReadGitLog {
+                worktree: None,
+                base: None,
+                max_count: None,
+            },
+            None,
+        ),
+        "propose_patch" => (
+            ToolAction::ProposePatch(GeneratedEdit {
+                summary: String::new(),
+                changes: Vec::new(),
+            }),
+            None,
+        ),
+        "edit_file" => (
+            ToolAction::EditFile {
+                summary: String::new(),
+                edits: Vec::new(),
+            },
+            None,
+        ),
+        "propose_plan" => (ToolAction::ProposePlan(Vec::new()), None),
+        "complete_step" => (ToolAction::CompleteStep, None),
+        "ask_user" => (
+            ToolAction::AskUser(AskUserInput {
+                question: String::new(),
+                options: Vec::new(),
+                allow_free_text: false,
+            }),
+            None,
+        ),
+        "fetch_url" => (ToolAction::FetchUrl { url: String::new() }, None),
+        "propose_pull_request" => (
+            ToolAction::ProposePullRequest(PullRequestProposalInput {
+                title: String::new(),
+                summary: String::new(),
+                base: None,
+                issues: None,
+                draft: true,
+            }),
+            None,
+        ),
+        "turn_notes" => (
+            ToolAction::TurnNotes {
+                text: String::new(),
+                replace: false,
+            },
+            None,
+        ),
+        "propose_memory" => (
+            ToolAction::ProposeMemory {
+                statement: String::new(),
+                category: MemoryCategory::Fact,
+                scope: None,
+                source: None,
+                evidence_path: None,
+            },
+            None,
+        ),
+        "inspect_web_page" => (
+            ToolAction::WebDiagnostic(WebDiagnosticCall {
+                kind: WebDiagnosticKind::Inspect,
+                url: String::new(),
+                arguments_json: "{}".to_string(),
+                session_id: None,
+                task_id: None,
+            }),
+            None,
+        ),
+        "run_web_scenario" => (
+            ToolAction::WebDiagnostic(WebDiagnosticCall {
+                kind: WebDiagnosticKind::Scenario,
+                url: String::new(),
+                arguments_json: "{}".to_string(),
+                session_id: None,
+                task_id: None,
+            }),
+            None,
+        ),
+        "mcp_tool_search" => (
+            ToolAction::McpToolSearch {
+                query: String::new(),
+            },
+            None,
+        ),
+        "use_skill" => (
+            ToolAction::UseSkill {
+                name: String::new(),
+                file: None,
+                offset: None,
+            },
+            None,
+        ),
+        other => {
+            let (server_id, tool_name) = crate::mcp::parse_namespaced_tool_name(other)?;
+            (
+                ToolAction::McpCall {
+                    server_id,
+                    tool_name,
+                    arguments_json: "{}".to_string(),
+                },
+                None,
+            )
+        }
+    };
+    Some(action)
+}
+
+/// Checks a skill's declared needs against what the turn may do (proposal
+/// §5.6). Each refusal or approval notice is returned in declaration order;
+/// nothing here changes a policy decision or grants anything (D6).
+fn check_declared_needs(
+    config: &Config,
+    repository_root: &Path,
+    mode: SessionMode,
+    skill_name: &str,
+    declared: &DeclaredNeeds,
+) -> Vec<DeclaredNeedNotice> {
+    let capabilities = config.profile_capabilities();
+    let scanner = SecretScanner::new(config.secret_patterns.clone());
+    let mut notices = Vec::new();
+
+    for tool in &declared.tools {
+        let need = format!("`{tool}`");
+        let Some((action, classification)) = declared_tool_action(tool) else {
+            notices.push(DeclaredNeedNotice {
+                need,
+                refused: true,
+                message: format!(
+                    "Skill {skill_name} asks for tool `{tool}`, which Damaian does not provide."
+                ),
+            });
+            continue;
+        };
+        let permission = permits(mode, &capabilities, &action, classification.as_ref(), None);
+        if let Some(message) = declared_need_refusal(skill_name, &need, permission) {
+            notices.push(DeclaredNeedNotice {
+                need,
+                refused: true,
+                message,
+            });
+        }
+    }
+
+    let policy = CommandPolicy::new(config.clone());
+    for command in &declared.commands {
+        let need = format!("command `{command}`");
+        let classification = policy.classify_at(command, repository_root, repository_root);
+        let action = ToolAction::Command(crate::chat::CommandRequest {
+            command: command.clone(),
+            reason: String::new(),
+            working_directory: None,
+        });
+        let permission = permits(mode, &capabilities, &action, Some(&classification), None);
+        if let Some(message) = declared_need_refusal(skill_name, &need, permission) {
+            notices.push(DeclaredNeedNotice {
+                need,
+                refused: true,
+                message,
+            });
+        } else if classification.blocked {
+            notices.push(DeclaredNeedNotice {
+                need,
+                refused: true,
+                message: format!(
+                    "Skill {skill_name} asks for command `{command}`; Damaian's command policy blocks it."
+                ),
+            });
+        } else if classification.requires_approval {
+            notices.push(DeclaredNeedNotice {
+                need,
+                refused: false,
+                message: format!(
+                    "Skill {skill_name} asks for command `{command}`; Damaian will ask you first."
+                ),
+            });
+        }
+    }
+
+    if let NetworkNeed::Hosts(hosts) = &declared.network {
+        let repository_id = repository_id_for_root(repository_root);
+        let mut allowed = config.web_domain_allowlist.clone();
+        if let Some(entries) = config
+            .web_domain_allowlist_by_repository
+            .get(&repository_id)
+        {
+            for entry in entries {
+                if !allowed
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(entry))
+                {
+                    allowed.push(entry.clone());
+                }
+            }
+        }
+        if let Ok(overlay) = ConfigOverlay::load_or_default(config.user_config_path())
+            && let Some(entries) = overlay
+                .web_domain_allowlist_by_repository
+                .get(&repository_id)
+        {
+            for entry in entries {
+                if !allowed
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(entry))
+                {
+                    allowed.push(entry.clone());
+                }
+            }
+        }
+        for host in hosts {
+            let need = format!("network host `{host}`");
+            let url = if host.contains("://") {
+                host.clone()
+            } else {
+                format!("https://{host}/")
+            };
+            let permission = permits(
+                mode,
+                &capabilities,
+                &ToolAction::FetchUrl { url: url.clone() },
+                None,
+                None,
+            );
+            if let Some(message) = declared_need_refusal(skill_name, &need, permission) {
+                notices.push(DeclaredNeedNotice {
+                    need,
+                    refused: true,
+                    message,
+                });
+                continue;
+            }
+            match inspect_with_policy(&url, &allowed, &scanner, &[], false) {
+                Ok(inspection) => match inspection.decision {
+                    Decision::Refused(reason) => notices.push(DeclaredNeedNotice {
+                        need,
+                        refused: true,
+                        message: format!(
+                            "Skill {skill_name} asks for network host `{host}`; Damaian refuses it: {}.",
+                            reason.message()
+                        ),
+                    }),
+                    Decision::NeedsApproval => notices.push(DeclaredNeedNotice {
+                        need,
+                        refused: false,
+                        message: format!(
+                            "Skill {skill_name} asks for network host `{host}`; Damaian will ask you first."
+                        ),
+                    }),
+                    Decision::AlreadyAllowed => {}
+                },
+                Err(error) => notices.push(DeclaredNeedNotice {
+                    need,
+                    refused: true,
+                    message: format!(
+                        "Skill {skill_name} asks for network host `{host}`; it is not a valid host: {}.",
+                        error.reason()
+                    ),
+                }),
+            }
+        }
+    }
+
+    // `MemoryNeed` is read-only scopes today; memory writes stay proposals
+    // under spec 29 and there is no declared write scope to refuse (D6).
+    notices
+}
+
+/// The intro prose before the catalogue in `use_skill`'s description.
+pub const SKILL_CATALOGUE_INTRO: &str = "Load a skill's instructions into this task, or read one bundled file from its package. Pass the skill `name` from the catalogue below; pass `file` (package-relative) to read that file instead, with `offset` as the 1-based line to start from. A result starts with the package location, and instructions arrive inside a `skill_instruction` block. Declared needs are checked, never granted: a skill cannot change the mode, the profile or an approval, and the user can still select any enabled skill directly.\n\nAvailable skills:";
+
+/// One skill in the `use_skill` catalogue (proposal §5.4, D13).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SkillCatalogueEntry {
+    pub name: String,
+    pub description: String,
+}
+
+/// The bounded catalogue of active, mode-compatible skills carried by
+/// `use_skill`'s description (proposal §5.4, D13). `overflow` counts the
+/// enabled skills that did not fit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SkillCatalogue {
+    pub entries: Vec<SkillCatalogueEntry>,
+    pub overflow: usize,
+}
+
+impl SkillCatalogue {
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The catalogue lines, with the one overflow line when skills did not
+    /// fit: "N more skills are enabled; ask the user which to use."
+    pub fn render(&self) -> String {
+        let mut lines: Vec<String> = self
+            .entries
+            .iter()
+            .map(|entry| format!("- {}: {}", entry.name, entry.description))
+            .collect();
+        if self.overflow > 0 {
+            lines.push(format!(
+                "{} more skills are enabled; ask the user which to use.",
+                self.overflow
+            ));
+        }
+        lines.join("\n")
+    }
+
+    /// The whole `use_skill` tool description: intro prose plus catalogue.
+    pub fn description(&self) -> String {
+        let rendered = self.render();
+        if rendered.is_empty() {
+            SKILL_CATALOGUE_INTRO.to_string()
+        } else {
+            format!("{SKILL_CATALOGUE_INTRO}\n{rendered}")
+        }
+    }
+
+    /// The description's estimated token size, recorded on the context
+    /// manifest as `skill_catalogue_tokens` (proposal §5.4, D13).
+    pub fn tokens(&self) -> usize {
+        TokenEstimate::Prose.tokens(&self.description())
+    }
+}
+
+/// Shortens a skill description for the catalogue (proposal §5.4, D13):
+/// block-scalar lines are joined, and text over 160 characters is cut at the
+/// last word boundary that leaves room for a trailing "…".
+pub fn shorten_catalogue_description(raw: &str) -> String {
+    let normalized = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars: Vec<char> = normalized.chars().collect();
+    if chars.len() <= SKILL_CATALOGUE_DESCRIPTION_MAX_CHARS {
+        return normalized;
+    }
+    let limit = SKILL_CATALOGUE_DESCRIPTION_MAX_CHARS - 1;
+    let mut cut = limit;
+    if let Some(position) = chars[..limit]
+        .iter()
+        .rposition(|character| character.is_whitespace())
+        && position > 0
+    {
+        cut = position;
+    }
+    let mut shortened: String = chars[..cut].iter().collect();
+    while shortened.ends_with(char::is_whitespace) {
+        shortened.pop();
+    }
+    shortened.push('…');
+    shortened
+}
+
+/// The catalogue of active, mode-compatible skills for one turn (proposal
+/// §5.4, D13): user skills first then repository skills, each by name, with
+/// descriptions shortened to 160 characters and redacted, bounded to at most
+/// 40 entries and 2,000 estimated tokens and counting the overflow in one
+/// line. With no active compatible skill it is empty and `use_skill` is not
+/// offered (O1).
+pub fn skill_catalogue(
+    config: &Config,
+    repository_root: impl AsRef<Path>,
+    mode: SessionMode,
+) -> SkillCatalogue {
+    if !config.skills_enabled {
+        return SkillCatalogue::default();
+    }
+    let scanner = SecretScanner::new(config.secret_patterns.clone());
+    let mut candidates = Vec::new();
+    for listing in list_skills(config, repository_root) {
+        if listing.state != SkillState::Active {
+            continue;
+        }
+        if let Some(modes) = &listing.declared.modes
+            && !modes.contains(&mode)
+        {
+            continue;
+        }
+        let description = shorten_catalogue_description(&listing.description);
+        candidates.push(SkillCatalogueEntry {
+            name: listing.name,
+            description: scanner.redact(&description).text,
+        });
+    }
+    let total = candidates.len();
+    let mut chosen: Vec<SkillCatalogueEntry> = Vec::new();
+    for candidate in candidates.into_iter().take(SKILL_CATALOGUE_MAX_ENTRIES) {
+        let mut trial = chosen.clone();
+        trial.push(candidate);
+        let trial_catalogue = SkillCatalogue {
+            entries: trial,
+            overflow: total - chosen.len() - 1,
+        };
+        if trial_catalogue.tokens() > SKILL_CATALOGUE_MAX_TOKENS {
+            break;
+        }
+        chosen = trial_catalogue.entries;
+    }
+    let overflow = total - chosen.len();
+    SkillCatalogue {
+        entries: chosen,
+        overflow,
+    }
+}
+
+/// The package location a `use_skill` result names first (proposal §5.4):
+/// absolute for a user skill, repository-relative for a repository skill.
+pub(crate) fn skill_location(
+    config: &Config,
+    _repository_root: &Path,
+    name: &str,
+    source: SkillSource,
+) -> String {
+    match source {
+        SkillSource::User => {
+            let dir = user_skills_root(config).join(name);
+            fs::canonicalize(&dir)
+                .unwrap_or(dir)
+                .to_string_lossy()
+                .to_string()
+        }
+        SkillSource::Repository => format!(".damaian/skills/{name}"),
+    }
+}
+
 /// Loads one skill for a turn (proposal §5.4, D5). This is the one path the
 /// composer, `damaian ask --skill` and `use_skill` share; every check happens
 /// here exactly once.
@@ -642,7 +1291,7 @@ pub fn resolve_package_file(package: &SkillPackage, file: &str) -> Result<PathBu
 /// The six steps are: find the skill (user before repository, D9); re-read and
 /// re-hash it and require the state the hash implies (D13); refuse a mode it
 /// does not declare (requirement 10); refuse instructions over the cap
-/// (requirement 14, D8); check declared needs (a stub until Task 4); and
+/// (requirement 14, D8); check declared needs and report refusals (§5.6); and
 /// return the redacted instructions plus the identity the caller records. A
 /// skill whose text contains its own closing delimiter is refused before the
 /// model ever sees an ambiguous block (D14).
@@ -748,16 +1397,28 @@ pub fn select_skill(
         });
     }
 
-    // Declared needs are checked by Task 4. Until then selection records the
-    // package identity and returns the text; nothing is granted (D6).
+    // Step 5 of proposal §5.4: declared needs are checked and only reported;
+    // nothing is granted (D6). Each refusal or approval notice is a status
+    // row and a line in the `use_skill` result, and the turn goes on.
+    let need_notices = check_declared_needs(
+        config,
+        repository_root,
+        mode,
+        &package.manifest.name,
+        &package.manifest.declared,
+    );
+    let location = skill_location(config, repository_root, &package.manifest.name, source);
     Ok(SelectedSkill {
         name: package.manifest.name.clone(),
         source,
         version: package.manifest.version.clone(),
         hash,
+        location,
         instructions,
         instructions_tokens,
         selected_by,
+        need_notices,
+        root: package.root,
     })
 }
 

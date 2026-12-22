@@ -162,6 +162,9 @@ impl ChatOrchestrator {
                     self.search_mcp_tools(cx.mode, &cx.session.repository_id, cx.mcp, &query);
                 ("Searched the MCP tools.".to_string(), content, outcome)
             }
+            ToolAction::UseSkill { name, file, offset } => {
+                self.handle_use_skill(cx, name, file, offset)?
+            }
             ToolAction::TurnNotes { text, replace } => self.handle_turn_notes(cx, text, replace)?,
             ToolAction::ProposeMemory {
                 statement,
@@ -181,6 +184,120 @@ impl ChatOrchestrator {
             }
         };
         Ok(ControlFlow::Continue((action_marker, result)))
+    }
+
+    /// `use_skill` (spec 118 §5.4, D5): the model reaches the same
+    /// `select_skill` as the composer and CLI. The result starts with the
+    /// package location, carries any declared-need refusal lines in the same
+    /// words as their status rows, and returns either the delimited
+    /// instruction block or one bounded bundled-file read. Nothing is granted.
+    fn handle_use_skill(
+        &self,
+        cx: &mut CallContext<'_, '_>,
+        name: String,
+        file: Option<String>,
+        offset: Option<usize>,
+    ) -> Result<ToolResult> {
+        let selected = crate::skills::select_skill(
+            &self.config,
+            cx.repository_root,
+            cx.mode,
+            &name,
+            crate::skills::SelectedBy::Model,
+        );
+        let selected = match selected {
+            Ok(selected) => selected,
+            Err(refusal) => {
+                self.session_store
+                    .record_skill_refused(&cx.session.id, &cx.task.id, &refusal)?;
+                crate::skills::audit_skill_refused(&self.audit_log, &refusal, &cx.task.id)?;
+                let mut result = String::new();
+                if let Some(source) = refusal.source {
+                    let location = crate::skills::skill_location(
+                        &self.config,
+                        cx.repository_root,
+                        &refusal.name,
+                        source,
+                    );
+                    result.push_str(&format!("Package location: {location}\n"));
+                }
+                result.push_str(&format!("Cannot use skill `{name}`: {refusal}"));
+                return Ok((
+                    "Attempted to use a skill.".to_string(),
+                    self.scanner.redact(&result).text,
+                    ActionOutcome::Failed,
+                ));
+            }
+        };
+        let selection = selected.selection(&cx.task.id);
+        // Reading a bundled file goes through the same selection, so only the
+        // first load of a package in a task is recorded and announced.
+        if !self
+            .session_store
+            .skill_selection_is_recorded(&cx.session.id, &selection)?
+        {
+            self.session_store
+                .record_skill_selected(&cx.session.id, &selection)?;
+            crate::skills::audit_skill_selected(&self.audit_log, &selection)?;
+            self.record_declared_need_notices(&cx.session.id, &cx.task.id, &selected)?;
+        }
+
+        let mut result = format!("Package location: {}\n", selected.location);
+        for notice in &selected.need_notices {
+            result.push_str(&notice.message);
+            result.push('\n');
+        }
+        let (summary, outcome) = if let Some(file) = file {
+            match crate::skills::read_selected_skill_file(&selected, &file, offset) {
+                Ok(read) => {
+                    result.push_str(&format!(
+                        "Bundled file {} (lines {}–{} of {}):\n{}\n",
+                        read.path, read.start_line, read.end_line, read.total_lines, read.content
+                    ));
+                    if let Some(next) = read.next_offset {
+                        result.push_str(&format!(
+                            "[more lines follow; call use_skill with offset={next} to read them]"
+                        ));
+                    }
+                    (format!("Read skill file `{file}`."), ActionOutcome::Ok)
+                }
+                Err(error) => {
+                    result.push_str(&format!("Cannot read bundled file `{file}`: {error}"));
+                    (
+                        "Attempted to read a skill file.".to_string(),
+                        ActionOutcome::Failed,
+                    )
+                }
+            }
+        } else {
+            result.push_str(&crate::skills::render_skill_instruction_block(&selected));
+            (
+                format!("Loaded skill `{}`.", selected.name),
+                ActionOutcome::Ok,
+            )
+        };
+        Ok((summary, self.scanner.redact(&result).text, outcome))
+    }
+
+    /// Writes one status row per declared-need notice (spec 118 §5.6): a
+    /// refusal or a "will ask you first" line. The row's kind is
+    /// `skill_refused`, which the conversation draws as a quiet status row.
+    pub(super) fn record_declared_need_notices(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        selected: &crate::skills::SelectedSkill,
+    ) -> Result<()> {
+        for notice in &selected.need_notices {
+            self.session_store.append_message_with_kind(
+                session_id,
+                Some(task_id),
+                "assistant",
+                &notice.message,
+                Some(message_kind::SKILL_REFUSED),
+            )?;
+        }
+        Ok(())
     }
 
     fn handle_command(

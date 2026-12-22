@@ -4224,6 +4224,13 @@ function contextUsage(manifest) {
       tokens: manifest.systemPromptTokens,
     });
   }
+  if (manifest.skillCatalogueTokens) {
+    rows.push({
+      key: "skill_catalogue",
+      label: "Skill catalogue",
+      tokens: manifest.skillCatalogueTokens,
+    });
+  }
   const used = rows.reduce((sum, row) => sum + row.tokens, 0);
   const window = Number(manifest.limit?.window) || 0;
   const budget = Number(manifest.limit?.tokens) || 0;
@@ -8819,6 +8826,7 @@ const STATUS_ROW_KINDS = new Set([
   "plan_decision",
   "verification_report",
   "pull_request_outcome",
+  "skill_refused",
 ]);
 const STATUS_ROW_MAX_LINES = 3;
 const STATUS_ROW_MAX_CHARS = 300;

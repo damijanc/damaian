@@ -128,6 +128,19 @@ pub(super) fn propose_memory_tool_definition() -> ToolDefinition {
     }
 }
 
+/// `use_skill` (spec 118 §5.4, D13): its description carries the bounded,
+/// redacted catalogue of active, mode-compatible skills. It is offered only
+/// when the catalogue is non-empty (O1).
+pub(super) fn use_skill_tool_definition(
+    catalogue: &crate::skills::SkillCatalogue,
+) -> ToolDefinition {
+    ToolDefinition {
+        name: "use_skill".to_string(),
+        description: catalogue.description(),
+        parameters_json: "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"Skill name from the catalogue below\"},\"file\":{\"type\":\"string\",\"description\":\"Optional package-relative path of one bundled file to read instead of the instructions\"},\"offset\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"1-based line to start reading the bundled file from; defaults to 1\"}},\"required\":[\"name\"]}".to_string(),
+    }
+}
+
 pub(super) fn list_directory_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "list_directory".to_string(),
@@ -244,6 +257,7 @@ fn in_app_tool_definitions(shell: &str) -> Vec<ToolDefinition> {
         inspect_web_page_tool_definition(),
         run_web_scenario_tool_definition(),
         mcp_tool_search_tool_definition(),
+        use_skill_tool_definition(&crate::skills::SkillCatalogue::default()),
     ]
 }
 

@@ -136,6 +136,14 @@ pub(crate) enum ToolAction {
     McpToolSearch {
         query: String,
     },
+    /// Loads a skill's instructions, or one bundled file from its package, by
+    /// name (spec 118 §5.4). Its result is text the user enabled; it grants
+    /// nothing and changes no policy.
+    UseSkill {
+        name: String,
+        file: Option<String>,
+        offset: Option<usize>,
+    },
     /// One bounded question for the user (spec 50). Already validated against
     /// the bounds when it is decoded; not yet redacted.
     AskUser(AskUserInput),
@@ -265,6 +273,9 @@ pub(crate) fn action_effect(action: &ToolAction) -> ActionEffect {
         // batched: it needs the turn's MCP runtime, which only the loop
         // thread holds, to list a server of unknown cost.
         ToolAction::McpToolSearch { .. } => ActionEffect::Notes,
+        // Loading a skill reads text the user already reviewed and writes
+        // only the session log; it grants nothing (spec 118 §5.4, D6).
+        ToolAction::UseSkill { .. } => ActionEffect::Notes,
     }
 }
 
@@ -385,6 +396,9 @@ pub(super) fn tool_event_payload(
         ToolAction::WebDiagnostic(_) => ("web_diagnostic", Vec::new()),
         ToolAction::McpCall { .. } => ("mcp_call", Vec::new()),
         ToolAction::McpToolSearch { .. } => ("mcp_tool_search", Vec::new()),
+        ToolAction::UseSkill { file, .. } => {
+            ("use_skill", file.clone().into_iter().collect::<Vec<_>>())
+        }
     };
     paths = paths
         .into_iter()
@@ -607,6 +621,9 @@ fn tool_action_marker_unscoped(
         // Empty for the reason `ask_user`'s is: the query is model-authored
         // and not yet redacted when the marker is written.
         ToolAction::McpToolSearch { .. } => ("mcp_tool_search", String::new(), side_effecting),
+        // Empty for the same reason: the name and file are model-authored and
+        // not yet redacted when the marker is written.
+        ToolAction::UseSkill { .. } => ("use_skill", String::new(), side_effecting),
     }
 }
 
@@ -722,5 +739,9 @@ pub(super) fn tool_action_label(action: &ToolAction) -> String {
             ..
         } => format!("Calling {tool_name} on {server_id}"),
         ToolAction::McpToolSearch { .. } => "Searching MCP tools".to_string(),
+        ToolAction::UseSkill { name, file, .. } => match file {
+            Some(file) => format!("Reading skill file {file}"),
+            None => format!("Loading skill {name}"),
+        },
     }
 }

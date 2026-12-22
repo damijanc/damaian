@@ -638,6 +638,12 @@ pub struct ContextManifest {
     pub conversation_tokens: Option<usize>,
     #[serde(default)]
     pub system_prompt_tokens: Option<usize>,
+    /// The estimated cost of the `use_skill` catalogue carried in that tool's
+    /// description (spec 118 §5.4, D13), recorded beside `system_prompt_tokens`
+    /// so the context panel counts it against the window. `None` when no
+    /// catalogue is offered.
+    #[serde(default)]
+    pub skill_catalogue_tokens: Option<usize>,
 }
 
 impl ContextManifest {
@@ -1673,6 +1679,15 @@ impl ContextManager {
         // the name and short hash so the panel and the prompt name the same
         // package.
         if let Some(skill) = skill {
+            // Spec 118 §5.6: when the user selected the skill, there is no
+            // `use_skill` tool result to carry the declared-need refusals, so
+            // the context item tells the model the same words as the status
+            // rows and it does not plan around a tool it cannot use.
+            let mut skill_text = skill.instructions.clone();
+            for notice in &skill.need_notices {
+                skill_text.push('\n');
+                skill_text.push_str(&notice.message);
+            }
             push_text(
                 &mut pending,
                 add_text(
@@ -1681,7 +1696,7 @@ impl ContextManager {
                     Some(skill.label()),
                     None,
                     None,
-                    &skill.instructions,
+                    &skill_text,
                 ),
             );
         }
@@ -2516,6 +2531,7 @@ fn build_manifest(
         memory,
         conversation_tokens: None,
         system_prompt_tokens: None,
+        skill_catalogue_tokens: None,
     }
 }
 

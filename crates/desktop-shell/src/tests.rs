@@ -1179,7 +1179,8 @@ fn the_resume_plan_route_refuses_changes_with_an_approval() {
 fn status_rows_are_chosen_by_the_engines_kinds_and_never_by_text() {
     // Spec 116 req. 12–13, 16: the client's list is exactly the engine's
     // kinds, and the status row decides by `kind` alone. Spec 37 Task 7 added
-    // the ninth, a pull-request card's outcome.
+    // the ninth, a pull-request card's outcome, and spec 118 Task 4 the tenth,
+    // a skill's refused need.
     use workspace_engine::session::message_kind;
     let app = include_str!("../static/app.js");
     let list = app
@@ -1204,6 +1205,7 @@ fn status_rows_are_chosen_by_the_engines_kinds_and_never_by_text() {
             message_kind::PLAN_DECISION,
             message_kind::VERIFICATION_REPORT,
             message_kind::PULL_REQUEST_OUTCOME,
+            message_kind::SKILL_REFUSED,
         ]
     );
     let row = app
@@ -10012,6 +10014,7 @@ fn task_json_carries_the_manifest_and_no_item_content() {
             memory: Vec::new(),
             conversation_tokens: None,
             system_prompt_tokens: None,
+            skill_catalogue_tokens: None,
         },
     );
 
@@ -10197,6 +10200,7 @@ fn a_context_progress_event_becomes_the_sse_context_event() {
         memory: Vec::new(),
         conversation_tokens: None,
         system_prompt_tokens: None,
+        skill_catalogue_tokens: None,
     };
     let event = crate::turn_progress_event(TurnProgress::Context(Box::new(manifest)));
     assert!(matches!(event, Some(crate::TurnEvent::Context(_))));

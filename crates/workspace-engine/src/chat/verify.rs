@@ -2397,6 +2397,8 @@ impl ChatOrchestrator {
             )),
         ];
         note_turn_overhead(&mut context.manifest, &prompt_conversation, &messages);
+        context.manifest.skill_catalogue_tokens =
+            self.skill_catalogue_tokens(repository_root, SessionMode::Code);
         if self.config.pause_for_context_review {
             return self.pause_for_context_review(
                 repository_root,

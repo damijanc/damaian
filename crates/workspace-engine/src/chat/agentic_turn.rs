@@ -101,7 +101,14 @@ impl ChatOrchestrator {
             fetch_url_offered,
             native_tools,
             named_mcp_tools,
-        } = self.tool_offer(mode, turn_options.clone(), &session, &messages, &mut mcp);
+        } = self.tool_offer(
+            mode,
+            repository_root,
+            turn_options.clone(),
+            &session,
+            &messages,
+            &mut mcp,
+        );
 
         // Whatever the model has produced so far, carried across rounds so a
         // stop between them still has an answer to preserve.

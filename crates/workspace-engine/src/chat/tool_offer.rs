@@ -434,6 +434,7 @@ impl ChatOrchestrator {
     pub(super) fn tool_offer(
         &self,
         mode: SessionMode,
+        repository_root: &Path,
         turn_options: ChatTurnOptions,
         session: &Session,
         messages: &[ModelMessage],
@@ -480,6 +481,11 @@ impl ChatOrchestrator {
             )
             .is_allowed();
         let native_tools = self.config.supports_native_tools().then(|| {
+            // Spec 118 §5.4, D13, O1: `use_skill` carries the catalogue of
+            // active, mode-compatible skills and is offered only when it has
+            // at least one entry.
+            let skill_catalogue =
+                crate::skills::skill_catalogue(&self.config, repository_root, mode);
             // `permits` decides per `ToolAction` variant, so each definition
             // is asked about a placeholder action of its kind — only the
             // variant matters for every class except `run_command` and MCP,
@@ -640,6 +646,15 @@ impl ChatOrchestrator {
                 tools.push(inspect_web_page_tool_definition());
                 tools.push(run_web_scenario_tool_definition());
             }
+            if !skill_catalogue.is_empty()
+                && offered(&ToolAction::UseSkill {
+                    name: String::new(),
+                    file: None,
+                    offset: None,
+                })
+            {
+                tools.push(use_skill_tool_definition(&skill_catalogue));
+            }
             // Spec 33 §5.1: the search tool is present whenever a server
             // could supply a tool, and the schemas follow the deferral
             // surface — a deferred server is not contacted here. Discovered
@@ -666,5 +681,20 @@ impl ChatOrchestrator {
             native_tools,
             named_mcp_tools,
         }
+    }
+
+    /// The `skill_catalogue_tokens` the context manifest records beside
+    /// `system_prompt_tokens` (spec 118 §5.4, D13). `None` when no catalogue
+    /// is offered, so a no-skill turn records no cost.
+    pub(super) fn skill_catalogue_tokens(
+        &self,
+        repository_root: &Path,
+        mode: SessionMode,
+    ) -> Option<usize> {
+        if !self.config.supports_native_tools() {
+            return None;
+        }
+        let catalogue = crate::skills::skill_catalogue(&self.config, repository_root, mode);
+        (!catalogue.is_empty()).then(|| catalogue.tokens())
     }
 }

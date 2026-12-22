@@ -392,6 +392,8 @@ impl ChatOrchestrator {
             )),
         ];
         note_turn_overhead(&mut context.manifest, &prompt_conversation, &messages);
+        context.manifest.skill_catalogue_tokens =
+            self.skill_catalogue_tokens(repository_root, SessionMode::Code);
         // Spec 27 §5.1: a repair turn is a turn, so the pre-send review holds it
         // too. `resume_after_context_decision` carries `verification_turn` and
         // closes a resumed repair that answers without a patch through

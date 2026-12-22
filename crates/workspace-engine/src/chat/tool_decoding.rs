@@ -408,6 +408,30 @@ pub(super) fn tool_action_from_call(call: &ToolCall) -> Result<Option<ToolAction
                 query: query.to_string(),
             }))
         }
+        "use_skill" => {
+            let Ok(arguments) = serde_json::from_str::<serde_json::Value>(&call.arguments_json)
+            else {
+                return Ok(None);
+            };
+            let Some(name) = string_argument(&arguments, "name") else {
+                return Err(ClientError::InvalidInput(
+                    "use_skill requires a non-empty name".to_string(),
+                ));
+            };
+            let file = string_argument(&arguments, "file");
+            let offset = match arguments.get("offset") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(value) => match value.as_u64() {
+                    Some(value) if value >= 1 => Some(value as usize),
+                    _ => {
+                        return Err(ClientError::InvalidInput(
+                            "use_skill offset must be a whole number of 1 or greater".to_string(),
+                        ));
+                    }
+                },
+            };
+            Ok(Some(ToolAction::UseSkill { name, file, offset }))
+        }
         "inspect_web_page" | "run_web_scenario" => {
             WebDiagnosticCall::from_tool_call(&call.name, &call.arguments_json)
                 .map(|call| call.map(ToolAction::WebDiagnostic))

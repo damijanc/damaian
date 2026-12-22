@@ -202,6 +202,7 @@ fn no_local_command_string_shown_or_sent_contains_sandbox() {
             memory: Vec::new(),
             conversation_tokens: None,
             system_prompt_tokens: None,
+            skill_catalogue_tokens: None,
         },
     };
     let with_result = build_model_prompt(
@@ -279,6 +280,7 @@ fn a_plan_reminder_does_not_seed_the_next_turn() {
             memory: Vec::new(),
             conversation_tokens: None,
             system_prompt_tokens: None,
+            skill_catalogue_tokens: None,
         },
     };
     let prompt = build_model_prompt(
@@ -331,6 +333,7 @@ fn prompt_plan() -> crate::context_manager::ContextPlan {
             memory: Vec::new(),
             conversation_tokens: None,
             system_prompt_tokens: None,
+            skill_catalogue_tokens: None,
         },
     }
 }
