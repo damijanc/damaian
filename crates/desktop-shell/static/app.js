@@ -6838,7 +6838,7 @@ async function saveProviderConfig() {
   const originalId = $("provider-id-input").dataset.originalId;
   let content = $("config-editor").value;
   if (originalId && originalId !== provider.id) {
-    content = removeProviderConfig(content, originalId);
+    content = renameProviderConfig(content, originalId, provider.id);
     if (configValue(content, "model_provider") === originalId) {
       content = upsertConfigValue(content, "model_provider", provider.id);
     }
@@ -6904,50 +6904,64 @@ function removeConfigValue(content, key) {
     .join("\n");
 }
 
+// Writes only the fields the form manages. A provider can carry keys set by
+// hand that the form does not show, such as its prices, and those lines stay.
 function upsertProviderConfig(content, provider) {
-  let next = removeProviderConfig(content, provider.id);
-  next = upsertConfigValue(next, `model_provider.${provider.id}.label`, provider.label);
-  next = upsertConfigValue(next, `model_provider.${provider.id}.base_url`, provider.baseUrl);
-  next = upsertConfigValue(next, `model_provider.${provider.id}.api_key_env`, provider.apiKeyEnv);
-  next = upsertConfigValue(next, `model_provider.${provider.id}.models`, provider.models.join("|"));
-  next = upsertConfigValue(
-    next,
-    `model_provider.${provider.id}.supports_native_tools`,
-    provider.supportsNativeTools ? "true" : "false",
-  );
-  // Omitted entirely when blank: an absent key is what makes the engine fall
-  // back to its per-model default, so writing an empty value would be wrong.
-  if (provider.maxOutputTokens) {
-    next = upsertConfigValue(
-      next,
-      `model_provider.${provider.id}.max_output_tokens`,
-      provider.maxOutputTokens,
-    );
-  }
-  if (provider.contextTokenBudget) {
-    next = upsertConfigValue(
-      next,
-      `model_provider.${provider.id}.context_token_budget`,
-      provider.contextTokenBudget,
-    );
-  }
-  if (provider.contextWindow) {
-    next = upsertConfigValue(
-      next,
-      `model_provider.${provider.id}.context_window`,
-      provider.contextWindow,
-    );
+  const fields = {
+    label: provider.label,
+    base_url: provider.baseUrl,
+    api_key_env: provider.apiKeyEnv,
+    models: provider.models.join("|"),
+    supports_native_tools: provider.supportsNativeTools ? "true" : "false",
+    max_output_tokens: provider.maxOutputTokens,
+    context_token_budget: provider.contextTokenBudget,
+    context_window: provider.contextWindow,
+  };
+  // `key = value` is valid by hand; written as `key=value` so the helpers
+  // below find the line instead of adding a second one.
+  let next = String(content || "")
+    .split(/\r?\n/)
+    .map((line) =>
+      isProviderConfigLine(line, provider.id) ? line.trim().replace(/\s*=\s*/, "=") : line,
+    )
+    .join("\n");
+  for (const [field, value] of Object.entries(fields)) {
+    const key = `model_provider.${provider.id}.${field}`;
+    // Omitted entirely when blank: an absent key is what makes the engine fall
+    // back to its per-model default, so writing an empty value would be wrong.
+    next = value ? upsertConfigValue(next, key, value) : removeConfigValue(next, key);
   }
   return next;
 }
 
-function removeProviderConfig(content, providerId) {
+// Whether a config line belongs to exactly this provider. Ids may contain
+// dots and field names may not, so `local` does not claim `local.two`'s lines.
+function isProviderConfigLine(line, providerId) {
+  const key = line.split("=", 1)[0].trim();
   const prefix = `model_provider.${providerId}.`;
+  return key.startsWith(prefix) && !key.slice(prefix.length).includes(".");
+}
+
+function removeProviderConfig(content, providerId) {
   return String(content || "")
     .split(/\r?\n/)
-    .filter((line) => !line.trim().startsWith(prefix))
+    .filter((line) => !isProviderConfigLine(line, providerId))
     .join("\n")
     .replace(/\n*$/, "\n");
+}
+
+// Moves every line of a provider to its new id, the ones the form does not
+// show included. An entry already under the new id is replaced.
+function renameProviderConfig(content, fromId, toId) {
+  const prefix = `model_provider.${fromId}.`;
+  return removeProviderConfig(content, toId)
+    .split("\n")
+    .map((line) =>
+      isProviderConfigLine(line, fromId)
+        ? `model_provider.${toId}.${line.trim().slice(prefix.length)}`
+        : line,
+    )
+    .join("\n");
 }
 
 function upsertConfigValue(content, key, value) {

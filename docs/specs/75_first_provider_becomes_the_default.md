@@ -58,6 +58,11 @@ on a rename. `removeProviderConfigFromSettings` passes the edited text through
 `withoutDefaultProvider`, which uses the new `providerIdsInConfig` and
 `removeConfigValue` helpers.
 
+Saving writes only the fields the form manages. Keys the form does not show,
+such as `provider_reports_usage` and the `price_per_million_*` rates, keep
+their lines, and a rename moves them to the new id. Until 2026-12-22 both
+dropped them.
+
 `handle_commit_message` (`lib.rs`) builds its engine through
 `config_for_repo_with_model_options`, and the client sends
 `chatModelFormFields()` with the request.
