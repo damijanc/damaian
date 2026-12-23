@@ -813,6 +813,8 @@ fn engine_for_question_test(repo: &std::path::Path) -> WorkspaceEngine {
             price_per_million_output_tokens: None,
             price_per_million_cached_input_tokens: None,
             supports_explicit_cache_breakpoints: false,
+            supports_image_input: None,
+            image_token_rule: None,
         });
     assert!(config.supports_native_tools());
     chat_engine((config, report))
@@ -1400,6 +1402,8 @@ fn a_structured_browser_report_is_rendered_and_lists_the_materialised_artifact()
             price_per_million_output_tokens: None,
             price_per_million_cached_input_tokens: None,
             supports_explicit_cache_breakpoints: false,
+            supports_image_input: None,
+            image_token_rule: None,
         });
     let mut engine = WorkspaceEngine::new(config);
     engine.chat_orchestrator.set_web_diagnostics_runner(
@@ -7888,6 +7892,8 @@ fn refused_turn_in_ask_mode(repo: &std::path::Path) -> (String, MockModelAdapter
             price_per_million_output_tokens: None,
             price_per_million_cached_input_tokens: None,
             supports_explicit_cache_breakpoints: false,
+            supports_image_input: None,
+            image_token_rule: None,
         });
     let engine = WorkspaceEngine::new(config);
     let mut on_token = |_token: &str| {};

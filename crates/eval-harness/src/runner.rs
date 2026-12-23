@@ -6,9 +6,9 @@ use workspace_engine::{
     AgentCommandProposal, AgentPatchProposal, CancelToken, ChatTurnOptions, ClientError, Config,
     ContextCategory, ContextDecision, CurlModelTransport, MemoryProposal, MemoryScope, MemoryState,
     MemoryStore, MemoryStoreConfig, MemoryTarget, MockModelAdapter, ModelAdapter,
-    ModelProviderConfig, ModelRequest, OpenAICompatibleAdapter, ProcessRegistry, ProjectIdentity,
-    ProjectKeySource, ProposalOrigin, Result, RoundBudgetDecision, SecretScanner, SessionStore,
-    Task, TaskExecutionBudget, TaskStatus, TaskTerminalOutcome, ToolCall, TurnProgress, TurnSink,
+    ModelProviderConfig, ModelRequest, ProcessRegistry, ProjectIdentity, ProjectKeySource,
+    ProposalOrigin, Result, RoundBudgetDecision, SecretScanner, SessionStore, Task,
+    TaskExecutionBudget, TaskStatus, TaskTerminalOutcome, ToolCall, TurnProgress, TurnSink,
     UsageSource, UserConfirmation, VerificationEvent, VerificationReport,
     WithinTurnCompactionAttemptOutcome, WorkerRecord, WorkspaceEngine, classify_session,
     evidence_ref_for, resume,
@@ -161,6 +161,8 @@ pub fn mock_provider() -> ModelProviderConfig {
         price_per_million_output_tokens: None,
         price_per_million_cached_input_tokens: None,
         supports_explicit_cache_breakpoints: false,
+        supports_image_input: None,
+        image_token_rule: None,
     }
 }
 
@@ -688,7 +690,7 @@ pub fn run_live(scenario: &Scenario) -> Result<Run> {
         &config.data_dir,
     );
     let scanner = SecretScanner::new(config.secret_patterns.clone());
-    let mut adapter = OpenAICompatibleAdapter::with_provider(&provider, &model, transport);
+    let mut adapter = config.openai_compatible_adapter(transport);
     let mut engine = WorkspaceEngine::new(config);
     no_real_gh(&mut engine);
     // Same allowance as the deterministic tier: a scenario's `[[stub_page]]`
@@ -760,6 +762,8 @@ pub fn live_config(data_dir: &Path, provider: &str, model: &str) -> Config {
         price_per_million_output_tokens: None,
         price_per_million_cached_input_tokens: None,
         supports_explicit_cache_breakpoints: false,
+        supports_image_input: None,
+        image_token_rule: None,
     });
     config
 }

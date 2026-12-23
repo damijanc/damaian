@@ -1,6 +1,7 @@
 use crate::audit::AuditLog;
 use crate::audit::escape_json as audit_escape_json;
 use crate::cancel::CancelToken;
+use crate::config::Config;
 use crate::error::{ClientError, ProviderRefusal, Result};
 use crate::hash::{create_id, now_millis};
 use crate::process_registry::{ProcessKind, ProcessRegistry, RegistrationHandle};
@@ -1317,6 +1318,17 @@ impl<T: ModelTransport> OpenAICompatibleAdapter<T> {
         }
     }
 
+    /// Seeds `supports_usage` from the stored capability profile for this
+    /// adapter's provider and model, when one has a conclusive observation.
+    /// The profile is read at construction only; a live call never writes back
+    /// to it, and with no profile the field stays `None` as today.
+    pub fn with_capability_profile(mut self, config: &Config) -> Self {
+        if let Some(supports_usage) = config.stored_usage_reporting(&self.provider, &self.model) {
+            self.supports_usage = Some(supports_usage);
+        }
+        self
+    }
+
     /// Whether this provider is believed to accept a usage request. `true`
     /// until observed otherwise: the field is standard, and assuming it is
     /// absent would mean never measuring anything.
@@ -2537,6 +2549,7 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::secret_scanner::SecretScanner;
 
     /// A registry over a scratch directory, so a transport can be built in a
     /// test without writing to the user's real data directory. None of these
@@ -3387,6 +3400,142 @@ mod tests {
         assert_eq!(run.usage.source, UsageSource::Estimated);
         assert!(run.usage_reporting_unsupported);
         assert!(!adapter.probe_supports_usage());
+    }
+
+    fn config_with_usage_observation(
+        observation: Option<crate::provider_capabilities::Observation>,
+    ) -> Config {
+        use crate::provider_capabilities::{
+            Capability, CapabilityStore, ModelCapabilityProfile, PublishedLimits,
+        };
+        let mut config = Config {
+            data_dir: test_data_dir(),
+            model_provider: "openai".to_string(),
+            model_name: "gpt-4.1".to_string(),
+            model_base_url: "https://api.openai.com".to_string(),
+            ..Config::default()
+        };
+        let mut profile = ModelCapabilityProfile {
+            provider: "openai".to_string(),
+            model: "gpt-4.1".to_string(),
+            base_url: "https://api.openai.com".to_string(),
+            probe_version: 1,
+            probed_at: "2026-12-04T09:15:00Z".to_string(),
+            damaian_version: "test".to_string(),
+            results: std::collections::BTreeMap::new(),
+            limits: PublishedLimits::default(),
+        };
+        if let Some(observation) = observation {
+            profile
+                .results
+                .insert(Capability::UsageReporting, observation);
+        }
+        config.provider_capabilities = CapabilityStore::new(vec![profile]);
+        config
+    }
+
+    #[test]
+    fn a_stored_usage_observation_seeds_the_adapter_through_its_real_construction_path() {
+        use crate::provider_capabilities::Observation;
+        let config = config_with_usage_observation(Some(Observation::unsupported(
+            "the provider rejected stream_options",
+            &SecretScanner::default(),
+        )));
+        assert_eq!(
+            config.stored_usage_reporting("openai", "gpt-4.1"),
+            Some(false)
+        );
+
+        let transport = MockModelTransport::new(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n",
+        );
+        let mut adapter = config.openai_compatible_adapter(transport);
+        assert!(
+            !adapter.probe_supports_usage(),
+            "the product construction path must seed the stored observation"
+        );
+        let request = ModelRequest {
+            provider: "openai".to_string(),
+            model: "gpt-4.1".to_string(),
+            reasoning_level: None,
+            stream: true,
+            request_usage: true,
+            ..test_request()
+        };
+        let run = adapter
+            .stream_response(&request, &CancelToken::new(), &mut |_token| {}, &mut |_| {})
+            .expect("the mock stream should produce a run");
+
+        assert_eq!(run.content, "hello");
+        assert_eq!(
+            adapter.transport.requests.len(),
+            1,
+            "a seeded unsupported usage observation sends no probe request"
+        );
+        assert!(
+            !adapter.transport.requests[0].contains("stream_options"),
+            "{}",
+            adapter.transport.requests[0]
+        );
+    }
+
+    #[test]
+    fn only_a_conclusive_usage_observation_seeds_the_adapter() {
+        use crate::provider_capabilities::Observation;
+        let cases = [
+            (None, None),
+            (Some(Observation::NotTested), None),
+            (
+                Some(Observation::inconclusive(
+                    "the usage object did not arrive",
+                    &SecretScanner::default(),
+                )),
+                None,
+            ),
+            (Some(Observation::Observed), Some(true)),
+            (
+                Some(Observation::unsupported(
+                    "the provider rejected stream_options",
+                    &SecretScanner::default(),
+                )),
+                Some(false),
+            ),
+        ];
+        for (observation, expected) in cases {
+            let config = config_with_usage_observation(observation.clone());
+            assert_eq!(
+                config.stored_usage_reporting("openai", "gpt-4.1"),
+                expected,
+                "{observation:?}"
+            );
+            let transport = MockModelTransport::new(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n",
+            );
+            let mut adapter = config.openai_compatible_adapter(transport);
+            assert_eq!(
+                adapter.probe_supports_usage(),
+                expected.unwrap_or(true),
+                "{observation:?}"
+            );
+            let request = ModelRequest {
+                provider: "openai".to_string(),
+                model: "gpt-4.1".to_string(),
+                reasoning_level: None,
+                stream: true,
+                request_usage: true,
+                ..test_request()
+            };
+            adapter
+                .stream_response(&request, &CancelToken::new(), &mut |_token| {}, &mut |_| {})
+                .expect("the mock stream should produce a run");
+            let body = &adapter.transport.requests[0];
+            assert_eq!(
+                body.contains("stream_options"),
+                expected != Some(false),
+                "{observation:?}: {body}"
+            );
+            assert_eq!(adapter.transport.requests.len(), 1, "{observation:?}");
+        }
     }
 
     #[test]

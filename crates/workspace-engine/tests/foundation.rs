@@ -2434,6 +2434,8 @@ fn chat_dispatches_native_tool_call_when_provider_supports_it() {
         price_per_million_output_tokens: None,
         price_per_million_cached_input_tokens: None,
         supports_explicit_cache_breakpoints: false,
+        supports_image_input: None,
+        image_token_rule: None,
     });
     let engine = WorkspaceEngine::new(config);
     let mut adapter = MockModelAdapter::new_sequence_with_tool_calls(
@@ -3366,6 +3368,8 @@ fn chat_chains_multiple_native_tool_calls_within_one_turn() {
         price_per_million_output_tokens: None,
         price_per_million_cached_input_tokens: None,
         supports_explicit_cache_breakpoints: false,
+        supports_image_input: None,
+        image_token_rule: None,
     });
     let engine = WorkspaceEngine::new(config);
     // The model asks to run `pwd`, then—after seeing that result—asks to
@@ -3445,6 +3449,8 @@ fn native_tool_provider() -> ModelProviderConfig {
         price_per_million_output_tokens: None,
         price_per_million_cached_input_tokens: None,
         supports_explicit_cache_breakpoints: false,
+        supports_image_input: None,
+        image_token_rule: None,
     }
 }
 
@@ -7380,6 +7386,8 @@ fn mcp_deferral_decision_reads_the_inventory_and_measures_the_saving() {
         price_per_million_output_tokens: None,
         price_per_million_cached_input_tokens: None,
         supports_explicit_cache_breakpoints: false,
+        supports_image_input: None,
+        image_token_rule: None,
     });
     // Several servers: one large (an issue tracker's ~40 tools), one medium,
     // one small.

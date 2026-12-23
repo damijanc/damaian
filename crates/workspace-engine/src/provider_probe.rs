@@ -94,11 +94,14 @@ pub enum ProbeStep {
     ParallelToolCalls,
     ReasoningEffort,
     ReasoningContent,
+    /// Spec 54's image step. Recorded `NotTested` until spec 54 Task 3 gives
+    /// it a synthetic image to send; [`probe`] does not run it yet.
+    ImageInput,
 }
 
 impl ProbeStep {
     /// Every step, in the order a surface should show them.
-    pub const ALL: [ProbeStep; 8] = [
+    pub const ALL: [ProbeStep; 9] = [
         ProbeStep::Connect,
         ProbeStep::Streaming,
         ProbeStep::UsageReporting,
@@ -107,6 +110,7 @@ impl ProbeStep {
         ProbeStep::ParallelToolCalls,
         ProbeStep::ReasoningEffort,
         ProbeStep::ReasoningContent,
+        ProbeStep::ImageInput,
     ];
 
     pub fn capability(self) -> Capability {
@@ -119,6 +123,7 @@ impl ProbeStep {
             Self::ParallelToolCalls => Capability::ParallelToolCalls,
             Self::ReasoningEffort => Capability::ReasoningEffort,
             Self::ReasoningContent => Capability::ReasoningContent,
+            Self::ImageInput => Capability::ImageInput,
         }
     }
 }

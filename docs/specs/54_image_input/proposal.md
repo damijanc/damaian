@@ -1,6 +1,6 @@
 # Feature Spec: Image Input
 
-Status: Not started (planned 2026-12-11 as a folder spec; nine tasks in [tasks.md](tasks.md), none started)
+Status: In progress (planned 2026-12-11 as a folder spec, started 2026-12-21; nine tasks in [tasks.md](tasks.md))
 Order: 54 of 54
 Plan: `docs/PLAN/03_phase_3_code_understanding.md`, Phase 3, Work
 Package 9 (Should). That directory is local-only and not committed, so the
@@ -355,7 +355,15 @@ by an order of magnitude in either direction depending on the image.
 
 So `ModelProviderConfig` carries `image_token_rule` beside
 `supports_image_input`, and the estimate is computed from the stored width and
-height by that rule (O3). The figure is labelled estimated, like any other
+height by that rule (O3). In the config file the rule is written as the
+formula's name and figures, optionally followed by a cap:
+`pixels_per_token N`, `fixed N`, `patches MULTIPLIER` (at most three
+decimals, held in thousandths so 1.2 is exact) or `tiles BASE PER_TILE`, each
+optionally followed by `max_tokens N`; for example
+`model_provider.deepseek.image_token_rule=fixed 1024`. The tile rule's two
+scaling steps only shrink an image, never enlarge it, and round a scaled side
+down, as OpenAI's guide states them (checked 2026-12-22). Unset, the rule is
+`pixels_per_token 750`. The figure is labelled estimated, like any other
 estimate, and where the provider reports usage
 ([spec 19](../19_token_and_cost_accounting/proposal.md)), the measured number
 supersedes it as it does for text. The probe's calibration (§5.2) is the check

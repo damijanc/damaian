@@ -2935,6 +2935,8 @@ fn native_tools_provider() -> ModelProviderConfig {
         price_per_million_output_tokens: None,
         price_per_million_cached_input_tokens: None,
         supports_explicit_cache_breakpoints: false,
+        supports_image_input: None,
+        image_token_rule: None,
     }
 }
 
@@ -3472,6 +3474,8 @@ fn every_rule_has_a_human_name() {
         "model_provider.deepseek.supports_native_tools=true\n",
         "model_provider.deepseek.max_output_tokens=8192\n",
         "model_provider.deepseek.context_token_budget=16000\n",
+        "model_provider.deepseek.supports_image_input=true\n",
+        "model_provider.deepseek.image_token_rule=fixed 1024\n",
         "mcp_server.local.command=/usr/local/bin/helper\n",
         "mcp_server.local.args=--quiet\n",
         "mcp_server.local.env=MODE=test\n",

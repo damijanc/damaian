@@ -932,11 +932,7 @@ fn run_resume_fallback_request(
                 ProcessRegistry::open(&config.data_dir).map_err(|error| error.to_string())?,
                 &config.data_dir,
             );
-            Ok(Box::new(OpenAICompatibleAdapter::with_provider(
-                &config.model_provider,
-                &config.model_name,
-                transport,
-            )))
+            Ok(Box::new(config.openai_compatible_adapter(transport)))
         },
     )
 }
@@ -1473,11 +1469,7 @@ pub(crate) fn chat_model_adapter(
         ProcessRegistry::open(&config.data_dir).map_err(|error| error.to_string())?,
         &config.data_dir,
     );
-    Ok(Box::new(OpenAICompatibleAdapter::with_provider(
-        &config.model_provider,
-        &config.model_name,
-        transport,
-    )))
+    Ok(Box::new(config.openai_compatible_adapter(transport)))
 }
 
 /// Continues a chat turn that paused on a command approval, once the user
@@ -1505,11 +1497,7 @@ pub(crate) fn resume_chat_command(
         ProcessRegistry::open(&engine.config.data_dir).map_err(|error| error.to_string())?,
         &engine.config.data_dir,
     );
-    let mut adapter = OpenAICompatibleAdapter::with_provider(
-        &engine.config.model_provider,
-        &engine.config.model_name,
-        transport,
-    );
+    let mut adapter = engine.config.openai_compatible_adapter(transport);
     let cancel = CancelToken::new();
     lanes::with_current(|lane| lane.set_cancel(&cancel));
     let mut on_token = |_token: &str| {};

@@ -1,6 +1,6 @@
 # Spec 54 tasks
 
-**Planned:** 2026-12-11. Not started.
+**Started:** 2026-12-21 (planned 2026-12-11)
 
 Implementation plan for [`proposal.md`](proposal.md). The code survey, the
 decisions taken while planning (D1–D12) and the owner's decisions (O1–O6,
@@ -66,7 +66,7 @@ all accepted as recommended on 2026-12-11) are in [`context.md`](context.md).
 | Task | State | Durable result |
 |---|---|---|
 | 1 · Image store and normalisation (req 8; D4; O1, O2) | Not started | |
-| 2 · Capability, provider keys, combination rule and token rule (req 3, 4; D3; O3) | Not started | |
+| 2 · Capability, provider keys, combination rule and token rule (req 3, 4; D3; O3) | Done 2026-12-22 | **Landed:** `Capability::ImageInput` and `ProbeStep::ImageInput`, last in both `ALL`s; `probe` records the step `NotTested` and sends nothing for it. `ModelProviderConfig` and its overlay gain `supports_image_input` and `image_token_rule`. `ImageTokenRule { formula, max_tokens }` with `ImageTokenFormula::{PixelsPerToken, Fixed, Patches, Tiles}`, `estimate(width, height) -> u64`, `parse` and `Display`; the default is 750 pixels per token. `deepseek` sets `fixed 1024`; no built-in declares support. `Config::image_input(provider, model) -> ImageInputPermission` is the one combination rule; it reads the profile for `model_base_url` when the provider is the active one, else for the provider's own `base_url`. **Choices the spec left open:** the config syntax (proposal §5.6); the patch multiplier is held in thousandths, so 1000 patches × 1.2 is 1200 and not 1201; the tile steps only shrink and round down, per OpenAI's guide (checked 2026-12-22); declared `true` with an inconclusive probe is allowed, because it is not "observed unsupported"; a stale profile still counts (#117 O4). **Tests:** every row of the rule, repository refusal and report, both keys' round trip, and each formula, with 1024×1024 at 1.2 = 1,229. Scoped clippy is clean and all tests of `workspace-engine`, `desktop-shell` and `eval-harness` pass locally (15 socket, watcher and timeout tests only outside the agent's sandbox). The workspace gate is left to CI. **Deviations:** the new fields touch every `ModelProviderConfig` literal, so test files in three crates changed. `tests/config_reference.rs` and `tests/permission_profiles.rs` require a new key to be documented and named, so `docs/CONFIGURATION.md` has two short rows (Task 8 finishes them) and `effective_policy.rs` two labels. `classify_overlay_fields!` works per overlay field, so the keys are covered by `model_providers => Capability` and named in `present_fields`. **For Task 3:** `tests/provider_probe.rs` expects `ImageInput` to be `NotTested` on a fully capable provider; change that with the step. The refusal text already mentions "the provider test with the image step". `PROBE_VERSION` is unchanged: a stored profile without the entry reads as not tested. **For Tasks 4 and 5:** take the rule from `ImageInputPermission::Allowed { rule, .. }`. OpenAI's guide says an image over 30,000 patches is rejected, not resized; the estimate only caps the count, as O3 says. |
 | 3 · The probe's image step and calibration (req 3, 4; D3) | Not started | |
 | 4 · Message shape, serialisation and estimates (req 3, 4, 5; D1, D2) | Not started | |
 | 5 · Turn wiring: capability check, history, manifest, audit, export (req 3, 4, 7, 8; D7, D8, D10–D12; O4) | Not started | |
@@ -112,24 +112,24 @@ Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`
 
 ## Task 2 · Capability, provider keys, combination rule and token rule (req 3, 4; D3; O3)
 
-- [ ] `Capability::ImageInput` (and its entry in `Capability::ALL`);
+- [x] `Capability::ImageInput` (and its entry in `Capability::ALL`);
       `ProbeStep::ImageInput` with its `capability()` mapping. Until Task 3
       the probe records it `NotTested`; nothing runs.
-- [ ] `ModelProviderConfig.supports_image_input: Option<bool>` and
+- [x] `ModelProviderConfig.supports_image_input: Option<bool>` and
       `image_token_rule: Option<ImageTokenRule>` (O3), in the overlay struct,
       refused from repository scope in the provider-key list, and classified in
       `classify_overlay_fields!`. Built-ins per O3 (as recommended: `deepseek`
       sets the rule only, and no built-in declares support).
-- [ ] `ImageTokenRule::estimate(width, height) -> u64` for each variant, and
+- [x] `ImageTokenRule::estimate(width, height) -> u64` for each variant, and
       the default from O3 when the rule is unset.
-- [ ] One engine function for the combination rule, e.g.
+- [x] One engine function for the combination rule, e.g.
       `Config::image_input(provider, model) -> ImageInputPermission` with
       `Allowed { source: Observed | Declared, rule }` or
       `Refused { reason }`: observed allows; declared `true` and not observed
       unsupported allows; everything else refuses with a reason the UI can
       show as is (not declared and not tested; observed unsupported, with the
       probe's reason and date; inconclusive).
-- [ ] Tests: every row of the rule (observed; declared true + not tested;
+- [x] Tests: every row of the rule (observed; declared true + not tested;
       declared true + unsupported; declared false; not declared + not tested;
       inconclusive); repository-scope config setting either key is refused and
       reported like other provider keys; the overlay classification test sees

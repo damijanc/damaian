@@ -1295,6 +1295,8 @@ fn a_question_names_its_decision_and_card() {
         price_per_million_output_tokens: None,
         price_per_million_cached_input_tokens: None,
         supports_explicit_cache_breakpoints: false,
+        supports_image_input: None,
+        image_token_rule: None,
     });
     let engine = WorkspaceEngine::new(config);
     let mut adapter = scripted(vec![vec![call(

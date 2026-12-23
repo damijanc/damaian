@@ -1,6 +1,6 @@
 # Feature Spec: Provider Capability Validation
 
-Status: In progress (specified 2026-12-04 as a folder spec, started 2026-12-04; Tasks 1–2 of eight done; eight tasks in [tasks.md](tasks.md))
+Status: In progress (specified 2026-12-04 as a folder spec, started 2026-12-04; Tasks 1–4 of eight done; eight tasks in [tasks.md](tasks.md))
 Order: 117 of 117
 Plan: `docs/PLAN/01_phase_1_trust_and_recovery.md`, Phase 1, Work Package 3,
 "Provider Capability Validation" (Should). That directory is local-only and not
@@ -292,8 +292,9 @@ default.** Native tool calling is not one of them. Concretely:
   text envelope would hide the real problem rather than solve it.
 - Reasoning effort: a new `Config` resolver returns the level to send, `None`
   when the profile says the model rejects effort. `model_request_json` is
-  unchanged; the two call sites that copy `model_reasoning_level` into a
-  `ModelRequest` (`chat/turn_request.rs`, `edit.rs`) call the resolver instead.
+  unchanged; the three call sites that copy `model_reasoning_level` into a
+  `ModelRequest` (`chat/turn_request.rs`, `edit.rs` and the commit-message
+  draft in `desktop-shell/src/git_api.rs`) call the resolver instead.
   The composer reads the offered levels from the server instead of from
   `providerReasoningLevels`, so the two tables cannot disagree.
 - Usage: `OpenAICompatibleAdapter` is constructed with the stored observation

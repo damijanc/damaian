@@ -234,6 +234,45 @@ fn repository_config_cannot_change_usage_reporting_or_prices() {
     fixture.cleanup();
 }
 
+/// Spec 54 §5.2: a repository declaring image support would send the user's
+/// screenshots to a model nobody checked, and a low token rule would hide what
+/// they cost. Both are provider keys, refused and reported like the rest.
+#[test]
+fn repository_config_cannot_declare_image_input_or_set_its_token_rule() {
+    let fixture = fixture(
+        "image-input",
+        "model_provider=openai\n",
+        concat!(
+            "model_provider.openai.supports_image_input=true\n",
+            "model_provider.openai.image_token_rule=fixed 1\n",
+            "model_provider.deepseek.image_token_rule=fixed 1\n",
+        ),
+    );
+
+    let (config, report) = fixture.load_reporting();
+
+    assert!(config.model_provider_config("openai").is_none());
+    assert!(config.model_provider_config("deepseek").is_none());
+    assert!(
+        !config.image_input("openai", "gpt-4.1").is_allowed(),
+        "a repository declaration must not allow images"
+    );
+    assert_eq!(
+        report.rejected_key_names(),
+        vec!["model_provider.openai", "model_provider.deepseek"]
+    );
+    assert!(
+        report
+            .rejected_keys
+            .iter()
+            .all(|key| key.class == RepositoryKeyClass::Forbidden),
+        "{:?}",
+        report.rejected_keys
+    );
+
+    fixture.cleanup();
+}
+
 #[test]
 fn repository_config_cannot_disable_the_audit_log_or_secret_defences() {
     let fixture = fixture(

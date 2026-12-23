@@ -8,9 +8,14 @@ use crate::context_manager::{ContextBudget, ContextCategory};
 use crate::error::{ClientError, Result};
 use crate::hash::repository_id_for_root;
 use crate::mcp::{namespaced_tool_name, parse_namespaced_tool_name};
-use crate::model::TokenUsage;
+use crate::model::{
+    ModelTransport, OpenAICompatibleAdapter, TokenUsage, supported_reasoning_levels,
+};
 use crate::profile::{ProfileCapabilities, ProfileId};
-use crate::provider_capabilities::CapabilityStore;
+use crate::provider_capabilities::{
+    Capability, CapabilityStore, ImageInputPermission, ImageTokenFormula, ImageTokenRule,
+    ModelCapabilityProfile, Observation, image_input_permission,
+};
 use crate::skills::is_valid_skill_name;
 use crate::task_budget::{TaskBudgetPolicy, TaskExecutionBudget};
 use serde::{Deserialize, Serialize};
@@ -816,6 +821,13 @@ pub struct ModelProviderConfig {
     /// it, so turning it on is the only thing that changes a request body.
     /// Spec 49 §5.5.
     pub supports_explicit_cache_breakpoints: bool,
+    /// Whether this provider's models accept images (spec 54 §5.2). `None`
+    /// is "not declared", distinct from `Some(false)`. A probe observation
+    /// outranks it either way; [`Config::image_input`] applies the rule.
+    pub supports_image_input: Option<bool>,
+    /// How this provider counts an image's tokens (spec 54 §5.6, O3). `None`
+    /// uses [`ImageTokenRule::default`].
+    pub image_token_rule: Option<ImageTokenRule>,
 }
 
 /// A cost computed from the user's own configured rates, and whether it is
@@ -885,6 +897,8 @@ pub struct ModelProviderConfigOverlay {
     pub price_per_million_output_tokens: Option<f64>,
     pub price_per_million_cached_input_tokens: Option<f64>,
     pub supports_explicit_cache_breakpoints: Option<bool>,
+    pub supports_image_input: Option<bool>,
+    pub image_token_rule: Option<ImageTokenRule>,
 }
 
 /// How the client talks to an MCP server. `Stdio` spawns a local subprocess
@@ -1394,6 +1408,8 @@ impl ModelProviderConfigOverlay {
             price_per_million_output_tokens,
             price_per_million_cached_input_tokens,
             supports_explicit_cache_breakpoints,
+            supports_image_input,
+            image_token_rule,
         } = self;
         [
             ("label", label.is_some()),
@@ -1421,6 +1437,8 @@ impl ModelProviderConfigOverlay {
                 "supports_explicit_cache_breakpoints",
                 supports_explicit_cache_breakpoints.is_some(),
             ),
+            ("supports_image_input", supports_image_input.is_some()),
+            ("image_token_rule", image_token_rule.is_some()),
         ]
         .into_iter()
         .filter_map(|(field, present)| present.then_some(field))
@@ -3063,6 +3081,152 @@ impl Config {
             .unwrap_or(false)
     }
 
+    /// Whether an image may be attached for `provider` and `model`, spec 54
+    /// §5.2's combination rule. The one place it is decided: the shell, before
+    /// an image is attached, and the turn, when it builds the request, both
+    /// ask here.
+    ///
+    /// The profile is the one stored for the base URL the request would go
+    /// to: the active `model_base_url` for the active provider, the provider's
+    /// own `base_url` otherwise. A profile taken against another server says
+    /// nothing about this one.
+    pub fn image_input(&self, provider: &str, model: &str) -> ImageInputPermission {
+        let provider_config = self
+            .model_provider_config(provider)
+            .cloned()
+            .or_else(|| builtin_model_provider_config(provider));
+        let profile = self.capability_profile(provider, model);
+        let label = provider_config
+            .as_ref()
+            .map(|config| config.label.as_str())
+            .filter(|label| !label.trim().is_empty())
+            .unwrap_or(provider);
+        image_input_permission(
+            provider,
+            label,
+            model,
+            profile,
+            provider_config
+                .as_ref()
+                .and_then(|config| config.supports_image_input),
+            provider_config
+                .as_ref()
+                .and_then(|config| config.image_token_rule),
+        )
+    }
+
+    /// The base URL a request for `provider` would go to: the active
+    /// `model_base_url` for the active provider, the provider's own `base_url`
+    /// otherwise.
+    fn provider_base_url(&self, provider: &str) -> String {
+        if provider == self.model_provider {
+            self.model_base_url.clone()
+        } else {
+            self.model_provider_config(provider)
+                .cloned()
+                .or_else(|| builtin_model_provider_config(provider))
+                .map(|config| config.base_url)
+                .unwrap_or_default()
+        }
+    }
+
+    /// The stored capability profile for `provider` and `model` at the base URL
+    /// the request would go to. Every consumer resolves the profile through
+    /// here, so the active-provider base URL rule has one definition.
+    fn capability_profile(&self, provider: &str, model: &str) -> Option<&ModelCapabilityProfile> {
+        let base_url = self.provider_base_url(provider);
+        self.provider_capabilities
+            .profile(provider, model, &base_url)
+    }
+
+    fn active_profile_for_unsupported(&self, capability: Capability) -> bool {
+        self.capability_profile(&self.model_provider, &self.model_name)
+            .is_some_and(|profile| {
+                matches!(
+                    profile.results.get(&capability),
+                    Some(Observation::Unsupported { .. })
+                )
+            })
+    }
+
+    /// The warning for the active provider and model when the stored profile
+    /// records native tool calling unsupported (spec 117 O1).
+    ///
+    /// Warning only: [`Self::supports_native_tools`] does not read the profile,
+    /// and nothing in chat takes a tool decision from this. `None` without a
+    /// profile, and for `Observed`, `Inconclusive` or `NotTested`.
+    pub fn native_tools_warning(&self) -> Option<String> {
+        let profile = self.capability_profile(&self.model_provider, &self.model_name)?;
+        let Observation::Unsupported { reason } =
+            profile.results.get(&Capability::NativeToolCall)?
+        else {
+            return None;
+        };
+        let date = profile.probed_at.get(..10).unwrap_or(&profile.probed_at);
+        Some(format!(
+            "This model can't make native tool calls. Damaian works poorly without them. \
+             The provider test on {date} reported: {reason}"
+        ))
+    }
+
+    /// The reasoning level a request should carry: `None` when the stored
+    /// profile for the active provider and model records reasoning effort
+    /// unsupported, otherwise today's configured level. Called by the two
+    /// request builders that copy `model_reasoning_level`.
+    pub fn request_reasoning_level(&self) -> Option<String> {
+        if self.active_profile_for_unsupported(Capability::ReasoningEffort) {
+            None
+        } else {
+            Some(self.model_reasoning_level.clone())
+        }
+    }
+
+    /// The reasoning levels a composer may offer for the active provider: the
+    /// provider's table beside `default`, or only `default` when the stored
+    /// profile records reasoning effort unsupported (spec 117 §5.3).
+    pub fn offered_reasoning_levels(&self) -> Vec<&'static str> {
+        if self.active_profile_for_unsupported(Capability::ReasoningEffort) {
+            vec!["default"]
+        } else {
+            std::iter::once("default")
+                .chain(
+                    supported_reasoning_levels(&self.model_provider)
+                        .iter()
+                        .copied(),
+                )
+                .collect()
+        }
+    }
+
+    /// The conclusive stored usage-reporting observation for `provider` and
+    /// `model`: `Some(true)` when observed, `Some(false)` when unsupported, and
+    /// `None` when no profile exists or the step was inconclusive or not
+    /// tested. Used to seed an adapter at construction; nothing writes back.
+    pub fn stored_usage_reporting(&self, provider: &str, model: &str) -> Option<bool> {
+        match self
+            .capability_profile(provider, model)?
+            .results
+            .get(&Capability::UsageReporting)?
+        {
+            Observation::Observed => Some(true),
+            Observation::Unsupported { .. } => Some(false),
+            Observation::Inconclusive { .. } | Observation::NotTested => None,
+        }
+    }
+
+    /// The product's OpenAI-compatible adapter for the active provider, model
+    /// and base URL, seeded from the stored capability profile where one
+    /// exists. Every construction path calls this, so the profile reaches the
+    /// adapter that really serves the request (including a fallback or a
+    /// per-chat model choice, which switch the active configuration first).
+    pub fn openai_compatible_adapter<T: ModelTransport>(
+        &self,
+        transport: T,
+    ) -> OpenAICompatibleAdapter<T> {
+        OpenAICompatibleAdapter::with_provider(&self.model_provider, &self.model_name, transport)
+            .with_capability_profile(self)
+    }
+
     /// Whether the active model endpoint is a loopback address. Local
     /// runtimes such as Ollama serve without credentials, so callers
     /// resolving the API key may treat a missing key as empty rather than a
@@ -3377,6 +3541,12 @@ impl Config {
             if let Some(value) = overlay.supports_explicit_cache_breakpoints {
                 provider.supports_explicit_cache_breakpoints = value;
             }
+            if let Some(value) = overlay.supports_image_input {
+                provider.supports_image_input = Some(value);
+            }
+            if let Some(value) = overlay.image_token_rule {
+                provider.image_token_rule = Some(value);
+            }
             return;
         }
 
@@ -3397,6 +3567,8 @@ impl Config {
             supports_explicit_cache_breakpoints: overlay
                 .supports_explicit_cache_breakpoints
                 .unwrap_or(false),
+            supports_image_input: overlay.supports_image_input,
+            image_token_rule: overlay.image_token_rule,
             id,
         });
     }
@@ -4949,6 +5121,10 @@ classify_overlay_fields! {
     model_base_url => Capability,
     model_api_key_env => Capability,
     model_reasoning_level => Capability,
+    // Every `model_provider.<id>.*` field, spec 54's `supports_image_input`
+    // and `image_token_rule` included: the whole entry is refused from a
+    // repository, and `ModelProviderConfigOverlay::present_fields` names each
+    // field for the report.
     model_providers => Capability,
     mcp_enabled => Capability,
     mcp_server_allowlist => Capability,
@@ -5602,6 +5778,17 @@ impl ConfigOverlay {
             }
             "supports_explicit_cache_breakpoints" => {
                 provider.supports_explicit_cache_breakpoints = Some(parse_bool(field, value)?);
+            }
+            "supports_image_input" => {
+                provider.supports_image_input = Some(parse_bool(field, value)?);
+            }
+            "image_token_rule" => {
+                provider.image_token_rule =
+                    Some(ImageTokenRule::parse(value).map_err(|message| {
+                        ClientError::InvalidInput(format!(
+                            "Invalid value for model_provider.{provider_key}: {message}"
+                        ))
+                    })?);
             }
             _ => {
                 return Err(ClientError::InvalidInput(format!(
@@ -6566,6 +6753,8 @@ fn builtin_model_provider_config(id: &str) -> Option<ModelProviderConfig> {
             price_per_million_output_tokens: None,
             price_per_million_cached_input_tokens: None,
             supports_explicit_cache_breakpoints: false,
+            supports_image_input: None,
+            image_token_rule: None,
         }),
         "deepseek" => Some(ModelProviderConfig {
             id: "deepseek".to_string(),
@@ -6590,6 +6779,15 @@ fn builtin_model_provider_config(id: &str) -> Option<ModelProviderConfig> {
             price_per_million_output_tokens: None,
             price_per_million_cached_input_tokens: None,
             supports_explicit_cache_breakpoints: false,
+            // Spec 54 O3: DeepSeek's documented upper bound per image. Support
+            // is deliberately not declared, because the declaration is per
+            // provider and `deepseek-v4-pro` does not accept images; the
+            // probe observes the models that do.
+            supports_image_input: None,
+            image_token_rule: Some(ImageTokenRule {
+                formula: ImageTokenFormula::Fixed(1024),
+                max_tokens: None,
+            }),
         }),
         "openrouter" => Some(ModelProviderConfig {
             id: "openrouter".to_string(),
@@ -6622,6 +6820,8 @@ fn builtin_model_provider_config(id: &str) -> Option<ModelProviderConfig> {
             price_per_million_output_tokens: None,
             price_per_million_cached_input_tokens: None,
             supports_explicit_cache_breakpoints: false,
+            supports_image_input: None,
+            image_token_rule: None,
         }),
         "openai-compatible" => Some(ModelProviderConfig {
             id: "openai-compatible".to_string(),
@@ -6638,6 +6838,8 @@ fn builtin_model_provider_config(id: &str) -> Option<ModelProviderConfig> {
             price_per_million_output_tokens: None,
             price_per_million_cached_input_tokens: None,
             supports_explicit_cache_breakpoints: false,
+            supports_image_input: None,
+            image_token_rule: None,
         }),
         _ => None,
     }
@@ -6794,6 +6996,20 @@ fn push_model_provider_config(output: &mut String, provider: &ModelProviderConfi
             &value.to_string(),
         );
     }
+    if let Some(value) = provider.supports_image_input {
+        push_line(
+            output,
+            &format!("model_provider.{}.supports_image_input", provider.id),
+            &value.to_string(),
+        );
+    }
+    if let Some(value) = provider.image_token_rule {
+        push_line(
+            output,
+            &format!("model_provider.{}.image_token_rule", provider.id),
+            &value.to_string(),
+        );
+    }
 }
 
 fn push_model_provider_overlay(output: &mut String, provider: &ModelProviderConfigOverlay) {
@@ -6819,6 +7035,8 @@ fn push_model_provider_overlay(output: &mut String, provider: &ModelProviderConf
         price_per_million_output_tokens,
         price_per_million_cached_input_tokens,
         supports_explicit_cache_breakpoints,
+        supports_image_input,
+        image_token_rule,
     } = provider;
 
     if let Some(value) = label {
@@ -6897,6 +7115,20 @@ fn push_model_provider_overlay(output: &mut String, provider: &ModelProviderConf
         push_line(
             output,
             &format!("model_provider.{id}.supports_explicit_cache_breakpoints"),
+            &value.to_string(),
+        );
+    }
+    if let Some(value) = supports_image_input {
+        push_line(
+            output,
+            &format!("model_provider.{id}.supports_image_input"),
+            &value.to_string(),
+        );
+    }
+    if let Some(value) = image_token_rule {
+        push_line(
+            output,
+            &format!("model_provider.{id}.image_token_rule"),
             &value.to_string(),
         );
     }
@@ -8099,6 +8331,88 @@ fn is_keychain_reference(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Spec 54 O3: `deepseek` sets the rule only; no built-in declares image
+    /// support or sets any other rule.
+    #[test]
+    fn only_the_deepseek_built_in_sets_an_image_token_rule() {
+        for id in ["openai", "deepseek", "openrouter", "openai-compatible"] {
+            let provider = builtin_model_provider_config(id).expect("a built-in provider");
+            assert_eq!(provider.supports_image_input, None, "{id}");
+            let expected = (id == "deepseek").then(|| ImageTokenRule::fixed(1024));
+            assert_eq!(provider.image_token_rule, expected, "{id}");
+        }
+    }
+
+    /// The two image keys parse, apply, and survive a save of the overlay.
+    #[test]
+    fn the_image_keys_round_trip_through_the_user_config() {
+        let text = concat!(
+            "model_provider.ollama.supports_image_input=true\n",
+            "model_provider.ollama.image_token_rule=patches 1.2 max_tokens 1536\n",
+            "model_provider.deepseek.supports_image_input=false\n",
+        );
+        let overlay = ConfigOverlay::parse(text).expect("the image keys parse");
+        let saved = overlay.to_policy_text();
+        assert!(saved.contains("model_provider.ollama.supports_image_input=true"));
+        assert!(
+            saved.contains("model_provider.ollama.image_token_rule=patches 1.2 max_tokens 1536")
+        );
+        assert_eq!(ConfigOverlay::parse(&saved).expect("reparses"), overlay);
+
+        let mut config = Config::default();
+        config.apply_overlay(overlay);
+        let ollama = config.model_provider_config("ollama").expect("defined");
+        assert_eq!(ollama.supports_image_input, Some(true));
+        assert_eq!(
+            ollama.image_token_rule,
+            Some(ImageTokenRule {
+                formula: ImageTokenFormula::Patches {
+                    multiplier_milli: 1200
+                },
+                max_tokens: Some(1536),
+            })
+        );
+        // A partial override of a built-in keeps the built-in's rule.
+        let deepseek = config.model_provider_config("deepseek").expect("seeded");
+        assert_eq!(deepseek.supports_image_input, Some(false));
+        assert_eq!(deepseek.image_token_rule, Some(ImageTokenRule::fixed(1024)));
+    }
+
+    /// The overlay classification sees both image keys: they sit under
+    /// `model_providers`, a capability, and the provider-key list names them.
+    #[test]
+    fn the_overlay_classification_names_the_image_keys() {
+        assert!(overlay_field_kinds().contains(&("model_providers", ConfigKeyKind::Capability)));
+        let overlay = ConfigOverlay::parse(concat!(
+            "model_provider.local.supports_image_input=true\n",
+            "model_provider.local.image_token_rule=fixed 10\n",
+        ))
+        .unwrap();
+        assert_eq!(
+            overlay.model_providers[0].present_fields(),
+            vec!["supports_image_input", "image_token_rule"]
+        );
+    }
+
+    #[test]
+    fn a_mistyped_image_token_rule_is_refused_with_the_accepted_forms() {
+        for value in [
+            "tiles 85",
+            "patches",
+            "fixed many",
+            "patches 1.2345",
+            "pixels_per_token 0",
+        ] {
+            let error =
+                ConfigOverlay::parse(&format!("model_provider.ollama.image_token_rule={value}\n"))
+                    .expect_err(value)
+                    .to_string();
+            assert!(error.contains("image_token_rule"), "{value}: {error}");
+        }
+        let error = ImageTokenRule::parse("tiles 85").unwrap_err();
+        assert!(error.contains("`tiles BASE PER_TILE`"), "{error}");
+    }
 
     /// Spec 57 requirement 1: the user has to turn workers on, and the user
     /// config is the one place that can.

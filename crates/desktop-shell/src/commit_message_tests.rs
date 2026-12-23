@@ -166,3 +166,45 @@ fn a_fenced_or_prefixed_answer_is_still_a_draft() {
     );
     assert_eq!(parse_commit_draft("   \n\n"), None);
 }
+
+/// Spec 117 §5.3: a commit draft is a model request like any other, so a model
+/// the provider test found to reject reasoning effort is not sent the field.
+#[test]
+fn a_draft_sends_no_effort_to_a_model_that_rejects_it() {
+    use workspace_engine::{
+        Capability, CapabilityStore, ModelCapabilityProfile, Observation, PublishedLimits,
+        SecretScanner,
+    };
+    let mut fixture = fixture("effort");
+    fixture.engine.config.model_reasoning_level = "high".to_string();
+    let record = record(&fixture);
+    let draft = |engine: &WorkspaceEngine| {
+        let mut adapter = MockModelAdapter::new("feat: add the commit flow");
+        draft_commit_message_with(
+            engine,
+            &record,
+            &["src/app.js".to_string()],
+            Some(&mut adapter),
+        );
+        adapter.requests[0].reasoning_level.clone()
+    };
+    assert_eq!(draft(&fixture.engine), Some("high".to_string()));
+
+    let config = &mut fixture.engine.config;
+    let profile = ModelCapabilityProfile {
+        provider: config.model_provider.clone(),
+        model: config.model_name.clone(),
+        base_url: config.model_base_url.clone(),
+        probe_version: 1,
+        probed_at: "2026-12-04T09:15:00Z".to_string(),
+        damaian_version: "test".to_string(),
+        results: [(
+            Capability::ReasoningEffort,
+            Observation::unsupported("rejected", &SecretScanner::default()),
+        )]
+        .into(),
+        limits: PublishedLimits::default(),
+    };
+    config.provider_capabilities = CapabilityStore::new(vec![profile]);
+    assert_eq!(draft(&fixture.engine), None);
+}

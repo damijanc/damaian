@@ -302,7 +302,7 @@ pub(crate) fn draft_commit_message_with(
             ModelMessage::user(prompt),
         ],
         temperature: Some("0".to_string()),
-        reasoning_level: Some(engine.config.model_reasoning_level.clone()),
+        reasoning_level: engine.config.request_reasoning_level(),
         stream: true,
         tools: None,
         max_tokens: engine.config.max_output_tokens(),

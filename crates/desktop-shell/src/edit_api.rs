@@ -26,11 +26,7 @@ pub(crate) fn handle_propose_edit(stream: &mut dyn Write, request: &Request) -> 
         ProcessRegistry::open(&engine.config.data_dir).map_err(|error| error.to_string())?,
         &engine.config.data_dir,
     );
-    let mut adapter = OpenAICompatibleAdapter::with_provider(
-        &engine.config.model_provider,
-        &engine.config.model_name,
-        transport,
-    );
+    let mut adapter = engine.config.openai_compatible_adapter(transport);
     let result = engine
         .edit_orchestrator
         .propose_edit(

@@ -135,6 +135,14 @@ fn every_step_is_observed_on_a_fully_capable_provider() {
 
     assert_eq!(profile.results.len(), Capability::ALL.len());
     for capability in Capability::ALL {
+        if capability == Capability::ImageInput {
+            // Spec 54 Task 2 adds the step; Task 3 gives it an image to send.
+            assert_eq!(
+                profile.results.get(&capability),
+                Some(&Observation::NotTested)
+            );
+            continue;
+        }
         assert_observed(&profile, capability);
     }
     assert_eq!(profile.provider, PROVIDER);
@@ -172,6 +180,7 @@ fn an_authentication_failure_stops_after_connect() {
         Capability::ParallelToolCalls,
         Capability::ReasoningEffort,
         Capability::ReasoningContent,
+        Capability::ImageInput,
     ] {
         assert_eq!(
             profile.results.get(&capability),

@@ -7,14 +7,14 @@ use workspace_engine::hooks::{HookReviewDecision, list_hooks, review_hook, test_
 use workspace_engine::{
     CURRENT_DATA_SCHEMA_VERSION, CancelToken, CommandProposal, CommandRisk, Config, ConfigOverlay,
     ConfigScope, CurlModelTransport, DataSchemaOutcome, EffectivePolicy, ExclusionReason,
-    HookEvent, MapLoad, MockModelAdapter, ModelAdapter, OpenAICompatibleAdapter, ProcessRegistry,
-    ProfileId, ReadWindow, RebuildReason, RelationTarget, RepositoryMap, RootEvidence,
-    RootOverride, RootOverrideEdit, SearchResult, SymbolLoad, SymbolMatch, SymbolRef,
-    SymbolReferences, TaskProtectedPathsControl, TurnProgress, TurnSink, WorkspaceEngine,
-    command_approval_prompt, edit_root_overrides, ensure_data_dir_schema, export_profile,
-    hook_definition_hash, import_profile, parse_hunk_selection, patch_diff_text,
-    patch_hunk_summary, profile_import_base, render_markdown_to_ansi, review_profile_import,
-    review_profile_rejections, select_profile, symbol_matches_json, symbol_references_json,
+    HookEvent, MapLoad, MockModelAdapter, ModelAdapter, ProcessRegistry, ProfileId, ReadWindow,
+    RebuildReason, RelationTarget, RepositoryMap, RootEvidence, RootOverride, RootOverrideEdit,
+    SearchResult, SymbolLoad, SymbolMatch, SymbolRef, SymbolReferences, TaskProtectedPathsControl,
+    TurnProgress, TurnSink, WorkspaceEngine, command_approval_prompt, edit_root_overrides,
+    ensure_data_dir_schema, export_profile, hook_definition_hash, import_profile,
+    parse_hunk_selection, patch_diff_text, patch_hunk_summary, profile_import_base,
+    render_markdown_to_ansi, review_profile_import, review_profile_rejections, select_profile,
+    symbol_matches_json, symbol_references_json,
 };
 
 fn usage() -> &'static str {
@@ -514,11 +514,7 @@ fn run() -> workspace_engine::Result<()> {
                     ProcessRegistry::open(&engine.config.data_dir)?,
                     &engine.config.data_dir,
                 );
-                let mut adapter = OpenAICompatibleAdapter::with_provider(
-                    &engine.config.model_provider,
-                    &engine.config.model_name,
-                    transport,
-                );
+                let mut adapter = engine.config.openai_compatible_adapter(transport);
                 engine
                     .chat_orchestrator
                     .ask(repo, &prompt, &[], &mut adapter, &mut on_token)?
@@ -673,11 +669,7 @@ fn run() -> workspace_engine::Result<()> {
                     ProcessRegistry::open(&engine.config.data_dir)?,
                     &engine.config.data_dir,
                 );
-                let mut adapter = OpenAICompatibleAdapter::with_provider(
-                    &engine.config.model_provider,
-                    &engine.config.model_name,
-                    transport,
-                );
+                let mut adapter = engine.config.openai_compatible_adapter(transport);
                 engine
                     .edit_orchestrator
                     .propose_edit(repo, &prompt, &[], None, &mut adapter)?
@@ -906,11 +898,7 @@ fn cli_model_adapter(engine: &WorkspaceEngine) -> workspace_engine::Result<Box<d
         ProcessRegistry::open(&engine.config.data_dir)?,
         &engine.config.data_dir,
     );
-    Ok(Box::new(OpenAICompatibleAdapter::with_provider(
-        &engine.config.model_provider,
-        &engine.config.model_name,
-        transport,
-    )))
+    Ok(Box::new(engine.config.openai_compatible_adapter(transport)))
 }
 
 /// Asks whether one check may run. Declining is the default and the safe

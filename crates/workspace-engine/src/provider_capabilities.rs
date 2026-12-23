@@ -44,12 +44,16 @@ pub enum Capability {
     ReasoningEffort,
     /// Returns reasoning content and accepts it replayed.
     ReasoningContent,
+    /// Accepts an image in a user message and answers from what it shows
+    /// (spec 54 §5.2). Per model: one provider can serve models with and
+    /// without vision.
+    ImageInput,
 }
 
 impl Capability {
     /// Every capability a profile can carry, in the order a surface should
     /// show them.
-    pub const ALL: [Capability; 8] = [
+    pub const ALL: [Capability; 9] = [
         Capability::Connect,
         Capability::Streaming,
         Capability::UsageReporting,
@@ -58,6 +62,7 @@ impl Capability {
         Capability::ParallelToolCalls,
         Capability::ReasoningEffort,
         Capability::ReasoningContent,
+        Capability::ImageInput,
     ];
 }
 
@@ -239,6 +244,307 @@ pub enum CapabilityState {
     Unsupported,
     /// Neither declared nor tested, or tested without a conclusive result.
     Unknown,
+}
+
+/// The pixels per token assumed when image support is allowed and the provider
+/// sets no `image_token_rule` (spec 54 O3). It estimates above OpenAI's tile
+/// rule for screenshot-sized images and above the 1.2-per-patch rule's roughly
+/// 853 pixels per token, so an unknown provider's estimate errs towards the
+/// budget.
+pub const DEFAULT_IMAGE_PIXELS_PER_TOKEN: u32 = 750;
+
+/// The figures OpenAI publishes for its two image-counting rules (spec 54 O3,
+/// from the images-and-vision guide as checked on 2026-12-11).
+const PATCH_SIDE: u64 = 32;
+const MAX_PATCHES: u64 = 30_000;
+const TILE_FIT_SIDE: u64 = 2048;
+const TILE_SHORT_SIDE: u64 = 768;
+const TILE_SIDE: u64 = 512;
+
+/// How a provider counts an image's input tokens (spec 54 §5.6, O3).
+///
+/// Written in configuration as the formula's name and figures, optionally
+/// followed by a cap: `pixels_per_token 750`, `fixed 1024`, `patches 1.2`,
+/// `tiles 85 170`, `fixed 1024 max_tokens 1024`. [`Display`] writes the same
+/// form, so the rule round-trips through the config file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageTokenRule {
+    pub formula: ImageTokenFormula,
+    /// An upper bound on any formula's result, for a provider that documents
+    /// one (DeepSeek counts at most 1024 per image).
+    pub max_tokens: Option<u32>,
+}
+
+/// The formula part of an [`ImageTokenRule`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageTokenFormula {
+    /// `ceil(width × height / N)`.
+    PixelsPerToken(u32),
+    /// The same figure for every image.
+    Fixed(u32),
+    /// OpenAI's current rule: `ceil(w/32) × ceil(h/32)` patches, at most
+    /// 30,000, times the model's multiplier, rounded up. The multiplier is
+    /// held in thousandths so 1.2 is exact and `1000 × 1.2` is 1200, not 1201.
+    Patches { multiplier_milli: u32 },
+    /// OpenAI's older rule: fit within 2048 px, scale the short side down to
+    /// 768 px, then `base + per_tile × ` the number of 512 px tiles.
+    Tiles { base: u32, per_tile: u32 },
+}
+
+impl Default for ImageTokenRule {
+    fn default() -> Self {
+        Self {
+            formula: ImageTokenFormula::PixelsPerToken(DEFAULT_IMAGE_PIXELS_PER_TOKEN),
+            max_tokens: None,
+        }
+    }
+}
+
+impl ImageTokenRule {
+    pub fn fixed(tokens: u32) -> Self {
+        Self {
+            formula: ImageTokenFormula::Fixed(tokens),
+            max_tokens: None,
+        }
+    }
+
+    /// The estimated input tokens for one image of the stored dimensions.
+    ///
+    /// Computed on the stored (already normalised) size. Providers that resize
+    /// before counting only ever shrink the image, so this errs high.
+    pub fn estimate(&self, width: u32, height: u32) -> u64 {
+        let (width, height) = (u64::from(width), u64::from(height));
+        let estimate = match self.formula {
+            ImageTokenFormula::PixelsPerToken(pixels) => {
+                (width * height).div_ceil(u64::from(pixels.max(1)))
+            }
+            ImageTokenFormula::Fixed(tokens) => u64::from(tokens),
+            ImageTokenFormula::Patches { multiplier_milli } => {
+                let patches =
+                    (width.div_ceil(PATCH_SIDE) * height.div_ceil(PATCH_SIDE)).min(MAX_PATCHES);
+                (patches * u64::from(multiplier_milli)).div_ceil(1000)
+            }
+            ImageTokenFormula::Tiles { base, per_tile } => {
+                let (width, height) = tile_dimensions(width, height);
+                let tiles = width.div_ceil(TILE_SIDE) * height.div_ceil(TILE_SIDE);
+                u64::from(base) + u64::from(per_tile) * tiles
+            }
+        };
+        match self.max_tokens {
+            Some(cap) => estimate.min(u64::from(cap)),
+            None => estimate,
+        }
+    }
+
+    /// Parses the configuration form described on [`ImageTokenRule`]. The
+    /// error names the accepted forms, so a mistyped rule says how to fix it.
+    pub fn parse(text: &str) -> std::result::Result<Self, String> {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let (formula_words, max_tokens) = match words.iter().position(|word| *word == "max_tokens")
+        {
+            Some(index) => {
+                let cap = match &words[index + 1..] {
+                    [cap] => parse_whole(cap, "max_tokens")?,
+                    _ => return Err(rule_syntax_error(text)),
+                };
+                (&words[..index], Some(cap))
+            }
+            None => (&words[..], None),
+        };
+        let formula = match formula_words {
+            ["pixels_per_token", pixels] => {
+                let pixels = parse_whole(pixels, "pixels_per_token")?;
+                if pixels == 0 {
+                    return Err("pixels_per_token must be greater than 0".to_string());
+                }
+                ImageTokenFormula::PixelsPerToken(pixels)
+            }
+            ["fixed", tokens] => ImageTokenFormula::Fixed(parse_whole(tokens, "fixed")?),
+            ["patches", multiplier] => {
+                let multiplier_milli = parse_milli(multiplier)?;
+                if multiplier_milli == 0 {
+                    return Err("the patches multiplier must be greater than 0".to_string());
+                }
+                ImageTokenFormula::Patches { multiplier_milli }
+            }
+            ["tiles", base, per_tile] => ImageTokenFormula::Tiles {
+                base: parse_whole(base, "the tiles base")?,
+                per_tile: parse_whole(per_tile, "the tiles per-tile figure")?,
+            },
+            _ => return Err(rule_syntax_error(text)),
+        };
+        Ok(Self {
+            formula,
+            max_tokens,
+        })
+    }
+}
+
+impl Display for ImageTokenRule {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        match self.formula {
+            ImageTokenFormula::PixelsPerToken(pixels) => {
+                write!(formatter, "pixels_per_token {pixels}")?
+            }
+            ImageTokenFormula::Fixed(tokens) => write!(formatter, "fixed {tokens}")?,
+            ImageTokenFormula::Patches { multiplier_milli } => {
+                let whole = multiplier_milli / 1000;
+                let fraction = multiplier_milli % 1000;
+                if fraction == 0 {
+                    write!(formatter, "patches {whole}")?
+                } else {
+                    let digits = format!("{fraction:03}");
+                    write!(
+                        formatter,
+                        "patches {whole}.{}",
+                        digits.trim_end_matches('0')
+                    )?
+                }
+            }
+            ImageTokenFormula::Tiles { base, per_tile } => {
+                write!(formatter, "tiles {base} {per_tile}")?
+            }
+        }
+        if let Some(cap) = self.max_tokens {
+            write!(formatter, " max_tokens {cap}")?;
+        }
+        Ok(())
+    }
+}
+
+/// The tile rule's two scaling steps: fit within a 2048 px square, then bring
+/// the short side down to 768 px. As OpenAI's guide states them, neither step
+/// enlarges an image and a scaled side is rounded down; a side never reaches 0,
+/// so a very thin image still counts as a row of tiles.
+fn tile_dimensions(width: u64, height: u64) -> (u64, u64) {
+    let shrink = |(width, height): (u64, u64), side: u64, limit: u64| {
+        if side <= limit {
+            return (width, height);
+        }
+        let scale = |value: u64| {
+            if value == 0 {
+                0
+            } else {
+                (value * limit / side).max(1)
+            }
+        };
+        (scale(width), scale(height))
+    };
+    let fitted = shrink((width, height), width.max(height), TILE_FIT_SIDE);
+    shrink(fitted, fitted.0.min(fitted.1), TILE_SHORT_SIDE)
+}
+
+fn parse_whole(text: &str, what: &str) -> std::result::Result<u32, String> {
+    text.parse::<u32>()
+        .map_err(|_| format!("{what} must be a whole number, not `{text}`"))
+}
+
+/// A positive decimal with at most three fractional digits, in thousandths.
+fn parse_milli(text: &str) -> std::result::Result<u32, String> {
+    let invalid = || {
+        format!("the patches multiplier must be a number with at most three decimals, not `{text}`")
+    };
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    if whole.is_empty()
+        || fraction.len() > 3
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err(invalid());
+    }
+    let whole: u32 = whole.parse().map_err(|_| invalid())?;
+    let fraction: u32 = format!("{fraction:0<3}").parse().map_err(|_| invalid())?;
+    whole
+        .checked_mul(1000)
+        .and_then(|milli| milli.checked_add(fraction))
+        .ok_or_else(invalid)
+}
+
+fn rule_syntax_error(text: &str) -> String {
+    format!(
+        "`{text}` is not an image token rule. Use one of `pixels_per_token N`, `fixed N`, \
+         `patches MULTIPLIER` or `tiles BASE PER_TILE`, optionally followed by `max_tokens N`"
+    )
+}
+
+/// Whether an image may be attached for one provider and model, and if so on
+/// whose word and at what estimated cost (spec 54 §5.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImageInputPermission {
+    Allowed {
+        source: ImageInputSource,
+        /// The provider's rule, or the O3 default when it sets none.
+        rule: ImageTokenRule,
+    },
+    /// Not allowed. The reason is written for the user and is shown as is.
+    Refused { reason: String },
+}
+
+impl ImageInputPermission {
+    pub fn is_allowed(&self) -> bool {
+        matches!(self, Self::Allowed { .. })
+    }
+}
+
+/// What an [`ImageInputPermission::Allowed`] rests on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageInputSource {
+    /// The probe sent the synthetic image and the model described it.
+    Observed,
+    /// The provider declares `supports_image_input = true` and no probe has
+    /// found it unsupported.
+    Declared,
+}
+
+/// Spec 54 §5.2's combination rule over one profile and one declaration.
+/// Callers go through [`crate::Config::image_input`], which finds both.
+///
+/// Observed allows; declared `true` and not observed unsupported allows;
+/// everything else refuses. An observation outranks the declaration in both
+/// directions, and an inconclusive result is no better than none.
+pub(crate) fn image_input_permission(
+    provider_id: &str,
+    provider_label: &str,
+    model: &str,
+    profile: Option<&ModelCapabilityProfile>,
+    declared: Option<bool>,
+    rule: Option<ImageTokenRule>,
+) -> ImageInputPermission {
+    let observation = profile.and_then(|profile| profile.results.get(&Capability::ImageInput));
+    let allowed = |source| ImageInputPermission::Allowed {
+        source,
+        rule: rule.unwrap_or_default(),
+    };
+    let refused = |reason: String| ImageInputPermission::Refused { reason };
+    let key = format!("model_provider.{provider_id}.supports_image_input");
+    match observation {
+        Some(Observation::Observed) => allowed(ImageInputSource::Observed),
+        Some(Observation::Unsupported { reason }) => {
+            let date = profile
+                .map(|profile| profile.probed_at.get(..10).unwrap_or(&profile.probed_at))
+                .unwrap_or_default();
+            refused(format!(
+                "{model} on {provider_label} does not accept images. The provider test on \
+                 {date} reported: {reason}"
+            ))
+        }
+        inconclusive_or_untested => match (declared, inconclusive_or_untested) {
+            (Some(true), _) => allowed(ImageInputSource::Declared),
+            (Some(false), _) => refused(format!(
+                "{provider_label} is configured not to accept images ({key} = false)."
+            )),
+            (None, Some(Observation::Inconclusive { reason })) => refused(format!(
+                "The provider test could not establish whether {model} on {provider_label} \
+                 accepts images ({reason}). Run the test again, or set {key} = true if you \
+                 know it does."
+            )),
+            (None, _) => refused(format!(
+                "Damaian does not know whether {model} on {provider_label} accepts images: \
+                 it has not been tested, and {key} is not set. Run the provider test with the \
+                 image step, or set {key} = true if you know it does."
+            )),
+        },
+    }
 }
 
 /// The profiles loaded from the data directory.

@@ -268,6 +268,8 @@ pub fn rule_label(key: &str) -> Option<String> {
         ("model_provider", "supports_native_tools") => "native tool calling",
         ("model_provider", "max_output_tokens") => "largest reply (tokens)",
         ("model_provider", "context_token_budget") => "context sent per request (tokens)",
+        ("model_provider", "supports_image_input") => "accepts images",
+        ("model_provider", "image_token_rule") => "how image tokens are estimated",
         ("model_provider", field) if field.starts_with("price_per_million_") => "price",
         ("mcp_server", "label") => "name",
         ("mcp_server", "enabled") => "on",

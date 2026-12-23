@@ -285,7 +285,8 @@ pub use provenance::{
 };
 pub use provider_capabilities::{
     CAPABILITY_STORE_FILE, CAPABILITY_STORE_VERSION, Capability, CapabilityState, CapabilityStore,
-    MAX_REASON_CHARS, ModelCapabilityProfile, Observation, PublishedLimits, Reason,
+    DEFAULT_IMAGE_PIXELS_PER_TOKEN, ImageInputPermission, ImageInputSource, ImageTokenFormula,
+    ImageTokenRule, MAX_REASON_CHARS, ModelCapabilityProfile, Observation, PublishedLimits, Reason,
     TruncationCheck, normalize_base_url,
 };
 pub use provider_probe::{PROBE_TOKEN, PROBE_VERSION, ProbeStep, probe};

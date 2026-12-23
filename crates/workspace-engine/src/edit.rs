@@ -747,7 +747,7 @@ impl EditOrchestrator {
             model: self.config.model_name.clone(),
             messages,
             temperature: Some("0".to_string()),
-            reasoning_level: Some(self.config.model_reasoning_level.clone()),
+            reasoning_level: self.config.request_reasoning_level(),
             stream: true,
             tools: None,
             max_tokens: self.config.max_output_tokens(),

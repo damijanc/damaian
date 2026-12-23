@@ -337,7 +337,7 @@ impl ChatOrchestrator {
             model: self.config.model_name.clone(),
             messages,
             temperature: Some("0".to_string()),
-            reasoning_level: Some(self.config.model_reasoning_level.clone()),
+            reasoning_level: self.config.request_reasoning_level(),
             stream: true,
             tools,
             // A budgeted caller supplies the already-approved cap; every other
