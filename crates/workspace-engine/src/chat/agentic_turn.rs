@@ -333,6 +333,14 @@ impl ChatOrchestrator {
         turn_options: ChatTurnOptions,
         segment_pause: Option<&TaskSegmentPauseState>,
     ) -> Result<ChatTurnResult> {
+        self.fail_turn_unless_images_allowed(
+            &session,
+            &task,
+            &messages,
+            &step_evidence,
+            plan_reminder_sent,
+            sink,
+        )?;
         let session_id = session.id.clone();
         in_session_scope(&session_id, || {
             self.run_agentic_turn_in_scope(

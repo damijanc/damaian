@@ -7,6 +7,7 @@ use crate::error::{ClientError, Result};
 use crate::external_reference::ExternalReference;
 use crate::file_access::LineRange;
 use crate::hash::{create_id, now_millis};
+use crate::images::{ImageProvenance, ImageRef};
 use crate::mode::SessionMode;
 use crate::model::{TokenUsage, UsageSource};
 use crate::plan::TaskPlan;
@@ -776,7 +777,41 @@ pub struct ChatMessage {
     /// `model_thinking_recorded` event, never part of the message itself, so a
     /// log written before thinking existed reads unchanged.
     pub thinking: Option<MessageThinking>,
+    /// The images this message was sent with (spec 54 §5.7), by reference.
+    /// Empty for every message without one, and in every older log.
+    pub images: Vec<ImageRef>,
     pub created_at_ms: u128,
+}
+
+impl ChatMessage {
+    /// What stands for this message's images wherever only text is sent: a
+    /// later turn's history, a conversation summary, a worker's prompt
+    /// (spec 54 O4, D12). One line per image, each with a leading newline so
+    /// it can follow the content; empty for a message without images.
+    ///
+    /// Callers append it after any truncation, so a long message cannot cut
+    /// off the only sign that there was a picture.
+    pub(crate) fn image_placeholders(&self) -> String {
+        self.images
+            .iter()
+            .map(|image| format!("\n[image: {}, not resent]", describe_image(image)))
+            .collect()
+    }
+}
+
+/// `1440×900 PNG, attached by you`: an image's dimensions, format and origin,
+/// for the history placeholder and the Markdown export.
+fn describe_image(image: &ImageRef) -> String {
+    let format = image
+        .mime_type
+        .strip_prefix("image/")
+        .unwrap_or(&image.mime_type)
+        .to_uppercase();
+    let origin = match image.provenance {
+        ImageProvenance::UserAttached => "attached by you",
+        ImageProvenance::AgentCaptured => "captured by Damaian",
+    };
+    format!("{}×{} {format}, {origin}", image.width, image.height)
 }
 
 /// A round's stored reasoning (spec 116 D6, D7).
@@ -1412,6 +1447,31 @@ impl SessionStore {
         content: &str,
         kind: Option<&str>,
     ) -> Result<ChatMessage> {
+        self.append_message_entry(session_id, task_id, role, content, kind, &[])
+    }
+
+    /// [`Self::append_message`] for a message sent with images (spec 54 §5.7).
+    /// The log gets their references, never their bytes.
+    pub fn append_message_with_images(
+        &self,
+        session_id: &str,
+        task_id: Option<&str>,
+        role: &str,
+        content: &str,
+        images: &[ImageRef],
+    ) -> Result<ChatMessage> {
+        self.append_message_entry(session_id, task_id, role, content, None, images)
+    }
+
+    fn append_message_entry(
+        &self,
+        session_id: &str,
+        task_id: Option<&str>,
+        role: &str,
+        content: &str,
+        kind: Option<&str>,
+        images: &[ImageRef],
+    ) -> Result<ChatMessage> {
         let message = ChatMessage {
             id: create_id("msg"),
             session_id: session_id.to_string(),
@@ -1420,6 +1480,7 @@ impl SessionStore {
             content: content.to_string(),
             kind: kind.map(|value| value.to_string()),
             thinking: None,
+            images: images.to_vec(),
             created_at_ms: now_millis(),
         };
         self.append_session_event(session_id, "message_appended", &message_json(&message))?;
@@ -5638,6 +5699,10 @@ impl SessionStore {
         let plans = self.read_session_plans(session_id)?;
         let notes = self.read_turn_notes(session_id)?;
 
+        let images_not_scanned: usize = messages
+            .iter()
+            .map(|(_, message)| message.images.len())
+            .sum();
         let mut redaction_count = 0usize;
         let mut redact = |text: &str| -> String {
             let redaction = scanner.redact(text);
@@ -5662,6 +5727,16 @@ impl SessionStore {
                         message.role,
                         redact(&message.content)
                     ));
+                    for image in &message.images {
+                        out.push_str(&format!(
+                            "- Image `{}`: {}\n",
+                            image.hash,
+                            describe_image(image)
+                        ));
+                    }
+                    if !message.images.is_empty() {
+                        out.push('\n');
+                    }
                     if let Some(thinking) = &message.thinking {
                         out.push_str("#### Thinking\n\n");
                         if thinking.truncated {
@@ -5729,6 +5804,7 @@ impl SessionStore {
                             "seq": seq,
                             "role": message.role,
                             "content": redact(&message.content),
+                            "images": message.images,
                             "taskId": message.task_id,
                             "createdAtMs": message.created_at_ms,
                             "thinking": message.thinking.as_ref().map(|thinking| serde_json::json!({
@@ -5775,6 +5851,7 @@ impl SessionStore {
                 serde_json::to_string_pretty(&serde_json::json!({
                     "redacted": true,
                     "redactionCount": redaction_count,
+                    "imagesNotScanned": images_not_scanned,
                     "session": {
                         "id": session.id,
                         "repositoryId": session.repository_id,
@@ -5794,9 +5871,22 @@ impl SessionStore {
         // field in JSON, so both state the count. Reuse `redact` is done; read
         // the tally once.
         match format {
-            ExportFormat::Markdown => Ok(format!(
-                "{rendered}\n---\nThis export was redacted: {redaction_count} secret(s) removed.\n"
-            )),
+            ExportFormat::Markdown => {
+                // Without this the redaction notice would read as covering the
+                // one thing the scanner cannot read (spec 54 D11).
+                let images = if images_not_scanned > 0 {
+                    format!(
+                        "This conversation includes {images_not_scanned} image(s), which were \
+                         not scanned for secrets. This export names them and does not contain \
+                         them.\n"
+                    )
+                } else {
+                    String::new()
+                };
+                Ok(format!(
+                    "{rendered}\n---\nThis export was redacted: {redaction_count} secret(s) removed.\n{images}"
+                ))
+            }
             ExportFormat::Json => Ok(rendered),
         }
     }
@@ -6037,7 +6127,7 @@ fn task_json(task: &Task) -> String {
 
 fn message_json(message: &ChatMessage) -> String {
     format!(
-        "{{\"id\":\"{}\",\"sessionId\":\"{}\",\"taskId\":{},\"role\":\"{}\",\"content\":\"{}\",\"createdAtMs\":{}{}}}",
+        "{{\"id\":\"{}\",\"sessionId\":\"{}\",\"taskId\":{},\"role\":\"{}\",\"content\":\"{}\",\"createdAtMs\":{}{}{}}}",
         escape_json(&message.id),
         escape_json(&message.session_id),
         message
@@ -6052,7 +6142,12 @@ fn message_json(message: &ChatMessage) -> String {
             .kind
             .as_ref()
             .map(|value| format!(",\"kind\":\"{}\"", escape_json(value)))
-            .unwrap_or_default()
+            .unwrap_or_default(),
+        if message.images.is_empty() {
+            String::new()
+        } else {
+            format!(",\"images\":{}", serde_json::json!(message.images))
+        }
     )
 }
 
@@ -6446,6 +6541,11 @@ fn parse_message_event(event: &SessionEvent) -> Option<ChatMessage> {
         content: event.text("content")?,
         kind: event.text("kind"),
         thinking: None,
+        images: event
+            .payload
+            .get("images")
+            .and_then(|images| serde_json::from_value(images.clone()).ok())
+            .unwrap_or_default(),
         created_at_ms: event.number("createdAtMs")?,
     })
 }
@@ -6522,6 +6622,7 @@ fn parse_transcript_event(event: &SessionEvent) -> Option<ChatMessage> {
             content: event.text("question")?,
             kind: None,
             thinking: None,
+            images: Vec::new(),
             created_at_ms: event.number("createdAtMs")?,
         }),
         "question_answered" => Some(ChatMessage {
@@ -6532,6 +6633,7 @@ fn parse_transcript_event(event: &SessionEvent) -> Option<ChatMessage> {
             content: event.text("answer")?,
             kind: None,
             thinking: None,
+            images: Vec::new(),
             created_at_ms: event.number("createdAtMs")?,
         }),
         _ => None,

@@ -64,6 +64,21 @@ impl Capability {
         Capability::ReasoningContent,
         Capability::ImageInput,
     ];
+
+    /// The stable name, the same one a stored profile uses.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Connect => "connect",
+            Self::Streaming => "streaming",
+            Self::UsageReporting => "usageReporting",
+            Self::NativeToolCall => "nativeToolCall",
+            Self::ToolResultReplay => "toolResultReplay",
+            Self::ParallelToolCalls => "parallelToolCalls",
+            Self::ReasoningEffort => "reasoningEffort",
+            Self::ReasoningContent => "reasoningContent",
+            Self::ImageInput => "imageInput",
+        }
+    }
 }
 
 /// What one probe observed for one capability.
@@ -95,6 +110,16 @@ impl Observation {
     }
 
     /// The reason attached to a non-`Observed` result, if any.
+    /// The stable name of the state, without its reason.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Observed => "observed",
+            Self::Unsupported { .. } => "unsupported",
+            Self::Inconclusive { .. } => "inconclusive",
+            Self::NotTested => "notTested",
+        }
+    }
+
     pub fn reason(&self) -> Option<&str> {
         match self {
             Self::Unsupported { reason } | Self::Inconclusive { reason } => Some(reason.as_str()),
@@ -212,6 +237,14 @@ pub struct ImageCalibration {
 }
 
 impl ModelCapabilityProfile {
+    /// What the test found for `capability`. A missing entry means the same as
+    /// an explicit `NotTested`.
+    pub fn observation(&self, capability: Capability) -> &Observation {
+        self.results
+            .get(&capability)
+            .unwrap_or(&Observation::NotTested)
+    }
+
     /// The four user-facing states (requirement 3), derived here so callers
     /// never re-derive them from the observation and the declaration.
     ///

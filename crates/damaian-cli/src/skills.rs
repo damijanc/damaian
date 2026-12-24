@@ -313,7 +313,7 @@ fn confirm(question: &str) -> Result<bool> {
 }
 
 /// [`terminal_text`] on one line, for text that belongs in a row.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     terminal_text(&text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 

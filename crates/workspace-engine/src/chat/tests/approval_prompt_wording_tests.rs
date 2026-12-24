@@ -203,6 +203,7 @@ fn no_local_command_string_shown_or_sent_contains_sandbox() {
             conversation_tokens: None,
             system_prompt_tokens: None,
             skill_catalogue_tokens: None,
+            images: Vec::new(),
         },
     };
     let with_result = build_model_prompt(
@@ -236,6 +237,7 @@ fn a_plan_reminder_does_not_seed_the_next_turn() {
         content: "Your plan still has open steps.".to_string(),
         kind: Some("plan_reminder".to_string()),
         thinking: None,
+        images: Vec::new(),
         created_at_ms: 1,
     };
     let ordinary = ChatMessage {
@@ -246,6 +248,7 @@ fn a_plan_reminder_does_not_seed_the_next_turn() {
         content: "the user's own words".to_string(),
         kind: None,
         thinking: None,
+        images: Vec::new(),
         created_at_ms: 2,
     };
 
@@ -281,6 +284,7 @@ fn a_plan_reminder_does_not_seed_the_next_turn() {
             conversation_tokens: None,
             system_prompt_tokens: None,
             skill_catalogue_tokens: None,
+            images: Vec::new(),
         },
     };
     let prompt = build_model_prompt(
@@ -334,6 +338,7 @@ fn prompt_plan() -> crate::context_manager::ContextPlan {
             conversation_tokens: None,
             system_prompt_tokens: None,
             skill_catalogue_tokens: None,
+            images: Vec::new(),
         },
     }
 }
@@ -347,6 +352,7 @@ fn conversation_message(role: &str, content: &str) -> ChatMessage {
         content: content.to_string(),
         kind: None,
         thinking: None,
+        images: Vec::new(),
         created_at_ms: 0,
     }
 }

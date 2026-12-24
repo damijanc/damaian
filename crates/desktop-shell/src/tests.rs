@@ -469,6 +469,7 @@ fn the_reminder_is_a_tagged_system_line_in_a_reloaded_session() {
         content: "Your plan still has open steps.".to_string(),
         kind: Some("plan_reminder".to_string()),
         thinking: None,
+        images: Vec::new(),
         created_at_ms: 5,
     };
     let json = message_json(1, &tagged, None);
@@ -482,6 +483,7 @@ fn the_reminder_is_a_tagged_system_line_in_a_reloaded_session() {
         content: "hello".to_string(),
         kind: None,
         thinking: None,
+        images: Vec::new(),
         created_at_ms: 6,
     };
     let json = message_json(2, &ordinary, None);
@@ -504,6 +506,7 @@ fn a_reloaded_message_carries_its_thinking() {
             chars: 27,
             truncated: false,
         }),
+        images: Vec::new(),
         created_at_ms: 7,
     };
 
@@ -10021,6 +10024,7 @@ fn task_json_carries_the_manifest_and_no_item_content() {
             conversation_tokens: None,
             system_prompt_tokens: None,
             skill_catalogue_tokens: None,
+            images: Vec::new(),
         },
     );
 
@@ -10207,6 +10211,7 @@ fn a_context_progress_event_becomes_the_sse_context_event() {
         conversation_tokens: None,
         system_prompt_tokens: None,
         skill_catalogue_tokens: None,
+        images: Vec::new(),
     };
     let event = crate::turn_progress_event(TurnProgress::Context(Box::new(manifest)));
     assert!(matches!(event, Some(crate::TurnEvent::Context(_))));

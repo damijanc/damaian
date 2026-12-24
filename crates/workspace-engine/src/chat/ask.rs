@@ -151,6 +151,7 @@ impl ChatOrchestrator {
         sink: &mut TurnSink<'_>,
         mut options: ChatTurnOptions,
     ) -> Result<ChatTurnResult> {
+        self.check_turn_images(&options.images)?;
         let repository_root = repository_root.as_ref();
         let index = crate::index_cache::IndexCache::get_or_build(&self.indexer, repository_root)?;
         // Context a `session_start` or `before_context` hook returned, in the
@@ -328,9 +329,13 @@ impl ChatOrchestrator {
                 | Err(_) => {}
             }
         }
-        let user_message =
-            self.session_store
-                .append_message(&session.id, Some(&task.id), "user", prompt)?;
+        let user_message = self.session_store.append_message_with_images(
+            &session.id,
+            Some(&task.id),
+            "user",
+            prompt,
+            &options.images,
+        )?;
         if is_direct_user_task {
             self.record_direct_prompt_protected_paths(
                 repository_root,
@@ -566,11 +571,14 @@ impl ChatOrchestrator {
                 offer_handoffs,
                 &self.config.shell,
             )),
-            ModelMessage::user(model_prompt),
+            // The first user message is in the head no bounding removes, so the
+            // images reach every round of the turn (spec 54 D7).
+            ModelMessage::user_with_images(model_prompt, options.images.clone()),
         ];
         note_turn_overhead(&mut context.manifest, &prompt_conversation, &messages);
         context.manifest.skill_catalogue_tokens =
             self.skill_catalogue_tokens(repository_root, mode);
+        context.manifest.images = self.manifest_images(&options.images);
         sink.context(&context.manifest);
 
         // The one interruption point between assembly and sending (spec 27
@@ -606,6 +614,7 @@ impl ChatOrchestrator {
         // Spec 30 C9: a recall is recorded at send, not at assembly. A pause
         // returned above, and a declined review never reaches here.
         self.record_memory_recall(&context.manifest, &recalled)?;
+        self.record_images_included(&session.id, &task.id, &options.images)?;
 
         self.run_agentic_turn(
             repository_root,

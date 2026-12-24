@@ -239,6 +239,7 @@ pub(super) fn build_conversation(
         // cut with nothing left to recognise it (C17).
         let redacted = scanner.redact(&message.content).text;
         body.push_str(&truncate_for_prompt(&redacted, 2_000));
+        body.push_str(&message.image_placeholders());
         body.push('\n');
     }
 

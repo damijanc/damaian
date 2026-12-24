@@ -4,6 +4,7 @@ use crate::error::{ClientError, Result};
 use crate::external_reference::{ExternalReference, utc_date};
 use crate::file_access::{FileAccessController, LineRange};
 use crate::hash::now_millis;
+use crate::images::ImageRef;
 use crate::indexer::RepositoryIndex;
 use crate::memory::{MemoryMatchReason, MemoryProvenance, RecalledMemory, Verification};
 use crate::path_policy::PathPolicy;
@@ -644,6 +645,26 @@ pub struct ContextManifest {
     /// catalogue is offered.
     #[serde(default)]
     pub skill_catalogue_tokens: Option<usize>,
+    /// One row per image the turn sends, filled in by the turn like the two
+    /// figures above (spec 54 §5.6). Not part of `total_tokens`, which is the
+    /// assembled text. Absent for a turn without images, so its manifest and
+    /// audit record are unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ManifestImage>,
+}
+
+/// One image a turn sends, by reference and estimated cost (spec 54 §5.6).
+/// Never the bytes and never a description.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestImage {
+    pub image: ImageRef,
+    /// By the provider's image token rule.
+    pub tokens: usize,
+    /// Always true: the rule is a formula, and only the provider's reported
+    /// usage measures an image. Present so the figure is never read as
+    /// measured, as on [`CategoryUsage`].
+    pub estimated: bool,
 }
 
 impl ContextManifest {
@@ -2532,6 +2553,7 @@ fn build_manifest(
         conversation_tokens: None,
         system_prompt_tokens: None,
         skill_catalogue_tokens: None,
+        images: Vec::new(),
     }
 }
 

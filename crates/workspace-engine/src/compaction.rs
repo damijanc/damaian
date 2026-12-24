@@ -524,9 +524,16 @@ pub fn conversation_tokens(view: &ConversationView) -> usize {
         .messages
         .iter()
         .filter(|message| !is_engine_notice(message.kind.as_deref()))
-        .map(|message| TokenEstimate::Prose.tokens(&message.content))
+        .map(message_tokens)
         .sum::<usize>();
     summary + messages
+}
+
+/// One message's estimated size in the conversation block, including the
+/// placeholders that stand for its images there (spec 54 O4).
+fn message_tokens(message: &crate::session::ChatMessage) -> usize {
+    TokenEstimate::Prose.tokens(&message.content)
+        + TokenEstimate::Prose.tokens(&message.image_placeholders())
 }
 
 /// Whether a stored message is one of the engine's own lines rather than words
@@ -575,7 +582,7 @@ pub fn window_slice<'a>(
     let mut used = 0usize;
     let mut kept = Vec::new();
     for (index, message) in messages.iter().enumerate().rev() {
-        let cost = crate::context_manager::TokenEstimate::Prose.tokens(&message.content);
+        let cost = message_tokens(message);
         if index != newest && used + cost > window_tokens {
             break;
         }
@@ -611,7 +618,7 @@ pub fn window_start(
     let mut used = 0usize;
     let mut keep_from = candidates.len();
     for (index, (_, message)) in candidates.iter().enumerate().rev() {
-        let cost = TokenEstimate::Prose.tokens(&message.content);
+        let cost = message_tokens(message);
         if index != newest && used + cost > budget_tokens {
             break;
         }
@@ -667,7 +674,7 @@ pub fn facts_for_span(inputs: FactInputs<'_>, through_seq: u64) -> Option<Summar
     let objective = covered
         .iter()
         .find(|(_, message)| message.role == "user" && !is_engine_notice(message.kind.as_deref()))
-        .map(|(_, message)| bound_objective(&message.content))?;
+        .map(|(_, message)| bound_objective(&message.content) + &message.image_placeholders())?;
     let task_ids: std::collections::HashSet<&str> = covered
         .iter()
         .filter_map(|(_, message)| message.task_id.as_deref())
@@ -983,6 +990,7 @@ mod tests {
             content: "Keep it.".to_string(),
             kind: None,
             thinking: None,
+            images: Vec::new(),
             created_at_ms: 1,
         };
         let approvals = (0..MAX_APPROVAL_ITEMS + 5)
@@ -1032,6 +1040,7 @@ mod tests {
                     content: "Do not touch the public API.".to_string(),
                     kind: None,
                     thinking: None,
+                    images: Vec::new(),
                     created_at_ms: 1,
                 },
             ),
@@ -1045,6 +1054,7 @@ mod tests {
                     content: "Working on it.".to_string(),
                     kind: None,
                     thinking: None,
+                    images: Vec::new(),
                     created_at_ms: 2,
                 },
             ),
@@ -1058,6 +1068,7 @@ mod tests {
                     content: "A later request that is still in the window.".to_string(),
                     kind: None,
                     thinking: None,
+                    images: Vec::new(),
                     created_at_ms: 3,
                 },
             ),

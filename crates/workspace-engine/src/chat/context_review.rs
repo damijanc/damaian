@@ -277,17 +277,26 @@ impl ChatOrchestrator {
         // The request is rebuilt from the amended plan; the system prompt is
         // unchanged and stays at index 0.
         if messages.len() >= 2 {
-            messages[1] = ModelMessage::user(build_model_prompt_with_conversation(
-                &plan,
-                &conversation,
-                None,
-            ));
+            let images = std::mem::take(&mut messages[1].images);
+            messages[1] = ModelMessage::user_with_images(
+                build_model_prompt_with_conversation(&plan, &conversation, None),
+                images,
+            );
         }
         self.note_pending_approvals(&pending.session, &pending.task, Vec::new());
         let task = self.session_store.update_task_status(
             &pending.task,
             TaskStatus::PreparingContext,
             None,
+        )?;
+        // Before the records below, which say what was sent.
+        self.fail_turn_unless_images_allowed(
+            &pending.session,
+            &task,
+            &messages,
+            &pending.step_evidence,
+            pending.plan_reminder_sent,
+            sink,
         )?;
         // The turn is now committed to sending, so this is its one
         // `context_assembled` record, whether or not the user amended the plan.
@@ -305,6 +314,7 @@ impl ChatOrchestrator {
         // A removal in the review and a send-time rejection both dropped their
         // manifest rows, so neither is recorded.
         self.record_memory_recall(&plan.manifest, &recalled_memory)?;
+        self.record_images_included(&pending.session.id, &task.id, &pending.turn_options.images)?;
 
         let verification_turn = pending.turn_options.verification_turn;
         let segment_pause = pending.segment.clone();

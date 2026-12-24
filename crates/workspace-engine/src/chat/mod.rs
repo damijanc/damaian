@@ -36,6 +36,7 @@ use crate::finding::{
 use crate::git_service::{DiffOptions, GitService, GitStatus, WorktreeListing};
 use crate::hash::{create_id, file_hash, now_millis, repository_id_for_root};
 use crate::hooks::{HookContext, HookDispatcher, HookEvent, HookOutcome, Verdict};
+use crate::images::ImageRef;
 use crate::indexer::{ProjectIndexer, SearchResult};
 use crate::language::detect_language;
 use crate::mcp::{McpRuntime, McpServerRuntime, McpTimeouts, parse_namespaced_tool_name};
@@ -162,6 +163,7 @@ mod tool_offer;
 use tool_offer::*;
 mod tools;
 pub(crate) use tools::*;
+mod turn_images;
 mod turn_record;
 mod turn_request;
 mod turn_state;

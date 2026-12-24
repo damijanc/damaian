@@ -344,12 +344,20 @@ and the warning is not shown.
   model*). No row offers to change the tool mode. Rerunnable; shows the
   profile's age and marks a stale one. The composer shows the native-tools
   warning while the active model has one.
-- **CLI.** `damaian provider-check [--provider <id>] [--model <name>]`, defaults
+- **CLI.** `damaian provider-check [--provider <id>] [--model <name>]
+  [--image] [--key-env <variable>]`, defaults
   the active provider and model, prints the same table, exits non-zero when
-  Connect fails.
+  Connect fails. `--image` adds #54's image step; it also runs without the
+  option when the stored profile has an image result, which the new profile
+  would otherwise drop. An unknown option is refused before anything is sent.
+  The CLI reads keys from environment variables only, so for a key kept in the
+  Keychain `--key-env` names a variable to use instead.
+- **Saving.** A run whose Connect step was not observed is shown and audited
+  but not saved, by any surface: being offline or using a wrong key says
+  nothing about the model, and would replace what an earlier run found.
 - **Audit.** Each run writes one `provider_probe_run` event: provider, model,
   base-URL host, probe version and each capability's state. Never a key, a
-  header, a prompt or a response body.
+  header, a prompt, a response body or a reason, which is the provider's text.
 
 ### 5.7 Token limits: why the per-model layer is a separate spec
 

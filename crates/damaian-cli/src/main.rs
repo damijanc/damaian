@@ -1,4 +1,5 @@
 mod mcp_serve;
+mod provider_check;
 mod skills;
 
 use std::env;
@@ -47,6 +48,8 @@ fn usage() -> &'static str {
   damaian skill-disable <repo> <name>
   damaian skill-add <folder>
   damaian skill-remove <name>
+  damaian provider-check [--provider <id>] [--model <name>] [--image] [--key-env <variable>]
+                      (sends small billed requests; see provider-check --help)
   damaian profile-set <repo> <read_only|safe_local|full|offline_private|custom-name>
   damaian profile-export <profile> [file]
   damaian profile-import <custom-name> <file> [--repo <repo>] [--replace] [--review]
@@ -350,6 +353,9 @@ fn run() -> workspace_engine::Result<()> {
         }
         "skill-remove" => {
             print!("{}", skills::remove(require_arg(&args, 1, "<name>")?)?);
+        }
+        "provider-check" => {
+            provider_check::run(&args[1..])?;
         }
         "config-set" => {
             set_config_value(&args)?;

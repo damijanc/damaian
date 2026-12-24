@@ -663,6 +663,20 @@ fn scheme_and_host(url: &str) -> Option<(&str, &str)> {
     (!host_port.is_empty()).then_some((scheme, host_port))
 }
 
+/// The host alone: no scheme, credentials, port or path, so it is safe to
+/// record or print where the URL itself might carry a password.
+pub fn url_host(url: &str) -> Option<&str> {
+    scheme_and_host(url).map(|(_, host_port)| without_port(host_port))
+}
+
+fn without_port(host_port: &str) -> &str {
+    if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or_default()
+    } else {
+        host_port.split(':').next().unwrap_or_default()
+    }
+}
+
 pub(crate) fn is_loopback_url(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
     let Some((scheme, host_port)) = scheme_and_host(&lower) else {
@@ -671,11 +685,7 @@ pub(crate) fn is_loopback_url(url: &str) -> bool {
     if scheme != "http" && scheme != "https" {
         return false;
     }
-    let host = if let Some(rest) = host_port.strip_prefix('[') {
-        rest.split(']').next().unwrap_or_default()
-    } else {
-        host_port.split(':').next().unwrap_or_default()
-    };
+    let host = without_port(host_port);
     matches!(host, "localhost" | "127.0.0.1" | "::1")
 }
 

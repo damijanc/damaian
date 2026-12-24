@@ -155,9 +155,9 @@ pub use config::{
 pub use context_manager::{
     CategoryUsage, CollectionSource, ContextBudget, ContextCategory, ContextItem, ContextKind,
     ContextManager, ContextManifest, ContextPlan, ContextRequest, ConversationSummaryUsage,
-    EffectiveLimit, ExclusionRecord, IncludedRef, LimitSource, MemoryRecallRef, PreparedContext,
-    PromptSection, PromptSectionName, RepositoryMapSource, SymbolProvenanceCounts, SymbolSource,
-    TokenEstimate,
+    EffectiveLimit, ExclusionRecord, IncludedRef, LimitSource, ManifestImage, MemoryRecallRef,
+    PreparedContext, PromptSection, PromptSectionName, RepositoryMapSource, SymbolProvenanceCounts,
+    SymbolSource, TokenEstimate,
 };
 pub use data_schema::{
     CURRENT_DATA_SCHEMA_VERSION, DataSchemaError, DataSchemaOutcome, ensure_data_dir_schema,
@@ -296,7 +296,8 @@ pub use provider_capabilities::{
     PublishedLimits, Reason, TruncationCheck, normalize_base_url,
 };
 pub use provider_probe::{
-    PROBE_TOKEN, PROBE_VERSION, ProbeOptions, ProbeStep, probe, probe_with_options,
+    PROBE_TOKEN, PROBE_VERSION, ProbeOptions, ProbeStep, ollama_truncation_warning, probe,
+    probe_with_options, run_provider_test, store_provider_test,
 };
 pub use recovery::{
     PendingVerification, QUESTION_WAITING_HEADLINE, ReattachedApproval, RecoveredTask, abandon,
@@ -408,7 +409,7 @@ pub use web_diagnostics::{
     WEB_SCENARIO_ACTIONS, WebConsoleEntry, WebDiagnosticArtifact, WebDiagnosticCall,
     WebDiagnosticDetails, WebDiagnosticKind, WebDiagnosticRecord, WebDiagnosticReport,
     WebDiagnosticsRunner, WebDiagnosticsRunnerHandle, WebDomSummary, WebFailedRequest,
-    WebScenarioStep, WebSourceLocation,
+    WebScenarioStep, WebSourceLocation, url_host,
 };
 pub use within_turn_compaction::{
     CompactedResultFact, CompactedToolKind, CompletedToolCall, CompletedToolRound,

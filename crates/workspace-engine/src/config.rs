@@ -3134,7 +3134,11 @@ impl Config {
     /// The stored capability profile for `provider` and `model` at the base URL
     /// the request would go to. Every consumer resolves the profile through
     /// here, so the active-provider base URL rule has one definition.
-    fn capability_profile(&self, provider: &str, model: &str) -> Option<&ModelCapabilityProfile> {
+    pub fn capability_profile(
+        &self,
+        provider: &str,
+        model: &str,
+    ) -> Option<&ModelCapabilityProfile> {
         let base_url = self.provider_base_url(provider);
         self.provider_capabilities
             .profile(provider, model, &base_url)

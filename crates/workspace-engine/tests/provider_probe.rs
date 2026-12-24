@@ -14,9 +14,10 @@ use workspace_engine::provider_probe::{
     PROBE_IMAGE_HEIGHT, PROBE_IMAGE_WIDTH, ollama_truncation_warning, parse_openrouter_limits,
 };
 use workspace_engine::{
-    Capability, CapabilityStore, Config, CurlModelTransport, ImageCalibration, MockModelTransport,
-    ModelCapabilityProfile, ModelTransport, Observation, PROBE_TOKEN, PROBE_VERSION, ProbeOptions,
-    ProbeStep, ProcessRegistry, TruncationCheck, probe, probe_with_options,
+    AuditLog, Capability, CapabilityStore, Config, CurlModelTransport, ImageCalibration,
+    MockModelTransport, ModelCapabilityProfile, ModelTransport, Observation, PROBE_TOKEN,
+    PROBE_VERSION, ProbeOptions, ProbeStep, ProcessRegistry, SecretScanner, TruncationCheck, probe,
+    probe_with_options, run_provider_test, store_provider_test,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -1137,4 +1138,125 @@ fn probe_runs_against_a_real_provider() {
     if image {
         assert_observed(&profile, Capability::ImageInput);
     }
+}
+
+fn audited_config(name: &str) -> Config {
+    Config {
+        data_dir: temp_dir(name),
+        ..Config::default()
+    }
+}
+
+fn audit_events(config: &Config) -> Vec<Value> {
+    fs::read_to_string(config.data_dir.join("audit/events.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("an audit line is JSON"))
+        .collect()
+}
+
+#[test]
+fn a_provider_test_writes_one_audit_event_with_states_and_no_text() {
+    let config = audited_config("audit");
+    let mut responses: Vec<(String, Option<u16>, Option<u64>)> = full_sequence()
+        .into_iter()
+        .map(|body| (body, None, None))
+        .collect();
+    responses[4] = (
+        format!(r#"{{"error":{{"message":"reasoning_effort refused for {SENTINEL_KEY}"}}}}"#),
+        Some(400),
+        None,
+    );
+    let mut transport = MockModelTransport::sequence_with_status(responses);
+    run_provider_test(
+        PROVIDER,
+        MODEL,
+        "https://user:hunter2@api.example.test:8443/v1",
+        &mut transport,
+        &config,
+        &AuditLog::new(&config.data_dir, true, SecretScanner::default()),
+        ProbeOptions::default(),
+    )
+    .expect("the run is audited");
+
+    let events = audit_events(&config);
+    assert_eq!(events.len(), 1, "{events:?}");
+    let event = events[0].as_object().expect("an object");
+    let expected = [
+        ("eventType", "provider_probe_run"),
+        ("actor", "user"),
+        ("provider", PROVIDER),
+        ("model", MODEL),
+        ("baseUrlHost", "api.example.test"),
+        ("probeVersion", "1"),
+        ("connect", "observed"),
+        ("streaming", "observed"),
+        ("usageReporting", "observed"),
+        ("nativeToolCall", "observed"),
+        ("toolResultReplay", "observed"),
+        ("parallelToolCalls", "observed"),
+        ("reasoningEffort", "unsupported"),
+        ("reasoningContent", "observed"),
+        ("imageInput", "notTested"),
+    ];
+    for (key, value) in expected {
+        assert_eq!(event.get(key), Some(&json!(value)), "{key}");
+    }
+    // Beyond those, only what every event carries: nothing holds free text.
+    let mut others: Vec<&str> = event
+        .keys()
+        .map(String::as_str)
+        .filter(|key| !expected.iter().any(|(expected, _)| expected == key))
+        .collect();
+    others.sort_unstable();
+    assert_eq!(others, ["eventId", "timestampMs", "userId"]);
+    let _ = fs::remove_dir_all(&config.data_dir);
+}
+
+#[test]
+fn storing_a_result_keeps_the_other_profiles_on_disk() {
+    let config = audited_config("store");
+    for model in ["first", "second"] {
+        let mut transport = MockModelTransport::sequence(full_sequence());
+        let profile = probe(PROVIDER, model, BASE_URL, &mut transport, &config);
+        assert!(store_provider_test(&config.data_dir, &profile).expect("stored"));
+    }
+    let store = CapabilityStore::load(&config.data_dir).expect("readable");
+    for model in ["first", "second"] {
+        assert!(
+            store.profile(PROVIDER, model, BASE_URL).is_some(),
+            "{model}"
+        );
+    }
+    let _ = fs::remove_dir_all(&config.data_dir);
+}
+
+/// Being offline or using a wrong key says nothing about the model, so it must
+/// not replace what an earlier test found, nor start a native-tools warning.
+#[test]
+fn a_test_that_never_connected_does_not_replace_the_stored_result() {
+    let config = audited_config("offline");
+    let mut transport = MockModelTransport::sequence(full_sequence());
+    let good = probe(PROVIDER, MODEL, BASE_URL, &mut transport, &config);
+    assert!(store_provider_test(&config.data_dir, &good).expect("stored"));
+
+    let mut offline = MockModelTransport::failing("", 100);
+    let failed = probe(PROVIDER, MODEL, BASE_URL, &mut offline, &config);
+    assert!(!store_provider_test(&config.data_dir, &failed).expect("not an error"));
+
+    let store = CapabilityStore::load(&config.data_dir).expect("readable");
+    assert_eq!(store.profile(PROVIDER, MODEL, BASE_URL), Some(&good));
+    let _ = fs::remove_dir_all(&config.data_dir);
+}
+
+#[test]
+fn storing_a_result_repairs_a_damaged_file() {
+    let config = audited_config("repair");
+    fs::write(CapabilityStore::path(&config.data_dir), "not json").expect("damaged file");
+    let mut transport = MockModelTransport::sequence(full_sequence());
+    let profile = probe(PROVIDER, MODEL, BASE_URL, &mut transport, &config);
+    assert!(store_provider_test(&config.data_dir, &profile).expect("stored"));
+    let store = CapabilityStore::load(&config.data_dir).expect("readable again");
+    assert_eq!(store.profile(PROVIDER, MODEL, BASE_URL), Some(&profile));
+    let _ = fs::remove_dir_all(&config.data_dir);
 }

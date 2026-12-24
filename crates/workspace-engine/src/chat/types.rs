@@ -809,6 +809,12 @@ pub struct ChatTurnOptions {
     /// missing field when unset keeps a no-skill pending turn byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill: Option<String>,
+    /// The images attached to this turn's user message (spec 54), already in
+    /// the image store. References only, so a paused turn's file holds hashes
+    /// and no pixels. The missing field when empty keeps a pending turn
+    /// without images byte-identical.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageRef>,
 }
 
 impl ChatTurnOptions {

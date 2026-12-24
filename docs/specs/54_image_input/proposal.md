@@ -397,7 +397,26 @@ removes them. **After the turn** the flattened history of later turns carries a
 text placeholder — `[image: 1440×900 PNG, attached by you, not resent]` — and
 not the pixels (O4). To show the model the same picture again the user
 re-includes it from the transcript in one click. This keeps every later turn's
-cost and prefix unchanged by an image the conversation has moved past.
+cost and prefix unchanged by an image the conversation has moved past. An
+agent-captured image reads `captured by Damaian` instead of `attached by you`.
+The placeholder follows the message after any truncation, and is counted in the
+conversation window. A conversation summary's material and quoted objective, and
+the prompt that hands a plan to a worker, carry the same text. A one-shot edit
+proposal has no conversation block, so it has no placeholder to carry.
+
+**When the model does not accept images** the turn is refused before it creates
+a session or a task, so nothing is recorded and nothing is sent, not even a
+conversation summary call. The same check covers the per-message image cap and
+malformed references. A turn that is already recorded and resumes on another
+model (after a context review or another pause, or through an approved provider
+fallback) is checked again; it ends `Failed`, with the reason as its last
+message.
+
+**In the manifest** the images are their own rows (`images`: reference, estimated
+tokens, `estimated: true`), beside the conversation and system-prompt figures.
+They are not part of `totalTokens`, which is the assembled text, and they do not
+reduce the budget that text is packed into. The request-size checks (spec 26's
+window share, spec 103's task budget) count them.
 
 An image is part of the conversation: the session log's `message_appended`
 event gains the image references (hash, MIME type, dimensions, bytes,
@@ -410,7 +429,10 @@ redactions were made; an export containing an image must additionally say that
 images are included and were **not** scanned — otherwise the notice reads as a
 guarantee covering the one thing it cannot cover. A Markdown export names each
 image by hash, dimensions and provenance and states this; a JSON export carries
-the same references and an `imagesNotScanned` count, never the bytes.
+the same references and an `imagesNotScanned` count, never the bytes. The count
+is of attachments, so the same picture attached twice counts twice, and it is
+present as 0 when there are none; the Markdown sentence appears only when there
+are images.
 
 Audit records an `image_included` event per image per turn: hash, byte size,
 dimensions, MIME type, provenance, session and task. Never the content, and

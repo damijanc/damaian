@@ -173,7 +173,12 @@ impl ChatOrchestrator {
         let transcript_messages: Vec<(String, String)> = messages
             .iter()
             .filter(|(seq, _)| *seq > previous_through && *seq <= through_seq)
-            .map(|(_, message)| (message.role.clone(), message.content.clone()))
+            .map(|(_, message)| {
+                (
+                    message.role.clone(),
+                    format!("{}{}", message.content, message.image_placeholders()),
+                )
+            })
             .collect();
         let transcript = crate::compaction::transcript_for_summary(&transcript_messages);
         // The transcript and the previous summary are stored verbatim; the

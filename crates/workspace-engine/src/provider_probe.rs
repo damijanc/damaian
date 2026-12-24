@@ -12,6 +12,7 @@
 //! Every reason it records is redacted and truncated by
 //! [`Observation::unsupported`] (requirement 7).
 
+use crate::audit::AuditLog;
 use crate::cancel::CancelToken;
 use crate::config::Config;
 use crate::error::{ClientError, ProviderRefusal, Result};
@@ -23,13 +24,15 @@ use crate::model::{
     extract_error_message, extract_usage, supported_reasoning_levels,
 };
 use crate::provider_capabilities::{
-    Capability, ImageCalibration, ModelCapabilityProfile, Observation, PublishedLimits, Reason,
-    TruncationCheck, normalize_base_url,
+    Capability, CapabilityStore, ImageCalibration, ModelCapabilityProfile, Observation,
+    PublishedLimits, Reason, TruncationCheck, normalize_base_url,
 };
 use crate::secret_scanner::SecretScanner;
-use crate::web_diagnostics::is_loopback_url;
+use crate::shared_file::CrossProcessLock;
+use crate::web_diagnostics::{is_loopback_url, url_host};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::rc::Rc;
 
 /// Changes whenever a probe step's request or meaning changes, so an older
@@ -476,6 +479,61 @@ pub fn probe_with_options<T: ModelTransport>(
         image_calibration,
         ..finish(provider, model, base_url, results, metadata.limits)
     }
+}
+
+/// A provider test the user asked for: [`probe_with_options`] plus its one
+/// `provider_probe_run` audit event (spec 117 requirement 7).
+///
+/// The event holds states only. A reason is a provider's own text, and the
+/// base URL may carry credentials, so neither is recorded.
+pub fn run_provider_test<T: ModelTransport>(
+    provider: &str,
+    model: &str,
+    base_url: &str,
+    transport: &mut T,
+    config: &Config,
+    audit_log: &AuditLog,
+    options: ProbeOptions,
+) -> Result<ModelCapabilityProfile> {
+    let profile = probe_with_options(provider, model, base_url, transport, config, options);
+    let mut fields = vec![
+        ("actor", "user".to_string()),
+        ("provider", profile.provider.clone()),
+        ("model", profile.model.clone()),
+        (
+            "baseUrlHost",
+            url_host(&profile.base_url).unwrap_or_default().to_string(),
+        ),
+        ("probeVersion", profile.probe_version.to_string()),
+    ];
+    for capability in Capability::ALL {
+        fields.push((
+            capability.as_str(),
+            profile.observation(capability).as_str().to_string(),
+        ));
+    }
+    audit_log.record("provider_probe_run", &fields)?;
+    Ok(profile)
+}
+
+/// Saves a test's result, replacing the earlier one for the same provider,
+/// model and base URL. Returns `false`, saving nothing, when the test never
+/// connected: being offline or using a wrong key says nothing about the model,
+/// and the failures that follow would replace what an earlier test found.
+///
+/// The file is read again under a lock, because the app and the CLI may each
+/// have finished a test since this process loaded its configuration.
+pub fn store_provider_test(data_dir: &Path, profile: &ModelCapabilityProfile) -> Result<bool> {
+    if *profile.observation(Capability::Connect) != Observation::Observed {
+        return Ok(false);
+    }
+    let _lock = CrossProcessLock::acquire(&CapabilityStore::path(data_dir).with_extension("lock"))?;
+    // An unreadable file is replaced: rerunning the test is how it is
+    // repaired. `save` still refuses one written by a newer Damaian.
+    let mut store = CapabilityStore::load(data_dir).unwrap_or_default();
+    store.upsert(profile.clone());
+    store.save(data_dir)?;
+    Ok(true)
 }
 
 /// Serves [`PROBE_IMAGE`] and nothing else.

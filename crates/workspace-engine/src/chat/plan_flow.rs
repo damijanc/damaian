@@ -62,12 +62,19 @@ impl ChatOrchestrator {
             .read_tasks(&pending.session.id)?
             .into_iter()
             .rev()
-            .map(|task| task.user_prompt)
-            .find(|prompt| {
-                !is_damaian_task_prompt(prompt) && prompt.split_whitespace().count() >= 4
+            .find(|task| {
+                !is_damaian_task_prompt(&task.user_prompt)
+                    && task.user_prompt.split_whitespace().count() >= 4
             })
-            .unwrap_or_else(|| pending.task.user_prompt.clone());
-        let mut prompt = request.trim().to_string();
+            .unwrap_or_else(|| pending.task.clone());
+        let mut prompt = request.user_prompt.trim().to_string();
+        // A worker gets text only, so it is told about a picture it does not
+        // have rather than left with a request that refers to one (spec 54 D12).
+        for message in self.session_store.read_messages(&pending.session.id)? {
+            if message.task_id.as_deref() == Some(request.id.as_str()) {
+                prompt.push_str(&message.image_placeholders());
+            }
+        }
         if !steps.is_empty() {
             // Spec 108 D7: Run in a worker is offered only after Approve, so
             // the plan is handed over approved. The engine, not this text,
