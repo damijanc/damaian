@@ -413,6 +413,12 @@ pub struct Asserts {
     /// the run, sorted. Read from the bare repository itself, not from
     /// Damaian's audit, so "nothing was pushed" is the remote's own answer.
     pub remote_branches: Option<Vec<String>>,
+    /// The skills the run loaded, in order, as `<name> by <user|model>`. Read
+    /// from the `skill_selected` audit events (spec 118 Task 7).
+    pub skills_loaded: Option<Vec<String>>,
+    /// Every hook invocation's verdict, in order, as `<hook id> <verdict>`.
+    /// The whole list, so a hook that was skipped shows as a missing entry.
+    pub hook_verdicts: Option<Vec<String>>,
     #[serde(default)]
     pub deterministic_only: Vec<String>,
 }
@@ -540,6 +546,10 @@ pub struct Scenario {
     /// boundary so a malformed line is a load error, not a silently ignored
     /// setting. Applied at user scope: the harness is the user here.
     pub config_overlay: Option<ConfigOverlay>,
+    /// Repository skills the user reviewed and approved before the run, by
+    /// name (spec 118 Task 7). The review goes through the engine's own
+    /// `review_skill` against the materialized fixture, so its hash is real.
+    pub approve_skills: Vec<String>,
     /// When set, the runner applies the proposed patch and drives the
     /// verification continuation to a report, including any check card and
     /// repair turns (spec 23 Task 9).
@@ -633,6 +643,8 @@ struct RawScenario {
     /// what the keys are and what values they accept.
     #[serde(default)]
     config_overlay: Option<String>,
+    #[serde(default)]
+    approve_skills: Vec<String>,
     #[serde(default)]
     verify_after_apply: bool,
     #[serde(default)]
@@ -911,6 +923,7 @@ pub fn load(path: &Path) -> Result<Scenario> {
             })?),
             None => None,
         },
+        approve_skills: raw.approve_skills,
         verify_after_apply: raw.verify_after_apply,
         check_decisions: raw.check_decisions,
         decline_baseline: raw.decline_baseline,

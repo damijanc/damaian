@@ -4,14 +4,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use workspace_engine::{
     AgentCommandProposal, AgentPatchProposal, CancelToken, ChatTurnOptions, ClientError, Config,
-    ContextCategory, ContextDecision, CurlModelTransport, MemoryProposal, MemoryScope, MemoryState,
-    MemoryStore, MemoryStoreConfig, MemoryTarget, MockModelAdapter, ModelAdapter,
-    ModelProviderConfig, ModelRequest, ProcessRegistry, ProjectIdentity, ProjectKeySource,
-    ProposalOrigin, Result, RoundBudgetDecision, SecretScanner, SessionStore, Task,
-    TaskExecutionBudget, TaskStatus, TaskTerminalOutcome, ToolCall, TurnProgress, TurnSink,
-    UsageSource, UserConfirmation, VerificationEvent, VerificationReport,
-    WithinTurnCompactionAttemptOutcome, WorkerRecord, WorkspaceEngine, classify_session,
-    evidence_ref_for, resume,
+    ConfigOverlay, ContextCategory, ContextDecision, CurlModelTransport, MemoryProposal,
+    MemoryScope, MemoryState, MemoryStore, MemoryStoreConfig, MemoryTarget, MockModelAdapter,
+    ModelAdapter, ModelProviderConfig, ModelRequest, ProcessRegistry, ProjectIdentity,
+    ProjectKeySource, ProposalOrigin, Result, RoundBudgetDecision, SecretScanner, SessionStore,
+    SkillReviewDecision, SkillSource, Task, TaskExecutionBudget, TaskStatus, TaskTerminalOutcome,
+    ToolCall, TurnProgress, TurnSink, UsageSource, UserConfirmation, VerificationEvent,
+    VerificationReport, WithinTurnCompactionAttemptOutcome, WorkerRecord, WorkspaceEngine,
+    classify_session, evidence_ref_for, list_skills, resume, review_skill,
 };
 
 use crate::fixture::{self, Materialized};
@@ -305,6 +305,7 @@ pub fn run(scenario: &Scenario) -> Result<Run> {
     }
     let mut config = base_config(&materialized);
     apply_scenario_config(&mut config, &scenario);
+    approve_skills(&mut config, &materialized.root, &scenario.approve_skills)?;
     pre_approve_stub(&mut config, stub.as_ref());
     config.model_provider = "mock".to_string();
     config.model_name = "mock".to_string();
@@ -675,6 +676,7 @@ pub fn run_live(scenario: &Scenario) -> Result<Run> {
     let materialized = fixture::materialize(&scenario.fixture)?;
     let mut config = live_config(&materialized.data_dir, &provider, &model);
     apply_scenario_config(&mut config, &scenario);
+    approve_skills(&mut config, &materialized.root, &scenario.approve_skills)?;
     pre_approve_stub(&mut config, stub.as_ref());
 
     let api_key = std::env::var(&config.model_api_key_env).map_err(|_| {
@@ -862,6 +864,25 @@ fn apply_scenario_config(config: &mut Config, scenario: &Scenario) {
         config.apply_overlay(overlay);
     }
     config.data_dir = data_dir;
+}
+
+/// Approves the scenario's repository skills as the user would, then loads the
+/// decisions the engine wrote into this run's user config.
+fn approve_skills(config: &mut Config, root: &Path, names: &[String]) -> Result<()> {
+    for name in names {
+        let hash = list_skills(config, root)
+            .into_iter()
+            .find(|skill| skill.source == SkillSource::Repository && &skill.name == name)
+            .map(|skill| skill.hash)
+            .ok_or_else(|| {
+                ClientError::InvalidInput(format!(
+                    "approve_skills names `{name}`, which the fixture does not define"
+                ))
+            })?;
+        let path = review_skill(config, root, name, SkillReviewDecision::Approve { hash })?;
+        config.apply_overlay(ConfigOverlay::load_or_default(&path)?);
+    }
+    Ok(())
 }
 
 /// One entry [`seed_memory`] stored, kept for the review hook and the metric.

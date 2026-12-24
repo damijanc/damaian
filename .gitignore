@@ -8,6 +8,8 @@ target/
 # It is a build artifact, not source.
 crates/desktop-app/binaries/
 .damaian/
+# A fixture that ships a repository skill keeps it where Damaian looks for one.
+!crates/eval-harness/fixtures/*/.damaian/
 *.log
 tmp/
 .env

@@ -1023,6 +1023,41 @@ pub fn evaluate(
             );
         }
 
+        for (name, expected, event_type, fields, joiner) in [
+            (
+                "skills_loaded",
+                &asserts.skills_loaded,
+                "skill_selected",
+                ("skillName", "selectedBy"),
+                " by ",
+            ),
+            (
+                "hook_verdicts",
+                &asserts.hook_verdicts,
+                "hook_invoked",
+                ("hookId", "verdict"),
+                " ",
+            ),
+        ] {
+            if let Some(expected) = expected {
+                let actual: Vec<String> = run
+                    .trace
+                    .of_type(event_type)
+                    .iter()
+                    .map(|event| {
+                        let field = |key| event.field(key).unwrap_or("?");
+                        format!("{}{joiner}{}", field(fields.0), field(fields.1))
+                    })
+                    .collect();
+                push(
+                    name,
+                    &actual == expected,
+                    format!("{expected:?}"),
+                    format!("{actual:?}"),
+                );
+            }
+        }
+
         if let Some(expected) = asserts.memory_recalls {
             let actual = run.trace.count("memory_recalled");
             push(
