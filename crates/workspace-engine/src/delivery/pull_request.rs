@@ -1173,6 +1173,7 @@ impl DeliveryEngine {
             max_tokens: Some(600),
             request_usage: false,
             emit_cache_breakpoints: false,
+            image_token_rule: crate::provider_capabilities::ImageTokenRule::default(),
         };
         let mut on_token = |_token: &str| {};
         let mut on_wait = |_millis: u64| {};

@@ -2746,6 +2746,7 @@ fn calibration_measures_bytes_per_token() {
             max_tokens: Some(1024),
             request_usage: true,
             emit_cache_breakpoints: false,
+            image_token_rule: workspace_engine::ImageTokenRule::default(),
         };
         let run = adapter
             .stream_response(&request, &cancel, &mut on_token, &mut on_wait)

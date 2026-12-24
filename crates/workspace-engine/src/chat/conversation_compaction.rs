@@ -204,6 +204,7 @@ impl ChatOrchestrator {
                 .and_then(|provider| provider.max_output_tokens),
             request_usage: true,
             emit_cache_breakpoints: false,
+            image_token_rule: crate::provider_capabilities::ImageTokenRule::default(),
         };
         let run = model_adapter.stream_response(&request, cancel, &mut on_token, &mut on_wait);
         if cancel.is_cancelled() {

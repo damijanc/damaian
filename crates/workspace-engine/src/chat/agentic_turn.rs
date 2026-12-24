@@ -736,7 +736,8 @@ impl ChatOrchestrator {
                 .iter()
                 .map(|message| message.content.len())
                 .sum::<usize>()
-                .div_ceil(4);
+                .div_ceil(4)
+                + image_tokens(&request.messages, request.image_token_rule);
             self.audit_log.record(
                 "model_request_prepared",
                 &[
@@ -1940,7 +1941,7 @@ impl ChatOrchestrator {
             "model_call",
             &self.config.model_name,
             false,
-            Some(model_request_json(request).len().div_ceil(4) as u64),
+            Some(estimate_request_tokens(request) as u64),
         )?;
         let model_marker_id = model_marker.id().to_string();
 
@@ -2018,7 +2019,7 @@ impl ChatOrchestrator {
                     &cancelled_run.run_id,
                     Some(&model_marker_id),
                     TokenUsage::estimated(
-                        model_request_json(request).len().div_ceil(4) as u64,
+                        estimate_request_tokens(request) as u64,
                         round_output.len().div_ceil(4) as u64,
                     ),
                     None,
@@ -2042,7 +2043,7 @@ impl ChatOrchestrator {
                     TokenUsage::measured_zero()
                 } else {
                     TokenUsage::estimated(
-                        model_request_json(request).len().div_ceil(4) as u64,
+                        estimate_request_tokens(request) as u64,
                         round_output.len().div_ceil(4) as u64,
                     )
                 };

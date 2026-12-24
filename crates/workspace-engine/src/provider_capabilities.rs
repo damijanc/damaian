@@ -194,6 +194,21 @@ pub struct ModelCapabilityProfile {
     pub damaian_version: String,
     pub results: BTreeMap<Capability, Observation>,
     pub limits: PublishedLimits,
+    /// What the probe's image cost, where the image step ran, the model saw
+    /// the image and the provider reported usage (spec 54 §5.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_calibration: Option<ImageCalibration>,
+}
+
+/// One image's measured cost: the prompt tokens the provider reported for the
+/// same question with and without it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageCalibration {
+    pub width: u32,
+    pub height: u32,
+    pub prompt_tokens_with_image: u64,
+    pub prompt_tokens_without: u64,
 }
 
 impl ModelCapabilityProfile {
@@ -765,6 +780,7 @@ mod tests {
             damaian_version: "test".into(),
             results: BTreeMap::new(),
             limits: PublishedLimits::default(),
+            image_calibration: None,
         };
         store.upsert(profile.clone());
         profile.base_url = "https://api.openai.com".into();

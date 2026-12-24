@@ -7,6 +7,7 @@ use crate::command_rules::{
 use crate::context_manager::{ContextBudget, ContextCategory};
 use crate::error::{ClientError, Result};
 use crate::hash::repository_id_for_root;
+use crate::images::ImageStore;
 use crate::mcp::{namespaced_tool_name, parse_namespaced_tool_name};
 use crate::model::{
     ModelTransport, OpenAICompatibleAdapter, TokenUsage, supported_reasoning_levels,
@@ -3225,6 +3226,16 @@ impl Config {
     ) -> OpenAICompatibleAdapter<T> {
         OpenAICompatibleAdapter::with_provider(&self.model_provider, &self.model_name, transport)
             .with_capability_profile(self)
+            .with_image_source(ImageStore::new(&self.data_dir))
+    }
+
+    /// How the active provider counts an image's tokens (spec 54 §5.6).
+    pub fn image_token_rule(&self) -> ImageTokenRule {
+        self.model_provider_config(&self.model_provider)
+            .cloned()
+            .or_else(|| builtin_model_provider_config(&self.model_provider))
+            .and_then(|provider| provider.image_token_rule)
+            .unwrap_or_default()
     }
 
     /// Whether the active model endpoint is a loopback address. Local

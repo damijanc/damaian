@@ -30,6 +30,7 @@ pub mod git_service;
 pub mod hash;
 pub mod hooks;
 pub mod ignore;
+pub mod images;
 pub mod index_cache;
 pub mod indexer;
 mod keyword_rank;
@@ -201,6 +202,11 @@ pub use hooks::{
     HookActivation, HookContext, HookDispatcher, HookEnvelope, HookEnvelopeParts, HookFailureKind,
     HookFinding, HookOutcome, HookResponse, RequestedCommand, activation, hook_definition_hash,
 };
+pub use images::{
+    ImageCaps, ImageError, ImageFormat, ImageProvenance, ImageRef, ImageSource, ImageStore,
+    JPEG_QUALITY, MAX_ENCODED_BYTES, MAX_IMAGES_PER_MESSAGE, MAX_INPUT_BYTES, MAX_LONG_EDGE_PX,
+    Normalised, is_valid_image_hash, normalise, sniff,
+};
 pub use index_cache::IndexCache;
 pub use indexer::{ProjectIndexer, RepositoryIndex, SearchResult};
 pub use language::{Declaration, SymbolKind, extract_declarations};
@@ -240,8 +246,8 @@ pub use mode::SessionMode;
 pub use model::{
     CurlModelTransport, MockModelAdapter, MockModelTransport, ModelAdapter, ModelMessage,
     ModelRequest, ModelRun, ModelTransport, OpenAICompatibleAdapter, ResponseMeta, TokenUsage,
-    ToolCall, ToolDefinition, UsageSource, extract_model_tokens, model_request_json,
-    supported_reasoning_levels,
+    ToolCall, ToolDefinition, UsageSource, estimate_request_tokens, extract_model_tokens,
+    model_request_json, supported_reasoning_levels,
 };
 pub use navigation::{DirectoryListing, NavigationController};
 pub use patch_engine::{
@@ -285,11 +291,13 @@ pub use provenance::{
 };
 pub use provider_capabilities::{
     CAPABILITY_STORE_FILE, CAPABILITY_STORE_VERSION, Capability, CapabilityState, CapabilityStore,
-    DEFAULT_IMAGE_PIXELS_PER_TOKEN, ImageInputPermission, ImageInputSource, ImageTokenFormula,
-    ImageTokenRule, MAX_REASON_CHARS, ModelCapabilityProfile, Observation, PublishedLimits, Reason,
-    TruncationCheck, normalize_base_url,
+    DEFAULT_IMAGE_PIXELS_PER_TOKEN, ImageCalibration, ImageInputPermission, ImageInputSource,
+    ImageTokenFormula, ImageTokenRule, MAX_REASON_CHARS, ModelCapabilityProfile, Observation,
+    PublishedLimits, Reason, TruncationCheck, normalize_base_url,
 };
-pub use provider_probe::{PROBE_TOKEN, PROBE_VERSION, ProbeStep, probe};
+pub use provider_probe::{
+    PROBE_TOKEN, PROBE_VERSION, ProbeOptions, ProbeStep, probe, probe_with_options,
+};
 pub use recovery::{
     PendingVerification, QUESTION_WAITING_HEADLINE, ReattachedApproval, RecoveredTask, abandon,
     classify_all, classify_session, headline, mark_failed, pending_verifications,

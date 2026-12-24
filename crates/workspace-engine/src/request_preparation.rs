@@ -30,8 +30,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::context_manager::TokenEstimate;
-use crate::model::{ModelRequest, model_request_json, provider_messages_json};
+use crate::model::{
+    ModelRequest, estimate_messages_tokens, estimate_request_tokens, model_request_json,
+    provider_messages_json,
+};
 use crate::secret_scanner::SecretScanner;
 use crate::within_turn_compaction::{
     CompactedResultFact, CompletedToolRound, WithinTurnCompactionInvalidInput,
@@ -209,8 +211,7 @@ pub fn request_threshold_tokens(context_window: usize, window_share_bps: u16) ->
 /// a message-only fit cannot mask fixed overhead (model name, options or native
 /// tool schemas) pushing the real request over the window share.
 pub fn prepare_request(input: &RequestPreparationInput<'_>) -> RequestPreparationOutcome {
-    let full_before = model_request_json(input.request);
-    let request_tokens_before = TokenEstimate::Prose.tokens(&full_before);
+    let request_tokens_before = estimate_request_tokens(input.request);
     let Some(context_window) = input.context_window else {
         return RequestPreparationOutcome::Unchanged;
     };
@@ -219,12 +220,15 @@ pub fn prepare_request(input: &RequestPreparationInput<'_>) -> RequestPreparatio
         return RequestPreparationOutcome::Unchanged;
     }
 
+    let rule = input.request.image_token_rule;
+    let message_tokens_before = estimate_messages_tokens(&input.request.messages, rule);
+    let full_before = model_request_json(input.request);
     let messages_json = provider_messages_json(&input.request.messages);
-    let message_tokens_before = TokenEstimate::Prose.tokens(&messages_json);
     // `model_request_json` always embeds `provider_messages_json` verbatim, so
     // this subtraction is the exact unchanged overhead. `saturating_sub`
     // cannot hide a negative value: a serializer change that stopped embedding
     // the array would leave overhead at zero and the target at the threshold.
+    // Images are part of the message view, so the target includes their tokens.
     let overhead_bytes = full_before.len().saturating_sub(messages_json.len());
     let fixed_overhead_tokens = overhead_bytes.div_ceil(4);
     let target_bytes = threshold.saturating_mul(4);
@@ -287,6 +291,7 @@ pub fn prepare_request(input: &RequestPreparationInput<'_>) -> RequestPreparatio
         rounds: input.completed_rounds,
         pinned_call_ids: input.pinned_call_ids,
         token_target: message_target_tokens,
+        image_token_rule: rule,
         scanner: input.scanner,
     });
 
@@ -368,8 +373,7 @@ fn resolve_reduction(
         WithinTurnCompactionOutcome::Compacted(view) => {
             let mut request = original.clone();
             request.messages = view.messages;
-            let full_after = model_request_json(&request);
-            let request_tokens_after = TokenEstimate::Prose.tokens(&full_after);
+            let request_tokens_after = estimate_request_tokens(&request);
             if request_tokens_after > threshold {
                 // The reducer met its message target but the complete body did
                 // not fit. Rounding must never be allowed to claim otherwise.
@@ -450,7 +454,7 @@ fn resolve_reduction(
 fn minimum_full_request_tokens(request: &ModelRequest) -> usize {
     let mut empty = request.clone();
     empty.messages.clear();
-    TokenEstimate::Prose.tokens(&model_request_json(&empty))
+    estimate_request_tokens(&empty)
 }
 
 fn request_tokens_from_message_tokens(
@@ -507,6 +511,7 @@ mod tests {
             max_tokens: Some(512),
             request_usage: true,
             emit_cache_breakpoints: false,
+            image_token_rule: crate::provider_capabilities::ImageTokenRule::default(),
         }
     }
 

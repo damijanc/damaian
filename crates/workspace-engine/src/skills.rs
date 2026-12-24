@@ -1636,6 +1636,14 @@ pub fn add_user_skill(config: &Config, folder: impl AsRef<Path>) -> EngineResult
             "A user skill named `{name}` already exists"
         )));
     }
+    // The enablement is keyed by name and declared needs, so one left by a
+    // skill that was removed or deleted by hand would switch this package on
+    // before the user has seen it (requirement 5). Cleared before the package
+    // becomes visible.
+    if let Err(error) = clear_user_enablement(config, &name) {
+        let _ = fs::remove_dir_all(&temporary);
+        return Err(error);
+    }
     if let Err(error) = fs::rename(&temporary, &target) {
         let _ = fs::remove_dir_all(&temporary);
         return Err(error.into());
@@ -1650,6 +1658,17 @@ pub fn add_user_skill(config: &Config, folder: impl AsRef<Path>) -> EngineResult
         ],
     )?;
     Ok(target)
+}
+
+/// Turns off a stored user-wide enablement for `name`, if there is one.
+fn clear_user_enablement(config: &Config, name: &str) -> EngineResult<()> {
+    let path = config.user_config_path();
+    let mut overlay = ConfigOverlay::load_or_default(&path)?;
+    if overlay.skill_enabled_user.contains_key(name) {
+        overlay.set(&format!("skill_enabled.user.{name}"), "off")?;
+        overlay.save(&path)?;
+    }
+    Ok(())
 }
 
 /// Removes one of the user's own skills. A repository skill is never deleted

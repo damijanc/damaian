@@ -204,6 +204,7 @@ fn a_draft_sends_no_effort_to_a_model_that_rejects_it() {
         )]
         .into(),
         limits: PublishedLimits::default(),
+        image_calibration: None,
     };
     config.provider_capabilities = CapabilityStore::new(vec![profile]);
     assert_eq!(draft(&fixture.engine), None);

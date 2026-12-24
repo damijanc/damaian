@@ -200,10 +200,19 @@ A message holds references, so a paused turn's file under
 
 **The estimator never sees base64 (D2).** Every caller that measures
 `model_request_json(..).len() / 4` today would count a 1 MB image as 350,000
-tokens. The serialiser therefore takes the image's form as an argument: the
-send path inlines the data URI, and every estimating path writes a short fixed
-placeholder and adds the image's rule-based estimate (§5.6) instead. A test
-pins each estimating call site to the placeholder form.
+tokens. One serialiser therefore writes two forms. The estimating form, which
+`model_request_json` returns, holds a short fixed placeholder, and
+`estimate_request_tokens` adds the image's rule-based estimate (§5.6). The
+sending form inlines the data URI, and only the adapter can write it, because
+only it can fail: a missing or altered image fails the request before anything
+is sent. `ModelRequest` carries the provider's token rule, so no caller that
+measures a request can leave the images out.
+
+**A large body is sent in pieces.** The body reaches `curl` as configuration on
+stdin, and curl refuses a configuration line over 10 MB, which two or three
+images near the cap exceed. A body over 4 MiB is split over several `json`
+lines, which curl (7.82 or later) joins unchanged. It is never written to disk
+and never appears in the process arguments.
 
 ### 5.2 Provider capability
 
@@ -228,11 +237,12 @@ Requirement 3 follows [spec 117](../117_provider_capability_validation/proposal.
   question only a model that saw it can answer (the two colours of its two
   halves, left then right). A rejected request is `Unsupported`; a wrong answer
   is `Unsupported` ("the image was not seen"), because a provider that quietly
-  strips images is the case requirement 3 exists for; a transport failure is
-  `Inconclusive`. The step runs only when the provider declares
-  `supports_image_input: true` or the user asks for it. It records a
-  calibration figure: the image's dimensions and the provider-reported prompt
-  tokens with and without it.
+  strips images is the case requirement 3 exists for; a failure that is not
+  about the image (transport, rate limit, server error, exhausted balance, an
+  answer cut off by its token ceiling) is `Inconclusive`. The step runs only
+  when the provider declares `supports_image_input: true` or the user asks for
+  it. It records a calibration figure: the image's dimensions and the
+  provider-reported prompt tokens with and without it.
 
 The original objection to probing — that the failure mode of guessing wrong is
 a rejected request carrying the user's screenshot — does not apply to a

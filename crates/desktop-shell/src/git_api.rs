@@ -308,6 +308,7 @@ pub(crate) fn draft_commit_message_with(
         max_tokens: engine.config.max_output_tokens(),
         request_usage: engine.config.provider_reports_usage(),
         emit_cache_breakpoints: engine.config.supports_explicit_cache_breakpoints(),
+        image_token_rule: workspace_engine::ImageTokenRule::default(),
     };
     let cancel = CancelToken::new();
     let mut on_token = |_token: &str| {};

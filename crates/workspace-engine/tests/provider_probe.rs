@@ -10,11 +10,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use workspace_engine::model::MetadataRequest;
 use workspace_engine::provider_probe::{
-    OLLAMA_TRUNCATION_MARKER, ollama_truncation_warning, parse_openrouter_limits,
+    OLLAMA_TRUNCATION_MARKER, PROBE_IMAGE, PROBE_IMAGE_COLOURS, PROBE_IMAGE_HASH,
+    PROBE_IMAGE_HEIGHT, PROBE_IMAGE_WIDTH, ollama_truncation_warning, parse_openrouter_limits,
 };
 use workspace_engine::{
-    Capability, Config, CurlModelTransport, MockModelTransport, ModelTransport, Observation,
-    PROBE_TOKEN, PROBE_VERSION, ProbeStep, ProcessRegistry, TruncationCheck, probe,
+    Capability, CapabilityStore, Config, CurlModelTransport, ImageCalibration, MockModelTransport,
+    ModelCapabilityProfile, ModelTransport, Observation, PROBE_TOKEN, PROBE_VERSION, ProbeOptions,
+    ProbeStep, ProcessRegistry, TruncationCheck, probe, probe_with_options,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -119,7 +121,7 @@ fn full_sequence() -> Vec<String> {
     ]
 }
 
-fn assert_observed(profile: &workspace_engine::ModelCapabilityProfile, capability: Capability) {
+fn assert_observed(profile: &ModelCapabilityProfile, capability: Capability) {
     assert_eq!(
         profile.results.get(&capability),
         Some(&Observation::Observed),
@@ -136,7 +138,7 @@ fn every_step_is_observed_on_a_fully_capable_provider() {
     assert_eq!(profile.results.len(), Capability::ALL.len());
     for capability in Capability::ALL {
         if capability == Capability::ImageInput {
-            // Spec 54 Task 2 adds the step; Task 3 gives it an image to send.
+            // Only `probe_with_options` runs the image step (spec 54 Task 3).
             assert_eq!(
                 profile.results.get(&capability),
                 Some(&Observation::NotTested)
@@ -145,6 +147,7 @@ fn every_step_is_observed_on_a_fully_capable_provider() {
         }
         assert_observed(&profile, capability);
     }
+    assert_eq!(profile.image_calibration, None);
     assert_eq!(profile.provider, PROVIDER);
     assert_eq!(profile.model, MODEL);
     assert_eq!(profile.base_url, BASE_URL);
@@ -758,6 +761,295 @@ fn openrouter_publishes_limits_from_its_models_endpoint() {
     assert_eq!(limits.source.as_deref(), Some("openrouter /api/v1/models"));
 }
 
+/// Runs the probe with its image step: the ordinary answers, then `image`.
+fn probe_image(
+    image: Vec<(String, Option<u16>, Option<u64>)>,
+) -> (ModelCapabilityProfile, MockModelTransport) {
+    let mut responses: Vec<_> = full_sequence()
+        .into_iter()
+        .map(|body| (body, None, None))
+        .collect();
+    responses.extend(image);
+    let mut transport = MockModelTransport::sequence_with_status(responses);
+    let profile = probe_with_options(
+        PROVIDER,
+        MODEL,
+        BASE_URL,
+        &mut transport,
+        &config(),
+        ProbeOptions { image: true },
+    );
+    (profile, transport)
+}
+
+fn ok(body: String) -> (String, Option<u16>, Option<u64>) {
+    (body, None, None)
+}
+
+/// The number of `image_url` parts in one request body.
+fn image_parts(body: &str) -> usize {
+    let body: Value = serde_json::from_str(body).expect("a request body is JSON");
+    body["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .filter_map(|message| message["content"].as_array())
+        .flatten()
+        .filter(|part| part["type"] == "image_url")
+        .count()
+}
+
+#[test]
+fn the_probe_image_is_what_its_constants_say() {
+    use sha2::Digest as _;
+    assert!(PROBE_IMAGE.len() < 1024, "{} bytes", PROBE_IMAGE.len());
+    let hash: String = sha2::Sha256::digest(PROBE_IMAGE)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(hash, PROBE_IMAGE_HASH);
+
+    let image = image::load_from_memory(PROBE_IMAGE)
+        .expect("it decodes")
+        .to_rgb8();
+    assert_eq!(image.dimensions(), (PROBE_IMAGE_WIDTH, PROBE_IMAGE_HEIGHT));
+    assert_eq!(PROBE_IMAGE_COLOURS, ["yellow", "green"]);
+    for (x, _, pixel) in image.enumerate_pixels() {
+        let expected = if x < PROBE_IMAGE_WIDTH / 2 {
+            [255, 220, 0]
+        } else {
+            [0, 128, 0]
+        };
+        assert_eq!(pixel.0, expected);
+    }
+}
+
+#[test]
+fn the_image_step_does_not_run_unless_asked() {
+    let mut plain = MockModelTransport::sequence(full_sequence());
+    probe(PROVIDER, MODEL, BASE_URL, &mut plain, &config());
+    let mut off = MockModelTransport::sequence(full_sequence());
+    let profile = probe_with_options(
+        PROVIDER,
+        MODEL,
+        BASE_URL,
+        &mut off,
+        &config(),
+        ProbeOptions::default(),
+    );
+    assert_eq!(off.requests, plain.requests);
+    assert_eq!(off.requests.len(), 5);
+    assert!(off.requests.iter().all(|body| image_parts(body) == 0));
+    assert_eq!(
+        profile.results[&Capability::ImageInput],
+        Observation::NotTested
+    );
+}
+
+#[test]
+fn naming_both_colours_is_observed_and_calibrated() {
+    let (profile, transport) = probe_image(vec![
+        ok(sse("Yellow, then green.", Some((130, 5)))),
+        ok(sse("I see no image.", Some((41, 6)))),
+    ]);
+    assert_observed(&profile, Capability::ImageInput);
+    assert_eq!(
+        profile.image_calibration,
+        Some(ImageCalibration {
+            width: PROBE_IMAGE_WIDTH,
+            height: PROBE_IMAGE_HEIGHT,
+            prompt_tokens_with_image: 130,
+            prompt_tokens_without: 41,
+        })
+    );
+    for capability in Capability::ALL {
+        assert_observed(&profile, capability);
+    }
+
+    // Exactly the embedded image, once, and the same question without it.
+    assert_eq!(transport.requests.len(), 7);
+    let counts: Vec<usize> = transport
+        .requests
+        .iter()
+        .map(|body| image_parts(body))
+        .collect();
+    assert_eq!(counts, [0, 0, 0, 0, 0, 1, 0]);
+    let with: Value = serde_json::from_str(&transport.requests[5]).unwrap();
+    let without: Value = serde_json::from_str(&transport.requests[6]).unwrap();
+    let parts = &with["messages"][0]["content"];
+    assert_eq!(parts[0]["text"], without["messages"][0]["content"]);
+    let question = parts[0]["text"].as_str().unwrap().to_lowercase();
+    for colour in PROBE_IMAGE_COLOURS {
+        assert!(!question.contains(colour), "the question gives it away");
+    }
+    use base64::Engine as _;
+    assert_eq!(
+        parts[1]["image_url"]["url"].as_str().unwrap(),
+        format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(PROBE_IMAGE)
+        )
+    );
+}
+
+#[test]
+fn an_answer_without_the_colours_in_order_is_unsupported() {
+    for answer in [
+        "I cannot see any image.",
+        "red, blue",
+        "green, yellow",
+        "yellow",
+        "red, yellow, green, blue",
+    ] {
+        let (profile, transport) = probe_image(vec![ok(sse(answer, Some((40, 5))))]);
+        assert_eq!(
+            profile.results[&Capability::ImageInput],
+            Observation::unsupported(
+                "the image was not seen",
+                &workspace_engine::SecretScanner::default()
+            ),
+            "{answer}"
+        );
+        assert_eq!(profile.image_calibration, None);
+        assert_eq!(transport.requests.len(), 6, "nothing left to calibrate");
+    }
+}
+
+#[test]
+fn a_rejected_image_is_unsupported_with_a_redacted_reason() {
+    let body = json!({"error": {"message":
+        format!("unknown variant `image_url` for key {SENTINEL_KEY} {}", "x".repeat(2_000))}})
+    .to_string();
+    for status in [Some(400), None] {
+        let (profile, _) = probe_image(vec![(body.clone(), status, None)]);
+        let observation = &profile.results[&Capability::ImageInput];
+        assert!(
+            matches!(observation, Observation::Unsupported { .. }),
+            "{status:?}: {observation:?}"
+        );
+        let reason = observation.reason().unwrap();
+        assert!(reason.contains("image_url"), "{reason}");
+        assert!(!reason.contains(SENTINEL_KEY), "{reason}");
+        assert!(reason.chars().count() <= 300);
+        assert_observed(&profile, Capability::NativeToolCall);
+    }
+}
+
+/// None of these says anything about images, and `Unsupported` would override
+/// the user's own `supports_image_input = true`.
+#[test]
+fn a_failure_that_is_not_about_the_image_is_inconclusive() {
+    let error = |message: &str| json!({"error": {"message": message}}).to_string();
+    let truncated = json!({"choices": [{
+        "message": {"role": "assistant", "content": "Let me look at the"},
+        "finish_reason": "length",
+    }]})
+    .to_string();
+    for (what, response) in [
+        ("quota", (error("Insufficient Balance"), Some(402), None)),
+        ("cut off", ok(truncated)),
+        ("empty", ok(message("", None, None))),
+    ] {
+        let (profile, _) = probe_image(vec![response]);
+        assert!(
+            matches!(
+                profile.results[&Capability::ImageInput],
+                Observation::Inconclusive { .. }
+            ),
+            "{what}: {:?}",
+            profile.results[&Capability::ImageInput]
+        );
+    }
+}
+
+/// Answers the ordinary steps, then the connection fails.
+struct DropsImages(MockModelTransport);
+
+impl ModelTransport for DropsImages {
+    fn send(&mut self, request_body: &str) -> workspace_engine::error::Result<String> {
+        if image_parts(request_body) > 0 {
+            return Err(workspace_engine::ClientError::Io(
+                "Model provider transport failed: connection reset".to_string(),
+            ));
+        }
+        self.0.send(request_body)
+    }
+}
+
+#[test]
+fn a_transport_failure_on_the_image_step_is_inconclusive() {
+    let mut transport = DropsImages(MockModelTransport::sequence(full_sequence()));
+    let profile = probe_with_options(
+        PROVIDER,
+        MODEL,
+        BASE_URL,
+        &mut transport,
+        &config(),
+        ProbeOptions { image: true },
+    );
+    assert!(matches!(
+        profile.results[&Capability::ImageInput],
+        Observation::Inconclusive { .. }
+    ));
+}
+
+#[test]
+fn a_provider_that_reports_no_usage_is_not_calibrated() {
+    let (profile, transport) = probe_image(vec![ok(sse("yellow, green", None))]);
+    assert_observed(&profile, Capability::ImageInput);
+    assert_eq!(profile.image_calibration, None);
+    assert_eq!(transport.requests.len(), 6);
+}
+
+/// A model that thinks first can spend its whole allowance on the question
+/// without an image and answer nothing. Its prompt tokens still count.
+#[test]
+fn calibration_does_not_need_an_answer_without_the_image() {
+    let thought_only = json!({
+        "choices": [{
+            "message": {"role": "assistant", "content": "", "reasoning_content": "No image?"},
+            "finish_reason": "length",
+        }],
+        "usage": {"prompt_tokens": 41, "completion_tokens": 64},
+    })
+    .to_string();
+    let (profile, _) = probe_image(vec![
+        ok(sse("yellow, green", Some((130, 5)))),
+        ok(thought_only),
+    ]);
+    assert_observed(&profile, Capability::ImageInput);
+    assert_eq!(
+        profile
+            .image_calibration
+            .map(|calibration| calibration.prompt_tokens_without),
+        Some(41)
+    );
+}
+
+#[test]
+fn the_calibration_round_trips_through_the_store() {
+    let dir = temp_dir("calibration");
+    let (calibrated, _) = probe_image(vec![
+        ok(sse("yellow, green", Some((130, 5)))),
+        ok(sse("none", Some((41, 6)))),
+    ]);
+    let store = CapabilityStore::new(vec![calibrated]);
+    store.save(&dir).expect("the store is written");
+    assert_eq!(CapabilityStore::load(&dir).expect("it loads"), store);
+
+    // Absent is not written, so a profile stored before the field existed and
+    // one without calibration read the same.
+    let mut plain = store.profiles[0].clone();
+    plain.image_calibration = None;
+    let text = serde_json::to_string(&plain).unwrap();
+    assert!(!text.contains("imageCalibration"), "{text}");
+    assert_eq!(
+        serde_json::from_str::<ModelCapabilityProfile>(&text).unwrap(),
+        plain
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
 /// Runs the real probe against a provider the developer names. Manual only:
 /// it calls a real provider and spends money.
 ///
@@ -766,10 +1058,14 @@ fn openrouter_publishes_limits_from_its_models_endpoint() {
 /// DAMAIAN_PROBE_MODEL=deepseek-v4-flash \
 /// DAMAIAN_PROBE_API_KEY_ENV=DEEPSEEK_API_KEY \
 /// DAMAIAN_PROBE_BASE_URL=https://api.deepseek.com \
+/// DAMAIAN_PROBE_IMAGE=1 \
 /// DAMAIAN_DATA_DIR=/tmp/damaian-probe-live \
 /// cargo test -p workspace-engine --test provider_probe \
 ///   probe_runs_against_a_real_provider -- --ignored --nocapture
 /// ```
+///
+/// `DAMAIAN_PROBE_IMAGE=1` adds spec 54's image step and expects the model to
+/// see the image; leave it out for a model without vision.
 ///
 /// `DAMAIAN_PROBE_BASE_URL` is optional for `openai`, `deepseek` and
 /// `openrouter`, whose built-in endpoints are used otherwise. The key is read
@@ -821,7 +1117,15 @@ fn probe_runs_against_a_real_provider() {
         ProcessRegistry::open(&data_dir).expect("open the process registry"),
         &data_dir,
     );
-    let profile = probe(&provider, &model, &base_url, &mut transport, &config);
+    let image = std::env::var("DAMAIAN_PROBE_IMAGE").is_ok_and(|value| value == "1");
+    let profile = probe_with_options(
+        &provider,
+        &model,
+        &base_url,
+        &mut transport,
+        &config,
+        ProbeOptions { image },
+    );
 
     println!(
         "{}",
@@ -829,5 +1133,8 @@ fn probe_runs_against_a_real_provider() {
     );
     if !custom_data_dir {
         let _ = fs::remove_dir_all(data_dir);
+    }
+    if image {
+        assert_observed(&profile, Capability::ImageInput);
     }
 }

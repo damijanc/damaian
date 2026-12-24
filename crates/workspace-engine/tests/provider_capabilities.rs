@@ -49,6 +49,7 @@ fn profile(
         damaian_version: "0.0.0-test".to_string(),
         results: BTreeMap::new(),
         limits: PublishedLimits::default(),
+        image_calibration: None,
     }
 }
 
@@ -704,6 +705,7 @@ fn request_body(
         max_tokens: config.max_output_tokens(),
         request_usage: config.provider_reports_usage(),
         emit_cache_breakpoints: config.supports_explicit_cache_breakpoints(),
+        image_token_rule: workspace_engine::ImageTokenRule::default(),
     };
     model_request_json(&request)
 }

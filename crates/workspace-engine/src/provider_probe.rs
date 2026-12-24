@@ -16,14 +16,15 @@ use crate::cancel::CancelToken;
 use crate::config::Config;
 use crate::error::{ClientError, ProviderRefusal, Result};
 use crate::hash::now_millis;
+use crate::images::{ImageError, ImageProvenance, ImageRef, ImageSource};
 use crate::model::{
     MetadataRequest, ModelAdapter, ModelMessage, ModelRequest, ModelRun, ModelTransport,
     OpenAICompatibleAdapter, ResponseMeta, ToolCall, ToolDefinition, UsageSource,
-    supported_reasoning_levels,
+    extract_error_message, extract_usage, supported_reasoning_levels,
 };
 use crate::provider_capabilities::{
-    Capability, ModelCapabilityProfile, Observation, PublishedLimits, Reason, TruncationCheck,
-    normalize_base_url,
+    Capability, ImageCalibration, ModelCapabilityProfile, Observation, PublishedLimits, Reason,
+    TruncationCheck, normalize_base_url,
 };
 use crate::secret_scanner::SecretScanner;
 use crate::web_diagnostics::is_loopback_url;
@@ -53,6 +54,31 @@ fn tool_prompt() -> String {
 
 /// Every step is small: a one-word answer or one or two tool calls.
 const MAX_TOKENS: u32 = 64;
+/// The image step's ceiling. Vision models that think first spend it on
+/// thinking; the answer itself is two words.
+const IMAGE_MAX_TOKENS: u32 = 1024;
+
+/// The image the image step sends: two solid halves, made for this purpose.
+/// It is the only image the probe can send, so the step carries nothing of
+/// the user's (spec 54 §5.2).
+pub const PROBE_IMAGE: &[u8] = include_bytes!("../assets/probe_image.png");
+pub const PROBE_IMAGE_HASH: &str =
+    "d94715c96fd0a74d2bb0ccdf2790ebe45a55e6b40c889e93119e2d1e6059c0d2";
+pub const PROBE_IMAGE_WIDTH: u32 = 256;
+pub const PROBE_IMAGE_HEIGHT: u32 = 256;
+/// Left half, then right half. Not red and blue, which is what a model that
+/// was never shown the image would most likely guess.
+pub const PROBE_IMAGE_COLOURS: [&str; 2] = ["yellow", "green"];
+const IMAGE_PROMPT: &str = "This image has two halves, each one solid colour. Name the colour of \
+     the left half, then the colour of the right half. Reply with only the two colour words.";
+const IMAGE_NOT_SEEN_REASON: &str = "the image was not seen";
+/// The colour words an answer is searched for, so a list of guesses that
+/// happens to contain the right two is not taken for an answer.
+const COLOUR_WORDS: [&str; 14] = [
+    "red", "orange", "yellow", "green", "blue", "purple", "violet", "pink", "magenta", "cyan",
+    "brown", "black", "white", "gray",
+];
+
 const PROBE_TOOL_NAME: &str = "probe_echo";
 const TEXTUAL_TOOL_CALL_REASON: &str = "answered with a textual tool call";
 
@@ -82,8 +108,7 @@ const TRUNCATION_FILLER: &str =
 /// The logical steps, in the order they run.
 ///
 /// One variant per capability, and [`ProbeStep::capability`] maps each to the
-/// capability it records. #54 adds its image step by adding a variant here and
-/// a step in [`probe`].
+/// capability it records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProbeStep {
     Connect,
@@ -94,8 +119,8 @@ pub enum ProbeStep {
     ParallelToolCalls,
     ReasoningEffort,
     ReasoningContent,
-    /// Spec 54's image step. Recorded `NotTested` until spec 54 Task 3 gives
-    /// it a synthetic image to send; [`probe`] does not run it yet.
+    /// Spec 54's image step. Runs only with [`ProbeOptions::image`], and is
+    /// recorded `NotTested` otherwise.
     ImageInput,
 }
 
@@ -128,6 +153,33 @@ impl ProbeStep {
     }
 }
 
+/// What a probe run does beyond the steps every run takes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProbeOptions {
+    /// Send the synthetic [`PROBE_IMAGE`] and check that the model saw it. Off
+    /// by default: most models take no images, and the step costs up to two
+    /// more requests.
+    pub image: bool,
+}
+
+/// [`probe_with_options`] with the default options: no image step.
+pub fn probe<T: ModelTransport>(
+    provider: &str,
+    model: &str,
+    base_url: &str,
+    transport: &mut T,
+    config: &Config,
+) -> ModelCapabilityProfile {
+    probe_with_options(
+        provider,
+        model,
+        base_url,
+        transport,
+        config,
+        ProbeOptions::default(),
+    )
+}
+
 /// Probes one provider and model and returns the profile to store.
 ///
 /// It also reads the limits the provider publishes — `GET /api/v1/models` for
@@ -142,12 +194,13 @@ impl ProbeStep {
 /// the "no profile, no change" rule). It remains the shared entry point the
 /// three callers use (D1) and the place later steps can reach the data
 /// directory.
-pub fn probe<T: ModelTransport>(
+pub fn probe_with_options<T: ModelTransport>(
     provider: &str,
     model: &str,
     base_url: &str,
     transport: &mut T,
     config: &Config,
+    options: ProbeOptions,
 ) -> ModelCapabilityProfile {
     let _ = config;
 
@@ -168,7 +221,8 @@ pub fn probe<T: ModelTransport>(
             inner: transport,
             captured: captured.clone(),
         },
-    );
+    )
+    .with_image_source(EmbeddedProbeImage);
 
     // Connect, Streaming and Usage share one streamed one-word call. A 401/403
     // is the one failure that stops the run: nothing after it can succeed with
@@ -392,6 +446,14 @@ pub fn probe<T: ModelTransport>(
         results.insert(Capability::ReasoningEffort, observation);
     }
 
+    let mut image_calibration = None;
+    if options.image {
+        let (observation, calibration) =
+            check_image_input(&mut adapter, &captured, provider, model, &scanner);
+        results.insert(Capability::ImageInput, observation);
+        image_calibration = calibration;
+    }
+
     // The one behavioural limit check (spec 117 §5.5, D6). Ollama applies the
     // model's `num_ctx` and may truncate an over-length prompt silently; on a
     // loopback endpoint the request is free, so it is worth establishing
@@ -410,7 +472,123 @@ pub fn probe<T: ModelTransport>(
         ));
     }
 
-    finish(provider, model, base_url, results, metadata.limits)
+    ModelCapabilityProfile {
+        image_calibration,
+        ..finish(provider, model, base_url, results, metadata.limits)
+    }
+}
+
+/// Serves [`PROBE_IMAGE`] and nothing else.
+struct EmbeddedProbeImage;
+
+impl ImageSource for EmbeddedProbeImage {
+    fn image_bytes(&self, image: &ImageRef) -> std::result::Result<Vec<u8>, ImageError> {
+        if image.hash == PROBE_IMAGE_HASH {
+            Ok(PROBE_IMAGE.to_vec())
+        } else {
+            Err(ImageError::NotFound {
+                hash: image.hash.clone(),
+            })
+        }
+    }
+}
+
+/// Asks about [`PROBE_IMAGE`], and when the model saw it, asks the same
+/// question without it to learn what the image cost.
+///
+/// `Unsupported` outranks the user's own `supports_image_input = true`, so it
+/// is recorded only for what shows images do not work: a rejected request, or
+/// a finished answer that does not describe the image. A rate limit, an
+/// exhausted balance, a broken connection or an answer cut off by its token
+/// ceiling is `Inconclusive`.
+fn check_image_input<T: ModelTransport>(
+    adapter: &mut OpenAICompatibleAdapter<ProbeTransport<'_, T>>,
+    captured: &CapturedResponse,
+    provider: &str,
+    model: &str,
+    scanner: &SecretScanner,
+) -> (Observation, Option<ImageCalibration>) {
+    let image = ImageRef {
+        hash: PROBE_IMAGE_HASH.to_string(),
+        mime_type: "image/png".to_string(),
+        width: PROBE_IMAGE_WIDTH,
+        height: PROBE_IMAGE_HEIGHT,
+        bytes: PROBE_IMAGE.len() as u64,
+        provenance: ImageProvenance::AgentCaptured,
+    };
+    let ask = |message| {
+        let mut request = request(provider, model, vec![message], None, true);
+        request.max_tokens = Some(IMAGE_MAX_TOKENS);
+        request
+    };
+
+    // Cleared so that a request failing before it is sent cannot be judged by
+    // the previous step's response.
+    captured.clear();
+    let with_image = ask(ModelMessage::user_with_images(IMAGE_PROMPT, vec![image]));
+    let run = match run_step(adapter, &with_image) {
+        Ok(run) => run,
+        Err(error) => {
+            let rejected = match &error {
+                ClientError::Provider(refusal, _) => {
+                    matches!(
+                        refusal,
+                        ProviderRefusal::BadRequest | ProviderRefusal::Unknown
+                    )
+                }
+                // An error body on a response whose status said nothing.
+                _ => extract_error_message(&captured.text()).is_some(),
+            };
+            let reason = error.to_string();
+            let observation = if rejected {
+                Observation::unsupported(reason, scanner)
+            } else {
+                Observation::inconclusive(reason, scanner)
+            };
+            return (observation, None);
+        }
+    };
+    if !names_the_probe_colours(&run.content) {
+        let observation = if run.truncated {
+            Observation::inconclusive("the answer was cut off before it named a colour", scanner)
+        } else {
+            Observation::unsupported(IMAGE_NOT_SEEN_REASON, scanner)
+        };
+        return (observation, None);
+    }
+
+    let with_image_tokens =
+        (run.usage.source == UsageSource::Measured).then_some(run.usage.input_tokens);
+    let calibration = with_image_tokens.and_then(|prompt_tokens_with_image| {
+        // Only the reported prompt tokens matter, so the usual small ceiling
+        // does, and the figure is read from the response itself: a model that
+        // spends the ceiling on thinking answers nothing, which the adapter
+        // reports as an error although the usage arrived.
+        let mut without_image = ask(ModelMessage::user(IMAGE_PROMPT));
+        without_image.max_tokens = Some(MAX_TOKENS);
+        captured.clear();
+        let _ = run_step(adapter, &without_image);
+        let without = extract_usage(&captured.text())?;
+        Some(ImageCalibration {
+            width: PROBE_IMAGE_WIDTH,
+            height: PROBE_IMAGE_HEIGHT,
+            prompt_tokens_with_image,
+            prompt_tokens_without: without.input_tokens,
+        })
+    });
+    (Observation::Observed, calibration)
+}
+
+/// Whether the colour words in `answer` are exactly the image's two, in order.
+fn names_the_probe_colours(answer: &str) -> bool {
+    let answer = answer.to_lowercase();
+    let mut named: Vec<&str> = Vec::new();
+    for word in answer.split(|character: char| !character.is_alphabetic()) {
+        if COLOUR_WORDS.contains(&word) && !named.contains(&word) {
+            named.push(word);
+        }
+    }
+    named == PROBE_IMAGE_COLOURS
 }
 
 fn finish(
@@ -429,6 +607,7 @@ fn finish(
         damaian_version: env!("CARGO_PKG_VERSION").to_string(),
         results,
         limits,
+        image_calibration: None,
     }
 }
 
@@ -673,6 +852,7 @@ fn request(
         max_tokens: Some(MAX_TOKENS),
         request_usage,
         emit_cache_breakpoints: false,
+        image_token_rule: crate::provider_capabilities::ImageTokenRule::default(),
     }
 }
 

@@ -456,10 +456,15 @@ from a skill. `commands` in the front matter is shown, never trusted.
 - **Composer.** A skill picker beside the mode control. It lists active skills
   compatible with the mode. The chosen skill shows as a chip until the task
   ends.
-- **CLI.** `damaian skills` (list), `damaian skill-review <name>
-  approve|decline`, `damaian skill-enable <name>`, `damaian skill-disable
-  <name>`, `damaian skill-add <folder>`, `damaian skill-remove <name>`, and
-  `damaian ask --skill <name>`. The names follow `hooks` and `hook-review`.
+- **CLI.** `damaian skills <repo>` (list), `damaian skill-review <repo>
+  <name> approve|decline`, `damaian skill-enable <repo> <name>`, `damaian
+  skill-disable <repo> <name>`, `damaian skill-add <folder>`, `damaian
+  skill-remove <name>`, and `damaian ask <repo> --skill <name> <prompt>`. The
+  names and the leading `<repo>` follow `hooks` and `hook-review`. An approval
+  shows the whole package and then asks. Skill text is printed with control,
+  direction-changing and invisible characters spelled out, so it cannot hide
+  part of itself from the person reviewing it. When the skill named for `ask`
+  cannot be used, the command stops with the reason and sends nothing.
 - **Routes.** `GET /api/skills`, `POST /api/skill-review`,
   `/api/skill-enabled`, `/api/skill-add`, `/api/skill-remove`; the chat
   request gains `skill`.

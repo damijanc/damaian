@@ -9,10 +9,16 @@ authors.workspace = true
 path = "src/lib.rs"
 
 [dependencies]
+# Spec 54 O1: image data URIs. Already in the tree at this version; a direct
+# dependency adds no download and no new license.
+base64 = "0.22.1"
 bincode = "1"
 candle-core = "0.11.1"
 candle-nn = "0.11.1"
 candle-transformers = "0.11.1"
+# Spec 54 O1: decode, downscale and re-encode attached images. Default features
+# off: only the four formats spec 54 accepts, and no rayon.
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 libc = "0.2.186"
 notify = "8.2.0"
 pulldown-cmark = "0.13.6"

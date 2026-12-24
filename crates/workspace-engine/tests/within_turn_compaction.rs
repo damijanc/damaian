@@ -80,6 +80,7 @@ fn request<'a>(
         rounds,
         pinned_call_ids: pinned,
         token_target,
+        image_token_rule: workspace_engine::ImageTokenRule::default(),
         scanner,
     }
 }

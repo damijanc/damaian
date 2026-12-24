@@ -230,10 +230,12 @@ tier's mock provider has no profile, so every scenario must be unchanged).
       table and stores the profile; the audit event carries the fields and a
       sentinel key appears nowhere in stdout, stderr, the audit log or the
       profile.
-- [ ] If #54 Task 3 is Done, offer its image step: `--image` runs
-      `probe_with_options` with the image step (#54 tasks.md, Task 3). If it
-      is not, #54 Task 3 adds the flag; record which task did it in both
-      tasks.md files.
+- [ ] Offer #54's image step (its Task 3 is Done and left this to this task):
+      `--image` runs `probe_with_options` with `ProbeOptions { image: true }`.
+      Storing a run without the step replaces the whole profile, so it would
+      erase an earlier image result: run the step by default when the stored
+      profile has one, or keep that result. The help text's request count
+      rises by two with `--image`. Record it in both tasks.md files.
 
 Files: `crates/damaian-cli/src/main.rs` and its tests,
 `crates/workspace-engine/src/provider_probe.rs` (the audit call).
@@ -254,9 +256,10 @@ Checks: `cargo clippy -p damaian-cli -p workspace-engine --all-targets --locked 
       what Damaian now does (proposal §5.6). No row offers to change the tool
       mode. The profile's age, and *stale* per O4. Rerunnable. The published
       limits shown beside the configured ones (display only, O3).
-- [ ] If #54 Task 3 is Done, a checkbox beside **Test** runs its image step,
-      on by default when the provider declares `supports_image_input: true`
-      (#54 tasks.md, Task 3). If it is not, #54 Task 3 adds it.
+- [ ] A checkbox beside **Test** runs #54's image step (its Task 3 is Done and
+      left this to this task), on by default when the provider declares
+      `supports_image_input: true` or the stored profile already has an image
+      result, which a run without the step would erase.
 - [ ] The composer's effort menu reads the offered levels from the server
       (Task 4's method) instead of `providerReasoningLevels`; the table in
       `app.js` is removed, so the two cannot disagree.

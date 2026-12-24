@@ -158,8 +158,7 @@ impl ChatOrchestrator {
         );
         let threshold = context_window
             .map(|window| request_threshold_tokens(window, self.config.conversation_window_share));
-        let request_tokens_before =
-            TokenEstimate::Prose.tokens(&model_request_json(&legacy_request));
+        let request_tokens_before = estimate_request_tokens(&legacy_request);
         let crosses_threshold = threshold.is_some_and(|limit| request_tokens_before > limit);
         if !cut_needed && !crosses_threshold {
             return Ok(TurnRequestDecision::prepared(legacy_request));
@@ -345,6 +344,7 @@ impl ChatOrchestrator {
             max_tokens: max_tokens.or_else(|| self.config.max_output_tokens()),
             request_usage: self.config.provider_reports_usage(),
             emit_cache_breakpoints: self.config.supports_explicit_cache_breakpoints(),
+            image_token_rule: self.config.image_token_rule(),
         }
     }
 

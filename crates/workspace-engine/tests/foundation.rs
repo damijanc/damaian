@@ -5474,6 +5474,7 @@ fn builds_openai_request_json_and_extracts_stream_tokens() {
         max_tokens: None,
         request_usage: false,
         emit_cache_breakpoints: false,
+        image_token_rule: workspace_engine::ImageTokenRule::default(),
     };
     let body = model_request_json(&request);
     assert!(body.contains("\"model\":\"test-model\""));
@@ -5496,6 +5497,7 @@ fn effort_request(provider: &str, level: &str) -> String {
         max_tokens: None,
         request_usage: false,
         emit_cache_breakpoints: false,
+        image_token_rule: workspace_engine::ImageTokenRule::default(),
     })
 }
 
@@ -5554,6 +5556,7 @@ fn reports_openai_compatible_error_payloads() {
         max_tokens: None,
         request_usage: false,
         emit_cache_breakpoints: false,
+        image_token_rule: workspace_engine::ImageTokenRule::default(),
     };
     let transport = MockModelTransport::new("{\"error\":{\"message\":\"Rate limit exceeded\"}}\n");
     let mut adapter = OpenAICompatibleAdapter::new("test-model", transport);

@@ -2351,6 +2351,7 @@ mod tests {
             max_tokens: Some(64),
             request_usage: true,
             emit_cache_breakpoints: false,
+            image_token_rule: workspace_engine::ImageTokenRule::default(),
         }
     }
 

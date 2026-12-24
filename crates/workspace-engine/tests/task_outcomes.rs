@@ -1229,6 +1229,7 @@ fn a_pinned_minimum_that_cannot_fit_settles_cannot_fit_without_a_call_or_boundar
         max_tokens: None,
         request_usage: false,
         emit_cache_breakpoints: false,
+        image_token_rule: workspace_engine::ImageTokenRule::default(),
     };
     let duplicate = CompletedToolRound {
         calls: vec![

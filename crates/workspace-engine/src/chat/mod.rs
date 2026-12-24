@@ -47,7 +47,7 @@ use crate::memory::{
 use crate::mode::{Permission, SessionMode, permits, refusal_message};
 use crate::model::{
     ModelAdapter, ModelMessage, ModelRequest, ModelRun, TokenUsage, ToolCall, ToolDefinition,
-    model_request_json,
+    estimate_request_tokens, image_tokens,
 };
 use crate::navigation::NavigationController;
 use crate::patch_engine::{PatchEngine, ProposedChange, ProposedFilePatch, ProposedPatch};

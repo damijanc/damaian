@@ -1,20 +1,21 @@
 mod mcp_serve;
+mod skills;
 
 use std::env;
 use std::io::IsTerminal;
 use std::path::Path;
 use workspace_engine::hooks::{HookReviewDecision, list_hooks, review_hook, test_run};
 use workspace_engine::{
-    CURRENT_DATA_SCHEMA_VERSION, CancelToken, CommandProposal, CommandRisk, Config, ConfigOverlay,
-    ConfigScope, CurlModelTransport, DataSchemaOutcome, EffectivePolicy, ExclusionReason,
-    HookEvent, MapLoad, MockModelAdapter, ModelAdapter, ProcessRegistry, ProfileId, ReadWindow,
-    RebuildReason, RelationTarget, RepositoryMap, RootEvidence, RootOverride, RootOverrideEdit,
-    SearchResult, SymbolLoad, SymbolMatch, SymbolRef, SymbolReferences, TaskProtectedPathsControl,
-    TurnProgress, TurnSink, WorkspaceEngine, command_approval_prompt, edit_root_overrides,
-    ensure_data_dir_schema, export_profile, hook_definition_hash, import_profile,
-    parse_hunk_selection, patch_diff_text, patch_hunk_summary, profile_import_base,
-    render_markdown_to_ansi, review_profile_import, review_profile_rejections, select_profile,
-    symbol_matches_json, symbol_references_json,
+    CURRENT_DATA_SCHEMA_VERSION, CancelToken, ChatTurnOptions, CommandProposal, CommandRisk,
+    Config, ConfigOverlay, ConfigScope, CurlModelTransport, DataSchemaOutcome, EffectivePolicy,
+    ExclusionReason, HookEvent, MapLoad, MockModelAdapter, ModelAdapter, ProcessRegistry,
+    ProfileId, ReadWindow, RebuildReason, RelationTarget, RepositoryMap, RootEvidence,
+    RootOverride, RootOverrideEdit, SearchResult, SymbolLoad, SymbolMatch, SymbolRef,
+    SymbolReferences, TaskProtectedPathsControl, TurnProgress, TurnSink, WorkspaceEngine,
+    command_approval_prompt, edit_root_overrides, ensure_data_dir_schema, export_profile,
+    hook_definition_hash, import_profile, parse_hunk_selection, patch_diff_text,
+    patch_hunk_summary, profile_import_base, render_markdown_to_ansi, review_profile_import,
+    review_profile_rejections, select_profile, symbol_matches_json, symbol_references_json,
 };
 
 fn usage() -> &'static str {
@@ -40,6 +41,12 @@ fn usage() -> &'static str {
   damaian hooks <repo>
   damaian hook-review <repo> <id> approve|decline
   damaian hook-run <repo> <id> <event>
+  damaian skills <repo>
+  damaian skill-review <repo> <name> approve|decline
+  damaian skill-enable <repo> <name>
+  damaian skill-disable <repo> <name>
+  damaian skill-add <folder>
+  damaian skill-remove <name>
   damaian profile-set <repo> <read_only|safe_local|full|offline_private|custom-name>
   damaian profile-export <profile> [file]
   damaian profile-import <custom-name> <file> [--repo <repo>] [--replace] [--review]
@@ -48,7 +55,7 @@ fn usage() -> &'static str {
   damaian propose-validations <repo>     (each root's commands, run in that root)
   damaian run-command <proposal-id> --approve [--always]
   damaian reject-command <proposal-id>
-  damaian ask <repo> <prompt>
+  damaian ask <repo> [--skill <name>] <prompt>
   damaian verify <repo> <session> [--decline-checks]
   damaian continue-repair <repo> <session>
   damaian propose-edit <repo> <prompt>
@@ -323,6 +330,27 @@ fn run() -> workspace_engine::Result<()> {
             let event = require_arg(&args, 3, "<event>")?;
             print!("{}", run_hook_command(repo, id, event)?);
         }
+        "skills" => {
+            print!("{}", skills::listing(require_arg(&args, 1, "<repo>")?)?);
+        }
+        "skill-review" => {
+            let repo = require_arg(&args, 1, "<repo>")?;
+            let name = require_arg(&args, 2, "<name>")?;
+            let decision = require_arg(&args, 3, "approve|decline")?;
+            print!("{}", skills::review(repo, name, decision)?);
+        }
+        command @ ("skill-enable" | "skill-disable") => {
+            let repo = require_arg(&args, 1, "<repo>")?;
+            let name = require_arg(&args, 2, "<name>")?;
+            let enabled = command == "skill-enable";
+            print!("{}", skills::set_enabled(repo, name, enabled)?);
+        }
+        "skill-add" => {
+            print!("{}", skills::add(require_arg(&args, 1, "<folder>")?)?);
+        }
+        "skill-remove" => {
+            print!("{}", skills::remove(require_arg(&args, 1, "<name>")?)?);
+        }
         "config-set" => {
             set_config_value(&args)?;
         }
@@ -489,6 +517,8 @@ fn run() -> workspace_engine::Result<()> {
             );
         }
         "ask" => {
+            let mut args = args.clone();
+            let skill = skills::take_ask_skill(&mut args)?;
             let repo = require_arg(&args, 1, "<repo>")?;
             let engine = engine_for_repo(repo)?;
             if args.len() < 3 {
@@ -497,28 +527,33 @@ fn run() -> workspace_engine::Result<()> {
                 ));
             }
             let prompt = args[2..].join(" ");
+            if let Some(name) = &skill {
+                skills::check_for_ask(&engine.config, &engine.audit_log, repo, name)?;
+            }
+            let mut adapter = cli_model_adapter(&engine)?;
             // Formatting (colors, syntax highlighting) requires the whole
             // response, so tokens are collected silently instead of printed
             // live; the rendered text is printed once streaming completes.
             let mut on_token = |_token: &str| {};
-            let result = if let Ok(mock_response) = env::var("DAMAIAN_MOCK_MODEL_RESPONSE") {
-                let mut adapter = MockModelAdapter::new(mock_response);
-                engine
-                    .chat_orchestrator
-                    .ask(repo, &prompt, &[], &mut adapter, &mut on_token)?
-            } else {
-                let api_key = live_model_api_key(&engine.config)?;
-                let transport = CurlModelTransport::new(
-                    &engine.config.model_base_url,
-                    api_key,
-                    ProcessRegistry::open(&engine.config.data_dir)?,
-                    &engine.config.data_dir,
-                );
-                let mut adapter = engine.config.openai_compatible_adapter(transport);
-                engine
-                    .chat_orchestrator
-                    .ask(repo, &prompt, &[], &mut adapter, &mut on_token)?
-            };
+            let mut on_progress = |_progress: TurnProgress| {};
+            let cancel = CancelToken::new();
+            let result = engine.chat_orchestrator.ask_with_session_with_options(
+                repo,
+                &prompt,
+                &[],
+                None,
+                adapter.as_mut(),
+                &mut TurnSink {
+                    on_token: &mut on_token,
+                    on_progress: &mut on_progress,
+                    cancel: &cancel,
+                    steering: None,
+                },
+                ChatTurnOptions {
+                    skill,
+                    ..ChatTurnOptions::default()
+                },
+            )?;
             // One engine-owned output: the response is already the typed
             // outcome rendering when the turn stopped with one, so the CLI
             // prints it once and never re-renders the terminal section.

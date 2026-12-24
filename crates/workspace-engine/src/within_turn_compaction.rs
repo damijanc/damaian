@@ -41,7 +41,8 @@ use serde::{Deserialize, Serialize};
 use crate::context_manager::TokenEstimate;
 use crate::file_access::LineRange;
 use crate::hash::sha256_hex;
-use crate::model::{ModelMessage, provider_message_json, provider_messages_json};
+use crate::model::{ModelMessage, estimate_messages_tokens, provider_message_json};
+use crate::provider_capabilities::ImageTokenRule;
 use crate::secret_scanner::SecretScanner;
 
 /// The manifest format this build writes.
@@ -210,6 +211,8 @@ pub struct WithinTurnCompactionRequest<'a> {
     pub pinned_call_ids: &'a BTreeSet<String>,
     /// The token ceiling the reduced request must reach.
     pub token_target: usize,
+    /// How the images on the messages are counted against the target.
+    pub image_token_rule: ImageTokenRule,
     /// The scanner used to redact identities, excerpts and the hashed body.
     pub scanner: &'a SecretScanner,
 }
@@ -345,7 +348,7 @@ pub fn compact_within_turn(
     };
 
     let mut messages = request.messages.to_vec();
-    let before_tokens = messages_tokens(&messages);
+    let before_tokens = messages_tokens(&messages, request.image_token_rule);
     let target = request.token_target;
     if before_tokens <= target {
         return WithinTurnCompactionOutcome::Unchanged(WithinTurnCompaction {
@@ -389,7 +392,7 @@ pub fn compact_within_turn(
             }
 
             messages[message_index] = replaced;
-            let next_tokens = messages_tokens(&messages);
+            let next_tokens = messages_tokens(&messages, request.image_token_rule);
             if next_tokens >= after_tokens {
                 // Rounding at the array boundary must never grow the request.
                 messages[message_index].content = original_content;
@@ -609,12 +612,14 @@ struct RenderedManifest {
 /// A deterministic estimate of the request view's provider-visible messages,
 /// using the same prose ratio as the conversation window's accounting.
 ///
-/// The messages are measured through [`provider_messages_json`], which is the
+/// The messages are measured through [`crate::model::provider_messages_json`], which is the
 /// array [`crate::model::model_request_json`] embeds. The result body is the only
 /// part this reducer changes, but role, ids, arguments, reasoning, per-message
 /// framing and array separators still count against the target.
-fn messages_tokens(messages: &[ModelMessage]) -> usize {
-    TokenEstimate::Prose.tokens(&provider_messages_json(messages))
+///
+/// An image counts by the provider's rule. Nothing here ever removes one.
+fn messages_tokens(messages: &[ModelMessage], rule: ImageTokenRule) -> usize {
+    estimate_messages_tokens(messages, rule)
 }
 
 fn message_tokens(message: &ModelMessage) -> usize {

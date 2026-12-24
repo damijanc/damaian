@@ -2,10 +2,15 @@ use crate::audit::AuditLog;
 use crate::audit::escape_json as audit_escape_json;
 use crate::cancel::CancelToken;
 use crate::config::Config;
+use crate::context_manager::TokenEstimate;
 use crate::error::{ClientError, ProviderRefusal, Result};
 use crate::hash::{create_id, now_millis};
+use crate::images::{ImageRef, ImageSource};
 use crate::process_registry::{ProcessKind, ProcessRegistry, RegistrationHandle};
+use crate::provider_capabilities::ImageTokenRule;
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
@@ -62,6 +67,12 @@ pub struct ModelMessage {
     /// turns written before this field existed loadable.
     #[serde(default)]
     pub reasoning_content: Option<String>,
+    /// Images attached to a `user` message, as references into the image
+    /// store: never the bytes, which are read only when a body is built for
+    /// sending (spec 54 §5.1). Not written when empty, so a text message is
+    /// persisted exactly as before the field existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageRef>,
 }
 
 impl ModelMessage {
@@ -72,6 +83,7 @@ impl ModelMessage {
             tool_call_id: None,
             tool_calls: Vec::new(),
             reasoning_content: None,
+            images: Vec::new(),
         }
     }
 
@@ -82,6 +94,16 @@ impl ModelMessage {
             tool_call_id: None,
             tool_calls: Vec::new(),
             reasoning_content: None,
+            images: Vec::new(),
+        }
+    }
+
+    /// A user message carrying images. Only the user's own message may: a
+    /// request with images on any other role is refused when it is sent.
+    pub fn user_with_images(content: impl Into<String>, images: Vec<ImageRef>) -> Self {
+        Self {
+            images,
+            ..Self::user(content)
         }
     }
 
@@ -92,6 +114,7 @@ impl ModelMessage {
             tool_call_id: None,
             tool_calls: Vec::new(),
             reasoning_content: None,
+            images: Vec::new(),
         }
     }
 
@@ -116,6 +139,7 @@ impl ModelMessage {
             tool_call_id: None,
             tool_calls,
             reasoning_content,
+            images: Vec::new(),
         }
     }
 
@@ -128,6 +152,7 @@ impl ModelMessage {
             tool_call_id: Some(tool_call_id.into()),
             tool_calls: Vec::new(),
             reasoning_content: None,
+            images: Vec::new(),
         }
     }
 
@@ -275,6 +300,10 @@ pub struct ModelRequest {
     /// turns this on and the request body is unchanged from before this
     /// field existed. Spec 49 §5.5.
     pub emit_cache_breakpoints: bool,
+    /// How the active provider counts an image's tokens, for
+    /// [`estimate_request_tokens`]. Never part of the request body. Carried
+    /// here so that no caller measuring a request can forget it (spec 54 D2).
+    pub image_token_rule: ImageTokenRule,
 }
 
 // No `Eq`: `reported_cost` is an `Option<f64>`. Nothing uses a run as a map key
@@ -601,7 +630,7 @@ impl ModelAdapter for MockModelAdapter {
         // not a provider and reports no usage, so its figure is an estimate
         // like any other unreported call.
         let usage = TokenUsage::estimated(
-            model_request_json(request).len().div_ceil(4) as u64,
+            estimate_request_tokens(request) as u64,
             content.len().div_ceil(4) as u64,
         );
 
@@ -787,10 +816,10 @@ impl CurlModelTransport {
             )
         };
         format!(
-            "request = \"POST\"\nurl = \"{}\"\nheader = \"content-type: application/json\"\n{}data-binary = \"{}\"\ndump-header = \"{}\"\nconnect-timeout = {CONNECT_TIMEOUT_SECS}\nspeed-limit = 1\nspeed-time = {STALL_TIMEOUT_SECS}\nmax-time = {MAX_TIME_SECS}\n",
+            "request = \"POST\"\nurl = \"{}\"\nheader = \"content-type: application/json\"\n{}{}dump-header = \"{}\"\nconnect-timeout = {CONNECT_TIMEOUT_SECS}\nspeed-limit = 1\nspeed-time = {STALL_TIMEOUT_SECS}\nmax-time = {MAX_TIME_SECS}\n",
             escape_curl_config_value(&self.chat_completions_url()),
             authorization,
-            escape_curl_config_value(request_body),
+            curl_body_config(request_body),
             escape_curl_config_value(&header_path.display().to_string())
         )
     }
@@ -1135,6 +1164,34 @@ impl Drop for KillOnDrop {
     }
 }
 
+/// Largest piece of a request body written on one curl config line. curl
+/// refuses a line over 10 MB, and escaping can double a piece.
+const CURL_BODY_PART_BYTES: usize = 4 * 1024 * 1024;
+
+/// The config lines carrying a request body. A body that fits one line is
+/// `data-binary`, as always. A larger one, which only images produce, is
+/// split over several `json` lines, which curl joins without a separator
+/// (repeated `data-binary` lines would be joined with `&`). `json` also sets
+/// an `accept` header, put back here to curl's default.
+fn curl_body_config(body: &str) -> String {
+    if body.len() <= CURL_BODY_PART_BYTES {
+        return format!("data-binary = \"{}\"\n", escape_curl_config_value(body));
+    }
+    let mut config = String::from("header = \"accept: */*\"\n");
+    let mut rest = body;
+    while !rest.is_empty() {
+        let mut end = rest.floor_char_boundary(CURL_BODY_PART_BYTES);
+        // curl reads a value starting with `@` as a file to send.
+        while rest[end..].starts_with('@') {
+            end += 1;
+        }
+        let (part, remaining) = rest.split_at(end);
+        config.push_str(&format!("json = \"{}\"\n", escape_curl_config_value(part)));
+        rest = remaining;
+    }
+    config
+}
+
 pub(crate) fn escape_curl_config_value(value: &str) -> String {
     let mut escaped = String::new();
     for character in value.chars() {
@@ -1297,6 +1354,9 @@ pub struct OpenAICompatibleAdapter<T: ModelTransport> {
     /// letting that flip the answer back would make the surface alternate
     /// between a hit rate and "not reported" for one provider.
     reports_cache_split: Option<bool>,
+    /// Where the bytes of an attached image are read from. `None` refuses a
+    /// request that carries one; it never drops the image (spec 54 §5.2).
+    images: Option<Box<dyn ImageSource>>,
 }
 
 impl<T: ModelTransport> OpenAICompatibleAdapter<T> {
@@ -1315,7 +1375,15 @@ impl<T: ModelTransport> OpenAICompatibleAdapter<T> {
             transport,
             supports_usage: None,
             reports_cache_split: None,
+            images: None,
         }
+    }
+
+    /// Lets this adapter send images, reading their bytes from `images`.
+    #[must_use]
+    pub fn with_image_source(mut self, images: impl ImageSource + 'static) -> Self {
+        self.images = Some(Box::new(images));
+        self
     }
 
     /// Seeds `supports_usage` from the stored capability profile for this
@@ -1504,12 +1572,12 @@ impl<T: ModelTransport> ModelAdapter for OpenAICompatibleAdapter<T> {
         let mut usage_reporting_unsupported = false;
         let mut total_retries: u32 = 0;
         let mut refusal_attempts: u32 = 0;
+        // Built once, before anything is sent: a missing or altered image
+        // fails the call here rather than between two passes.
+        let messages = sendable_messages_json(&request.messages, self.images.as_deref())?;
         let refusal_deadline = std::time::Instant::now() + RETRY_WAIT_CEILING;
-        let (raw, content, retry_count, body) = loop {
-            let body = model_request_json(&ModelRequest {
-                request_usage: ask_for_usage,
-                ..request.clone()
-            });
+        let (raw, content, retry_count) = loop {
+            let body = request_body(request, &messages, ask_for_usage);
             let (raw, content, retry_count) =
                 self.send_with_retries(&body, cancel, on_token, on_reasoning)?;
             total_retries += retry_count;
@@ -1586,7 +1654,7 @@ impl<T: ModelTransport> ModelAdapter for OpenAICompatibleAdapter<T> {
                 self.reports_cache_split =
                     Some(seen_before || reported.cached_input_tokens.is_some());
             }
-            break (raw, content, total_retries, body);
+            break (raw, content, total_retries);
         };
 
         let mut tool_calls = extract_tool_calls(&raw);
@@ -1615,7 +1683,11 @@ impl<T: ModelTransport> ModelAdapter for OpenAICompatibleAdapter<T> {
                 source: UsageSource::Measured,
             },
             None => TokenUsage::estimated(
-                self.estimate_tokens(&body) as u64,
+                // Never from the body that was sent: its images are base64.
+                estimate_request_tokens(&ModelRequest {
+                    request_usage: ask_for_usage,
+                    ..request.clone()
+                }) as u64,
                 self.estimate_tokens(&content) as u64,
             ),
         };
@@ -1653,9 +1725,35 @@ impl<T: ModelTransport> ModelAdapter for OpenAICompatibleAdapter<T> {
 /// `tool_call_id`, `reasoning_content` and the JSON framing all count against a
 /// provider's context window. Keeping this as the single message serializer
 /// means that estimate cannot silently drift from the request that is sent.
+///
+/// This is the *estimating* form: an image is written as the fixed
+/// [`IMAGE_PLACEHOLDER_URL`], so one message is measured the same whatever the
+/// image weighs. What the image costs is [`ImageTokenRule`]'s answer, which
+/// [`estimate_messages_tokens`] adds. Only the adapter writes the sending form.
 pub fn provider_message_json(message: &ModelMessage) -> String {
+    message_object(message, |_| IMAGE_PLACEHOLDER_URL.to_string())
+}
+
+/// Stands in for an image's `data:` URI wherever a request is measured rather
+/// than sent. Deliberately not a URL any provider could fetch.
+const IMAGE_PLACEHOLDER_URL: &str = "image";
+
+/// The one writer of a message object. `image_url` answers what goes in an
+/// image part, which is the only difference between measuring and sending.
+fn message_object(message: &ModelMessage, image_url: impl Fn(&ImageRef) -> String) -> String {
     let mut object = format!("{{\"role\":\"{}\"", audit_escape_json(&message.role));
-    if message.tool_calls.is_empty() {
+    if !message.images.is_empty() {
+        object.push_str(&format!(
+            ",\"content\":[{{\"type\":\"text\",\"text\":\"{}\"}}",
+            audit_escape_json(&message.content)
+        ));
+        for image in &message.images {
+            object.push_str(",{\"type\":\"image_url\",\"image_url\":{\"url\":\"");
+            object.push_str(&image_url(image));
+            object.push_str("\"}}");
+        }
+        object.push(']');
+    } else if message.tool_calls.is_empty() {
         object.push_str(&format!(
             ",\"content\":\"{}\"",
             audit_escape_json(&message.content)
@@ -1707,17 +1805,98 @@ pub fn provider_message_json(message: &ModelMessage) -> String {
 /// The array framing (brackets and separators) is provider-visible too, so a
 /// caller budgeting the message view measures this string rather than a sum of
 /// independently rounded message estimates.
+///
+/// Images are placeholders here, as in [`provider_message_json`].
 pub fn provider_messages_json(messages: &[ModelMessage]) -> String {
-    let messages = messages
-        .iter()
-        .map(provider_message_json)
-        .collect::<Vec<_>>()
-        .join(",");
-    format!("[{messages}]")
+    messages_array(messages.iter().map(provider_message_json))
 }
 
+fn messages_array(objects: impl Iterator<Item = String>) -> String {
+    format!("[{}]", objects.collect::<Vec<_>>().join(","))
+}
+
+/// The message array as it goes to the provider, with every image inlined as
+/// a `data:` URI. Fails when an image cannot be read, or no longer matches its
+/// hash: a request is never sent without an image it claims to carry.
+///
+/// The bytes are encoded here, after every scanned piece of the request is
+/// assembled, so no redaction ever sees (or damages) base64 (spec 54 §5.3).
+fn sendable_messages_json(
+    messages: &[ModelMessage],
+    source: Option<&dyn ImageSource>,
+) -> Result<String> {
+    let mut objects = Vec::with_capacity(messages.len());
+    for message in messages {
+        if message.images.is_empty() {
+            objects.push(provider_message_json(message));
+            continue;
+        }
+        if message.role != "user" {
+            return Err(ClientError::InvalidInput(format!(
+                "An image can only be sent on the user's message, not on a {} message.",
+                message.role
+            )));
+        }
+        let source = source.ok_or_else(|| {
+            ClientError::InvalidInput(
+                "This request carries an image, but images cannot be sent from here.".to_string(),
+            )
+        })?;
+        let mut urls = BTreeMap::new();
+        for image in &message.images {
+            let bytes = source.image_bytes(image)?;
+            urls.insert(
+                image.hash.as_str(),
+                format!(
+                    "data:{};base64,{}",
+                    image.mime_type,
+                    base64::engine::general_purpose::STANDARD.encode(bytes)
+                ),
+            );
+        }
+        objects.push(message_object(message, |image| {
+            urls[image.hash.as_str()].clone()
+        }));
+    }
+    Ok(messages_array(objects.into_iter()))
+}
+
+/// Estimated input tokens of a message array: its text at four bytes a token,
+/// plus each image by the provider's rule.
+pub fn estimate_messages_tokens(messages: &[ModelMessage], rule: ImageTokenRule) -> usize {
+    TokenEstimate::Prose.tokens(&provider_messages_json(messages)) + image_tokens(messages, rule)
+}
+
+/// Estimated input tokens of a whole request. Every size check, budget and
+/// unreported call uses this; `len / 4` over a sent body would count one
+/// screenshot as hundreds of thousands of tokens (spec 54 D2).
+pub fn estimate_request_tokens(request: &ModelRequest) -> usize {
+    TokenEstimate::Prose.tokens(&model_request_json(request))
+        + image_tokens(&request.messages, request.image_token_rule)
+}
+
+/// What the images on `messages` cost by the provider's rule.
+pub fn image_tokens(messages: &[ModelMessage], rule: ImageTokenRule) -> usize {
+    messages
+        .iter()
+        .flat_map(|message| &message.images)
+        .map(|image| rule.estimate(image.width, image.height) as usize)
+        .sum()
+}
+
+/// The request body with images as placeholders: for a request without images
+/// exactly what is sent, and in every case what is measured. Use
+/// [`estimate_request_tokens`] for a token figure.
 pub fn model_request_json(request: &ModelRequest) -> String {
-    let messages = provider_messages_json(&request.messages);
+    request_body(
+        request,
+        &provider_messages_json(&request.messages),
+        request.request_usage,
+    )
+}
+
+/// The one writer of a request body, around an already written message array.
+fn request_body(request: &ModelRequest, messages: &str, request_usage: bool) -> String {
     let mut body = format!(
         "{{\"model\":\"{}\",\"messages\":{},\"stream\":{}",
         audit_escape_json(&request.model),
@@ -1732,7 +1911,7 @@ pub fn model_request_json(request: &ModelRequest) -> String {
     }
     // Streaming only: `stream_options` is meaningless on a non-streaming call
     // and rejected outright by some providers.
-    if request.request_usage && request.stream {
+    if request_usage && request.stream {
         body.push_str(",\"stream_options\":{\"include_usage\":true}");
     }
     if let Some(effort) = api_reasoning_effort(&request.provider, &request.reasoning_level) {
@@ -2316,7 +2495,7 @@ fn response_was_truncated(raw: &str) -> bool {
     }
 }
 
-fn extract_error_message(raw: &str) -> Option<String> {
+pub(crate) fn extract_error_message(raw: &str) -> Option<String> {
     if !raw.contains("\"error\"") {
         return None;
     }
@@ -2741,6 +2920,87 @@ mod tests {
         assert!(config.contains(&format!("authorization: Bearer {api_key}")));
         assert!(
             config.contains("data-binary = \"{\\\"model\\\":\\\"test\\\",\\\"messages\\\":[]}\"")
+        );
+    }
+
+    /// curl refuses a config line over 10 MB, and four images at the cap make
+    /// a 27 MB body. No part may start with `@`: curl would read it as a file
+    /// name.
+    #[test]
+    fn a_large_body_is_split_into_lines_curl_accepts() {
+        let transport = CurlModelTransport::new(
+            "https://api.example.test/",
+            "sk_test",
+            test_registry(),
+            test_data_dir(),
+        );
+        let mut body = format!("{{\"a\":\"{}", "é\\n".repeat(CURL_BODY_PART_BYTES / 2));
+        body.truncate(body.floor_char_boundary(CURL_BODY_PART_BYTES - 2));
+        body.push_str(&"@".repeat(20));
+        body.push_str(&"\\\"".repeat(CURL_BODY_PART_BYTES / 2));
+        body.push_str("\"}");
+
+        let config = transport.curl_config(&body, Path::new("h.headers"));
+        assert!(config.lines().all(|line| line.len() < 10_000_000));
+        assert!(!config.contains("data-binary"));
+        assert!(!config.contains("json = \"@"));
+        let sent: String = config
+            .lines()
+            .filter_map(|line| line.strip_prefix("json = \"")?.strip_suffix('"'))
+            .collect();
+        assert!(sent == escape_curl_config_value(&body), "the body changed");
+        assert!(config.contains("header = \"accept: */*\""));
+    }
+
+    /// Sends a 20 MB body through the real `curl` to a listener on this
+    /// machine. Run with:
+    /// `cargo test -p workspace-engine --lib -- --ignored a_large_body_reaches_a_real_server_unchanged`
+    #[test]
+    #[ignore = "binds a local port and runs curl"]
+    fn a_large_body_reaches_a_real_server_unchanged() {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let line = line.trim().to_ascii_lowercase();
+                if let Some(value) = line.strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                if line == "expect: 100-continue" {
+                    reader
+                        .get_mut()
+                        .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+                        .unwrap();
+                }
+                if line.is_empty() {
+                    break;
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            reader
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+                .unwrap();
+            body
+        });
+        let mut transport = CurlModelTransport::new(
+            format!("http://{address}"),
+            "",
+            test_registry(),
+            test_data_dir(),
+        );
+        let body = format!("{{\"a\":\"{}\"}}", "@é\\n\\\"0123".repeat(1_600_000));
+        assert_eq!(transport.send(&body).unwrap(), "ok");
+        assert!(
+            server.join().unwrap() == body.as_bytes(),
+            "the body changed"
         );
     }
 
@@ -3297,6 +3557,7 @@ mod tests {
             max_tokens: None,
             request_usage: false,
             emit_cache_breakpoints: false,
+            image_token_rule: crate::provider_capabilities::ImageTokenRule::default(),
         }
     }
 
@@ -3367,6 +3628,7 @@ mod tests {
     fn a_request_with_breakpoints_on_carries_the_marker() {
         let request = ModelRequest {
             emit_cache_breakpoints: true,
+            image_token_rule: crate::provider_capabilities::ImageTokenRule::default(),
             ..test_request()
         };
         assert!(
@@ -3424,6 +3686,7 @@ mod tests {
             damaian_version: "test".to_string(),
             results: std::collections::BTreeMap::new(),
             limits: PublishedLimits::default(),
+            image_calibration: None,
         };
         if let Some(observation) = observation {
             profile

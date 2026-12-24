@@ -65,10 +65,10 @@ all accepted as recommended on 2026-12-11) are in [`context.md`](context.md).
 
 | Task | State | Durable result |
 |---|---|---|
-| 1 · Image store and normalisation (req 8; D4; O1, O2) | Not started | |
+| 1 · Image store and normalisation (req 8; D4; O1, O2) | Done 2026-12-23 | **Landed:** new engine module `images.rs`: `ImageRef`, `ImageProvenance`, `ImageFormat`, `ImageError` (every message is written to be shown as is), `sniff`, `normalise(bytes, provenance, caps) -> Normalised` and `ImageStore` over `<data_dir>/images/<sha256>.<ext>`. O2's caps are constants there, with `ImageCaps::default()`; `MAX_IMAGES_PER_MESSAGE` is defined here and enforced by Task 5. **Choices the spec left open:** a JPEG is re-encoded as JPEG at quality 85, every other format as PNG, and a PNG over the encoded cap as JPEG; every image is re-encoded even under all caps, which drops its metadata (camera, location); transparency becomes white in a JPEG; `put` replaces a damaged stored file and leaves an intact one alone. **Found in review:** dropping the metadata also dropped a photo's orientation, so a phone photo would have been stored on its side. It is now applied to the pixels first, and `original_width`/`original_height` are the upright dimensions. Reading the orientation goes through `into_decoder`, which skips the allocation check `decode` makes, so `decode_upright` makes it itself. **Tests:** `tests/images.rs`, 15 tests: the task's list plus orientation and a small PNG declaring 30,000×30,000 pixels. **Dependencies (O1):** `image` 0.25.6 (png, jpeg, gif, webp only) and `base64` 0.22.1, unused until Task 4. `cargo deny check` passes with no new licence. **Release build:** `damaian` 17,813,264 bytes (17,715,680 before) and `damaian-desktop-shell` 23,104,688 (23,006,592 before), about 98 kB each; the earlier figures are from a slightly older `main`, and nothing calls the module yet, so measure again after Task 6. A clean release build took 121 s against 248 s before, which says more about the machine than the change. **Checks:** clippy for `workspace-engine`, `desktop-shell` and `damaian-cli`, the fast checks and `tests/images.rs` pass locally; the workspace gate is left to CI. |
 | 2 · Capability, provider keys, combination rule and token rule (req 3, 4; D3; O3) | Done 2026-12-22 | **Landed:** `Capability::ImageInput` and `ProbeStep::ImageInput`, last in both `ALL`s; `probe` records the step `NotTested` and sends nothing for it. `ModelProviderConfig` and its overlay gain `supports_image_input` and `image_token_rule`. `ImageTokenRule { formula, max_tokens }` with `ImageTokenFormula::{PixelsPerToken, Fixed, Patches, Tiles}`, `estimate(width, height) -> u64`, `parse` and `Display`; the default is 750 pixels per token. `deepseek` sets `fixed 1024`; no built-in declares support. `Config::image_input(provider, model) -> ImageInputPermission` is the one combination rule; it reads the profile for `model_base_url` when the provider is the active one, else for the provider's own `base_url`. **Choices the spec left open:** the config syntax (proposal §5.6); the patch multiplier is held in thousandths, so 1000 patches × 1.2 is 1200 and not 1201; the tile steps only shrink and round down, per OpenAI's guide (checked 2026-12-22); declared `true` with an inconclusive probe is allowed, because it is not "observed unsupported"; a stale profile still counts (#117 O4). **Tests:** every row of the rule, repository refusal and report, both keys' round trip, and each formula, with 1024×1024 at 1.2 = 1,229. Scoped clippy is clean and all tests of `workspace-engine`, `desktop-shell` and `eval-harness` pass locally (15 socket, watcher and timeout tests only outside the agent's sandbox). The workspace gate is left to CI. **Deviations:** the new fields touch every `ModelProviderConfig` literal, so test files in three crates changed. `tests/config_reference.rs` and `tests/permission_profiles.rs` require a new key to be documented and named, so `docs/CONFIGURATION.md` has two short rows (Task 8 finishes them) and `effective_policy.rs` two labels. `classify_overlay_fields!` works per overlay field, so the keys are covered by `model_providers => Capability` and named in `present_fields`. **For Task 3:** `tests/provider_probe.rs` expects `ImageInput` to be `NotTested` on a fully capable provider; change that with the step. The refusal text already mentions "the provider test with the image step". `PROBE_VERSION` is unchanged: a stored profile without the entry reads as not tested. **For Tasks 4 and 5:** take the rule from `ImageInputPermission::Allowed { rule, .. }`. OpenAI's guide says an image over 30,000 patches is rejected, not resized; the estimate only caps the count, as O3 says. |
-| 3 · The probe's image step and calibration (req 3, 4; D3) | Not started | |
-| 4 · Message shape, serialisation and estimates (req 3, 4, 5; D1, D2) | Not started | |
+| 3 · The probe's image step and calibration (req 3, 4; D3) | Done 2026-12-24 | **Landed:** `probe_with_options(.., ProbeOptions { image })`; `probe` keeps its signature and never runs the step. The image is `crates/workspace-engine/assets/probe_image.png` (825 bytes, 256×256, yellow left and green right), with its hash, size and colours as constants. `ModelCapabilityProfile::image_calibration` holds `ImageCalibration`. **Choices:** yellow and green, because red and blue is what a model that saw nothing would most likely guess; the colour words in the answer must be exactly those two, in order, so a list of guesses does not pass. The image step allows 1,024 output tokens, not the 64 of the other steps, because a model may think first. The request without the image is sent only when the model saw the image and reported usage, so the step costs one or two requests. **Deviation:** the plan recorded every HTTP error as `Unsupported`. A rate limit, server error, exhausted balance or authentication failure, an empty answer, and an answer cut off by its token ceiling are `Inconclusive`, because none is about images and `Unsupported` overrides the user's own `supports_image_input = true`. **`PROBE_VERSION` stays 1:** the other steps are unchanged, and a profile stored earlier still reads correctly as not tested for images, so a bump would mark every profile stale for nothing. **Offering the step:** #117 Tasks 5 and 6 are not built, so they add `--image` and the checkbox; recorded there. A run without the step replaces the stored profile, image result included, which those tasks must handle. **Tests:** `tests/provider_probe.rs` covers each outcome, the exact image sent and the stored calibration. **Live, 2026-12-24:** `deepseek-v4-flash` named both colours, so sending an image works against a real provider. That run stored no calibration. The likely cause is that a thinking model spends its allowance on the question without an image and answers nothing, which the adapter reports as an error. The figure is now read from the response itself, with a test; this has not been repeated live. **Checks:** 3,797 tests in the engine, shell, CLI and eval crates passed. After the calibration change below, clippy for the engine and `provider_probe` (28) passed again; the workspace clippy and test suite are left to CI. |
+| 4 · Message shape, serialisation and estimates (req 3, 4, 5; D1, D2) | Done 2026-12-23 | **Landed:** `ModelMessage.images` and `ModelMessage::user_with_images`; the `ImageSource` trait (`images.rs`), implemented by `ImageStore`; `estimate_request_tokens` and `estimate_messages_tokens` in `model.rs`, now used by request preparation, within-turn compaction, the task budget check, the mock, the adapter's figure for a call with no reported usage, and the turn loop's stop, crash-marker and audit figures. **Shape, differing from the plan:** the image form is not a public argument. `model_request_json` and `provider_messages_json` keep their signatures and are the estimating form (a fixed placeholder); the sending form is private to the adapter, because only it can fail. Both go through one message writer and one body writer. `ModelRequest` gained `image_token_rule`, filled from the new `Config::image_token_rule()` for a turn and never written to the body, so every caller holding a request can measure it. **For Task 3:** the probe builds its adapter directly, so it must call `with_image_source` with its embedded image. An adapter with no source refuses a request carrying an image. **For Task 5:** images on any role but `user` are refused at send. `chat/prompt.rs` still measures a conversation by its text alone. **Found while building:** the body went to curl as one config line, and curl (8.7.1) refuses a line over 10 MB, so a message with two or three images near the cap could never have been sent. A body over 4 MiB is now split over several `json` lines, which curl joins without a separator; no part may begin with `@`, which curl reads as a file name. `json` needs curl 7.82 or later. Smaller bodies are sent exactly as before. **Tests:** `tests/image_messages.rs` (13) and two in `model.rs`, one of them ignored because it runs curl against a local port (run by hand on 2026-12-23: a 24 MB body arrived unchanged). The text-only body is compared with one recorded before the change. The old paused turn is covered at the message level, where the new field is. **Checks:** clippy, all 3,788 tests of `workspace-engine`, `desktop-shell`, `damaian-cli` and `eval-harness`, the deterministic evaluation tier and the fast checks pass locally; the workspace gate is left to CI. |
 | 5 · Turn wiring: capability check, history, manifest, audit, export (req 3, 4, 7, 8; D7, D8, D10–D12; O4) | Not started | |
 | 6 · Shell routes (req 1, 2, 3; D5, D9) | Not started | |
 | 7 · Desktop: attach, paste, drop, preview and screenshot inclusion (req 1, 2, 4, 5, 6; D6, D9; O6) | Not started | |
@@ -77,27 +77,27 @@ all accepted as recommended on 2026-12-11) are in [`context.md`](context.md).
 
 ## Task 1 · Image store and normalisation (req 8; D4; O1, O2)
 
-- [ ] Dependencies per O1. With (a): `image` with `default-features = false`
+- [x] Dependencies per O1. With (a): `image` with `default-features = false`
       and only the four formats, and `base64`, as direct dependencies of
       `workspace-engine`. Run `cargo deny check`; record the release build's
       time and binary-size change in the progress row.
-- [ ] New module `crates/workspace-engine/src/images.rs`: `ImageRef` and
+- [x] New module `crates/workspace-engine/src/images.rs`: `ImageRef` and
       `ImageProvenance::{UserAttached, AgentCaptured}` (proposal §5.1, serde
       camelCase), `ImageError` with a user-readable message per refusal.
-- [ ] `sniff(bytes) -> Option<ImageFormat>` by leading bytes for PNG, JPEG,
+- [x] `sniff(bytes) -> Option<ImageFormat>` by leading bytes for PNG, JPEG,
       GIF and WebP. The extension is never consulted.
-- [ ] `normalise(bytes, provenance, caps) -> Result<Normalised, ImageError>`:
+- [x] `normalise(bytes, provenance, caps) -> Result<Normalised, ImageError>`:
       refuse over the input cap before decoding; decode (GIF: first frame);
       downscale to the long-edge cap preserving aspect ratio; re-encode per
       O2; refuse if still over the encoded cap. `Normalised` carries the
       `ImageRef` and the original dimensions, so the UI can state a downscale.
-- [ ] `ImageStore` over `<data_dir>/images/`: `put(normalised) -> ImageRef`
+- [x] `ImageStore` over `<data_dir>/images/`: `put(normalised) -> ImageRef`
       writes `<sha256>.<ext>` atomically through `shared_file::write_replacing`
       (no write when the hash exists); `read(&ImageRef) -> Result<Vec<u8>>`
       validates the hash as 64 lowercase hex and checks the stored bytes' hash
       before returning them.
-- [ ] O2's caps as constants in one place, with a comment pointing at context.md.
-- [ ] Tests (`tests/images.rs`): each format sniffed, and a PNG named `.jpg`
+- [x] O2's caps as constants in one place, with a comment pointing at context.md.
+- [x] Tests (`tests/images.rs`): each format sniffed, and a PNG named `.jpg`
       sniffed as PNG; text, SVG, PDF and a truncated header refused by type; an
       oversize input refused before decoding; a 2880×1800 image downscaled to
       the long-edge cap with the original dimensions reported; an animated GIF
@@ -147,10 +147,10 @@ Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`
 
 ## Task 3 · The probe's image step and calibration (req 3, 4; D3)
 
-- [ ] A checked-in synthetic probe image (two solid halves of distinct colours,
+- [x] A checked-in synthetic probe image (two solid halves of distinct colours,
       small, under 1 KiB) included with `include_bytes!`, with its colours,
       dimensions and hash as constants and a test that they match the file.
-- [ ] `ProbeOptions { image: bool }` and a `probe_with_options` entry; `probe`
+- [x] `ProbeOptions { image: bool }` and a `probe_with_options` entry; `probe`
       keeps its signature and does not run the image step. The image step sends
       the fixed question with the probe image (Task 4's message shape, the
       embedded bytes supplied through the serialiser's image source) and
@@ -158,18 +158,18 @@ Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`
       `Unsupported` with the redacted, truncated reason; an answer without the
       colours → `Unsupported("the image was not seen")`; transport failure →
       `Inconclusive`.
-- [ ] Calibration on the profile: `image_calibration: Option<ImageCalibration
+- [x] Calibration on the profile: `image_calibration: Option<ImageCalibration
       { width, height, prompt_tokens_with_image, prompt_tokens_without }>`
       (`#[serde(default, skip_serializing_if = "Option::is_none")]`), the
       second figure from the same question without the image; absent when the
       provider reports no usage. Bump `PROBE_VERSION` if a stored profile's
       meaning changes (record the reasoning either way).
-- [ ] Whoever lands second — this task or #117 Task 5/6 — offers the image
+- [x] Whoever lands second — this task or #117 Task 5/6 — offers the image
       step to the user: `damaian provider-check --image` and a checkbox beside
       the provider editor's **Test** button, defaulting on when the provider
       declares `supports_image_input: true`. Record which one did it here and
       in #117's tasks.md.
-- [ ] Tests (`tests/provider_probe.rs`): the step is skipped by default and
+- [x] Tests (`tests/provider_probe.rs`): the step is skipped by default and
       when not asked; each outcome above over the mock; the request carries
       exactly the embedded image and no other image; the calibration figures
       round-trip; one `#[ignore]` live test against O5's model
@@ -184,23 +184,23 @@ Checks: `cargo clippy -p workspace-engine --all-targets --locked -- -D warnings`
 
 ## Task 4 · Message shape, serialisation and estimates (req 3, 4, 5; D1, D2)
 
-- [ ] `ModelMessage.images: Vec<ImageRef>` with
+- [x] `ModelMessage.images: Vec<ImageRef>` with
       `#[serde(default, skip_serializing_if = "Vec::is_empty")]` and a
       `ModelMessage::user_with_images` constructor. Every struct literal gets
       the field.
-- [ ] The serialiser takes the image form: `Send(&dyn ImageSource)` reads
+- [x] The serialiser takes the image form: `Send(&dyn ImageSource)` reads
       bytes (the `ImageStore`, or the probe's embedded image) and writes the
       content array — the text as the first `text` part, then one `image_url`
       part with a `data:<mime>;base64,…` URI per image;
       `Estimate` writes a fixed short placeholder part per image. A message
       with no images is written exactly as today in both forms.
-- [ ] Every estimating caller (`request_preparation.rs`,
+- [x] Every estimating caller (`request_preparation.rs`,
       `within_turn_compaction.rs`, `task_segments.rs`, the mock) uses
       `Estimate` and adds each image's rule estimate (Task 2). Only the
       adapter's send path uses `Send`.
-- [ ] A missing or tampered stored image fails the request with a clear
+- [x] A missing or tampered stored image fails the request with a clear
       error; it is never sent without the image.
-- [ ] Tests: text-only bodies byte-identical to a snapshot taken before the
+- [x] Tests: text-only bodies byte-identical to a snapshot taken before the
       change, for a plain message, a tool-call message and a tool result; a
       message with two images serialises to the content array and the
       decoded payloads equal the stored files; each estimating caller is

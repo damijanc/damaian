@@ -261,6 +261,7 @@ fn request_with(messages: Vec<ModelMessage>, tools: Option<Vec<ToolDefinition>>)
         max_tokens: Some(512),
         request_usage: true,
         emit_cache_breakpoints: false,
+        image_token_rule: workspace_engine::ImageTokenRule::default(),
     }
 }
 

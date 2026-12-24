@@ -147,20 +147,30 @@ fn a_shell_that_does_not_answer_is_killed_at_the_timeout() {
             pid_file.display()
         )),
     );
-    let started = Instant::now();
-    let resolution = resolve(&shell, Duration::from_millis(500), &dir.join("data"));
-    assert_eq!(resolution.status, ResolutionStatus::TimedOut);
-    assert_eq!(resolution.path, None);
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
-    );
-    let pid: i32 = fs::read_to_string(&pid_file)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    // On a loaded machine the shell can be killed before it has run its first
+    // command, which leaves no pid to check. That attempt times out correctly
+    // but proves nothing about the kill, so it is repeated with more time.
+    let mut timeout = Duration::from_millis(500);
+    let pid = loop {
+        let started = Instant::now();
+        let resolution = resolve(&shell, timeout, &dir.join("data"));
+        assert_eq!(resolution.status, ResolutionStatus::TimedOut);
+        assert_eq!(resolution.path, None);
+        assert!(
+            started.elapsed() < timeout + Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        let written = fs::read_to_string(&pid_file).unwrap_or_default();
+        if let Ok(pid) = written.trim().parse::<i32>() {
+            break pid;
+        }
+        assert!(
+            timeout < Duration::from_secs(8),
+            "the shell never ran within {timeout:?}"
+        );
+        timeout *= 2;
+    };
     // SAFETY: signal 0 only checks that the pid exists.
     let alive = unsafe { libc::kill(pid, 0) } == 0;
     assert!(!alive, "the timed-out shell must be gone");

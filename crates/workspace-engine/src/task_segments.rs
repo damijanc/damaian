@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::hash::sha256_hex;
-use crate::model::{ModelRequest, UsageSource, model_request_json};
+use crate::model::{ModelRequest, UsageSource, estimate_request_tokens};
 use crate::plan::{Evidence, StepStatus, TaskPlan};
 use crate::secret_scanner::SecretScanner;
 use crate::session::TaskUsage;
@@ -458,7 +458,7 @@ pub fn authorize_task_request(
         });
     }
 
-    let required_input_tokens = model_request_json(request).len().div_ceil(4) as u64;
+    let required_input_tokens = estimate_request_tokens(request) as u64;
     let remaining_input_tokens = budget.input_tokens.saturating_sub(usage.input_tokens);
     if required_input_tokens > remaining_input_tokens {
         return Err(TaskRequestTokenAuthority::InputExceeded {
@@ -843,13 +843,14 @@ mod tests {
             max_tokens,
             request_usage: true,
             emit_cache_breakpoints: false,
+            image_token_rule: crate::provider_capabilities::ImageTokenRule::default(),
         }
     }
 
     #[test]
     fn a_request_may_not_exceed_the_remaining_input_total() {
         let request = request_with_messages(&"x".repeat(4_000), Some(512));
-        let required = model_request_json(&request).len().div_ceil(4) as u64;
+        let required = estimate_request_tokens(&request) as u64;
         let budget = budget(10, 10, required + 100, 100);
         let used = usage(1, 0);
 
@@ -920,7 +921,7 @@ mod tests {
         let used = usage(0, 0);
         // Build the request the way Task 4 used to see it: no output cap yet.
         let uncapped = request_with_messages(&"x".repeat(4_000), None);
-        let uncapped_tokens = model_request_json(&uncapped).len().div_ceil(4);
+        let uncapped_tokens = estimate_request_tokens(&uncapped);
         // The threshold is exactly the uncapped size, so adding the
         // `max_tokens` field is the only thing that crosses it.
         let context_window = uncapped_tokens;
@@ -954,7 +955,7 @@ mod tests {
         let mut capped = uncapped.clone();
         capped.max_tokens = Some(cap);
         assert!(
-            model_request_json(&capped).len().div_ceil(4) > context_window,
+            estimate_request_tokens(&capped) > context_window,
             "the cap field itself must cross the threshold"
         );
         assert!(
