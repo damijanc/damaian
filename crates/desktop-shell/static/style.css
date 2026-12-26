@@ -4335,6 +4335,26 @@ body.review-panel-resizing {
   display: none;
 }
 
+/* Rejecting a whole patch asks what should change (spec 120 requirement 17). */
+.review-panel-changes {
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.review-panel-changes[hidden] {
+  display: none;
+}
+
+/* The height is capped so that dragging it never pushes the buttons out. */
+.review-panel-changes textarea {
+  min-height: 62px;
+  max-height: 40vh;
+  font-family: inherit;
+  font-weight: 400;
+}
+
 /* A stale file's change can be opened here; it must not push the buttons out. */
 .review-panel-notices {
   max-height: min(320px, 40vh);

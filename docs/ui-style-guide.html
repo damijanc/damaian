@@ -1709,6 +1709,33 @@ If it does, reuse it; otherwise add with_retry in retry.rs.</div>
           </div>
         </footer>
 
+        <span class="sg-rowlabel">Rejecting</span>
+        <footer class="review-panel-footer">
+          <label class="review-panel-changes">What should change? (optional)<textarea placeholder="For example: use a fixed delay, and leave the setting out">Use a fixed delay.</textarea></label>
+          <div class="review-panel-actions">
+            <button type="button" class="btn-sm btn-quiet">Back</button>
+            <span class="review-panel-selection"></span>
+            <button type="button" class="btn-sm">Reject only</button>
+            <button type="button" class="btn-sm btn-primary">Send</button>
+          </div>
+        </footer>
+
+        <span class="sg-rowlabel">Changes not sent</span>
+        <footer class="review-panel-footer">
+          <div class="review-panel-notices">
+            <div class="review-panel-notice">
+              <strong>The patch is rejected, but your changes were not sent</strong>
+              <p>Damaian is still working in this session.</p>
+            </div>
+          </div>
+          <label class="review-panel-changes">What should change? (optional)<textarea>Use a fixed delay.</textarea></label>
+          <div class="review-panel-actions">
+            <span class="review-panel-selection"></span>
+            <button type="button" class="btn-sm">Hide</button>
+            <button type="button" class="btn-sm btn-primary">Send again</button>
+          </div>
+        </footer>
+
         <span class="sg-rowlabel">Possible secret</span>
         <footer class="review-panel-footer">
           <div class="review-panel-notices">

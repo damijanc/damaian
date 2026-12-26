@@ -1,6 +1,6 @@
-//! Spec 120 Tasks 2 and 3 (`docs/specs/120_patch_review_panel/proposal.md`
-//! requirements 1-15): the review panel and the lines of decided patches. As for the other assertions
-//! about `app.js`, these read its source; the behaviour itself was driven on
+//! Spec 120 Tasks 2 to 4 (`docs/specs/120_patch_review_panel/proposal.md`
+//! requirements 1-15 and 17-19): the review panel, the lines of decided patches
+//! and the question a rejection asks. As for the other assertions about `app.js`, these read its source; the behaviour itself was driven on
 //! the inspection harness (the task's progress row).
 
 use super::tests::app_js_function;
@@ -236,7 +236,7 @@ fn a_secret_warning_leaves_no_filled_button() {
 fn a_verification_starts_only_when_it_is_due() {
     let append = app_js_function("appendProposals");
     assert!(
-        append.contains("if (verificationDue) verifyReviewedPatch("),
+        append.contains("return verificationDue ? verifyReviewedPatch("),
         "{append}"
     );
     let review = app_js_function("createPatchReview");
@@ -390,6 +390,87 @@ fn rollback_is_per_file_and_a_refusal_stays_beside_it() {
     }
     // A worker's files are in its own checkout.
     assert!(app_js_function("loadSession").contains("?.worktree || \"\""));
+}
+
+/// Requirements 17 and 19: Reject opens the question only when it would end
+/// the whole patch with nothing applied, and never in a worker's session. The
+/// question itself rejects nothing.
+#[test]
+fn rejecting_a_whole_patch_asks_first() {
+    let review = app_js_function("createPatchReview");
+    let reject = inner(review, "rejectSelected");
+    let at_once = reject
+        .find("if (inWorker || !rejectsWholePatch()) {")
+        .expect("the cases that are not asked");
+    let asks = reject.find("state.asking = true;").expect("the question");
+    let focus = reject.find("changesInput.focus(").expect("takes the focus");
+    assert!(at_once < asks && asks < focus, "{reject}");
+    assert!(!reject[asks..].contains("runReject"), "{reject}");
+    assert!(!reject.contains("api("), "{reject}");
+    assert!(reject.contains("Boolean(workerView) || isWorkerSession(review.sessionId)"));
+    assert!(
+        inner(review, "rejectsWholePatch").contains(
+            r#"file.state === "rejected" || (file.state === "pending" && file.selected)"#
+        )
+    );
+
+    let footer = inner(review, "renderFooter");
+    assert!(
+        footer.contains("(backButton, selectionText, rejectOnlyButton, sendButton)"),
+        "{footer}"
+    );
+    assert!(review.contains(r#"footerButton("Send", "btn-sm btn-primary""#));
+    assert!(review.contains(r#"footerButton("Reject only", "btn-sm", () => void runReject())"#));
+    assert!(inner(review, "updateCounts").contains("|| !changesInput.value.trim();"));
+    // Unticking a file while it is open leaves a file waiting, so it closes.
+    assert!(inner(review, "selectionChanged").contains("state.asking && !rejectsWholePatch()"));
+    assert!(super::STYLE_CSS.contains(".review-panel-changes[hidden] {\n  display: none;"));
+}
+
+/// §5.6 and acceptance 18: reject, settle the card, then one turn. A failed
+/// rejection ends it with the text kept; a turn that cannot start keeps the
+/// text beside the reason.
+#[test]
+fn send_rejects_then_settles_then_starts_one_turn() {
+    let review = app_js_function("createPatchReview");
+    let run = inner(review, "runReject");
+    let reject = run.find("\"/api/reject-patch-files\"").unwrap();
+    let settle = run.find("await reportResolvedIfSettled(").unwrap();
+    let failed = run.find("showError(").unwrap();
+    let send = run.find("await sendChanges();").expect("then it sends");
+    assert!(reject < settle && settle < failed && failed < send, "{run}");
+    assert!(run[failed..send].contains("return;"), "{run}");
+    // Waited for, because a repair's verification and a reattached patch's
+    // close-out take the session's lane.
+    assert!(inner(review, "reportResolvedIfSettled").contains("await onResolved"));
+    assert!(app_js_function("verifyReviewedPatch").contains("await startVerification("));
+    assert!(
+        app_js_function("createReattachedApprovalCard")
+            .contains(r#"return resolveReattachedApproval(approval, "resolved");"#)
+    );
+
+    let request = inner(review, "requestChanges");
+    assert_eq!(request.matches("sendChatPrompt(").count(), 1, "{request}");
+    for needle in [
+        "form({ repo: patchRepo, patch_id: state.patchId, changes })",
+        "if (!result.prompt) return result.reason",
+        "result.sessionId !== currentSessionId",
+        "prompt: result.prompt,",
+        "notice: result.notice,",
+        "return error.message",
+    ] {
+        assert!(request.contains(needle), "{needle} in {request}");
+    }
+    let sent = inner(review, "sendChanges");
+    assert!(
+        sent.contains("if (!message) changesInput.value = \"\";"),
+        "only sent text is cleared: {sent}"
+    );
+    assert!(inner(review, "updateCounts").contains("\"Send again\""));
+    // Leaving the session does not lose it, and a turn Damaian starts does not
+    // empty the prompt box.
+    assert!(app_js_function("leavePatchReview").contains("!review.hasUnsentChanges()"));
+    assert!(app_js_function("sendChatPrompt").contains("if (!options.notice) {"));
 }
 
 /// Requirement 14: a change refreshes the repo bar and says nothing in the

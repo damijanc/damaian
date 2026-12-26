@@ -159,20 +159,26 @@ fn apply_refusal(
     write_response(stream, request, 409, "application/json", &body.to_string())
 }
 
-/// `POST /api/patch-rework {repo, patch_id}` (spec 115 requirements 7, 9).
+/// `POST /api/patch-rework {repo, patch_id, changes?}` (spec 115 requirements
+/// 7, 9; spec 120 §5.6).
 /// Answers the rework request for a superseded patch: the prompt the window
 /// sends as one turn in `sessionId`, and the `notice` Damaian shows for it.
 /// In a mode that does not allow a patch, `prompt` is `null` and `reason`
-/// says why. Approves, applies and records nothing.
+/// says why. With `changes` it is the request after a rejection instead: the
+/// patch must be rejected as a whole, and `changes` is what the user wants.
+/// Approves, applies and records nothing.
 pub(crate) fn handle_patch_rework(stream: &mut dyn Write, request: &Request) -> Result<(), String> {
     let form = parse_form(&request.body);
     let repo = required_form(&form, "repo")?;
     let patch_id = required_form(&form, "patch_id")?;
     let engine = engine_for_repo(&repo)?;
-    let rework = engine
-        .edit_orchestrator
-        .patch_rework(&repo, &patch_id)
-        .map_err(|error| error.to_string())?;
+    let rework = match form.get("changes") {
+        Some(changes) => engine
+            .edit_orchestrator
+            .rejected_patch_rework(&patch_id, changes),
+        None => engine.edit_orchestrator.patch_rework(&repo, &patch_id),
+    }
+    .map_err(|error| error.to_string())?;
     // The patch store is shared by every repository; a patch of another
     // repository's session is not reworked from this one.
     session_in_repository(&engine, &repo, &rework.session_id)?;

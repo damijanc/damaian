@@ -1,5 +1,6 @@
 //! The request that reworks a patch whose files changed after its preview
-//! (spec 115 requirement 7).
+//! (spec 115 requirement 7), or one the user rejected and wants changed
+//! (spec 120 requirement 18).
 //!
 //! Built here, like a findings repair (`finding::RepairRequest`), so the shell
 //! only routes it: the window sends the rendered prompt as one turn in the
@@ -8,7 +9,8 @@
 use crate::edit::patch_diff_text;
 use crate::patch_engine::{ChangedBy, ProposedPatch, StaleFile};
 
-/// What `EditOrchestrator::patch_rework` answers.
+/// What `EditOrchestrator::patch_rework` and
+/// `EditOrchestrator::rejected_patch_rework` answer.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PatchRework {
@@ -24,7 +26,8 @@ pub struct PatchRework {
     /// What Damaian says in the conversation as the rework starts, shown in
     /// place of the prompt (requirement 7: not text the user typed).
     pub notice: String,
-    /// The files that changed, with what changed and who changed it.
+    /// The files that changed, with what changed and who changed it. Empty for
+    /// a rejected patch.
     pub stale_files: Vec<StaleFile>,
 }
 
@@ -94,6 +97,45 @@ pub fn render_rework_prompt(patch: &ProposedPatch, files: &[StaleFile]) -> Strin
     lines.push("```diff".to_string());
     lines.push(patch_diff_text(patch).trim_end().to_string());
     lines.push("```".to_string());
+    lines.join("\n")
+}
+
+/// "You rejected 2 files and asked for: use a fixed delay"
+pub fn rejection_notice(patch: &ProposedPatch, changes: &str) -> String {
+    let files = match patch.files.len() {
+        1 => "1 file".to_string(),
+        count => format!("{count} files"),
+    };
+    format!("You rejected {files} and asked for: {changes}")
+}
+
+/// The request after a rejection: what was rejected, with its diffs, and what
+/// the user wants instead. The user's text is last, so nothing follows it that
+/// could be read as part of it.
+pub fn render_rejection_prompt(patch: &ProposedPatch, changes: &str) -> String {
+    let mut lines = vec![
+        format!(
+            "The user rejected the patch \"{}\" (patch {}). Nothing of it was applied.",
+            patch.summary, patch.id
+        ),
+        "Read the files as they are now, then propose a new patch that makes the changes the \
+         user asks for at the end and otherwise keeps this patch's intent. The new patch needs \
+         its own approval."
+            .to_string(),
+        String::new(),
+        "Rejected files:".to_string(),
+    ];
+    lines.extend(patch.files.iter().map(|file| format!("- {}", file.path)));
+    lines.extend([
+        String::new(),
+        "The rejected patch:".to_string(),
+        "```diff".to_string(),
+        patch_diff_text(patch).trim_end().to_string(),
+        "```".to_string(),
+        String::new(),
+        "What the user wants instead:".to_string(),
+        changes.to_string(),
+    ]);
     lines.join("\n")
 }
 
@@ -203,5 +245,27 @@ mod tests {
             "the stale patch's diff: {prompt}"
         );
         assert!(prompt.contains("needs its own approval"));
+    }
+
+    #[test]
+    fn a_rejection_names_the_files_and_ends_with_what_the_user_wants() {
+        let patch = patch();
+        assert_eq!(
+            rejection_notice(&patch, "a fixed delay"),
+            "You rejected 1 file and asked for: a fixed delay"
+        );
+        let prompt = render_rejection_prompt(&patch, "a fixed delay");
+        for part in [
+            "\"Add a pause key\" (patch patch-2)",
+            "- static/js/main.js",
+            "-run\n+pause",
+            "needs its own approval",
+        ] {
+            assert!(prompt.contains(part), "{part} in {prompt}");
+        }
+        assert!(
+            prompt.ends_with("What the user wants instead:\na fixed delay"),
+            "{prompt}"
+        );
     }
 }

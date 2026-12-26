@@ -18,7 +18,9 @@ use crate::patch_engine::{
     GeneratedSecretWarning, PatchApplyResult, PatchEngine, ProposedChange, ProposedPatch,
     StalePatch,
 };
-use crate::patch_rework::{PatchRework, render_rework_prompt, rework_notice};
+use crate::patch_rework::{
+    PatchRework, rejection_notice, render_rejection_prompt, render_rework_prompt, rework_notice,
+};
 use crate::path_policy::PathPolicy;
 use crate::protected_paths::{ensure_patch_paths_allowed, record_task_protected_paths_from_prompt};
 use crate::secret_scanner::SecretScanner;
@@ -1329,15 +1331,7 @@ impl EditOrchestrator {
                  preview is reworked"
             )));
         }
-        let session_id = [&patch.origin_session_id, &patch.session_id]
-            .into_iter()
-            .find(|id| !id.is_empty())
-            .cloned()
-            .ok_or_else(|| {
-                ClientError::InvalidInput(format!(
-                    "Patch {patch_id} names no session to rework it in"
-                ))
-            })?;
+        let session_id = rework_session(&patch)?;
         let (report, _) = self.stale_report(repository_root, &patch, None)?;
         let stale_files = match report {
             Some(report) => report.files,
@@ -1352,21 +1346,8 @@ impl EditOrchestrator {
                 .unwrap_or_default(),
         };
         let notice = rework_notice(&stale_files);
-        let refusal = self
-            .refuse_unless_mode_and_profile_permit_patches(&patch.session_id)
-            .and_then(|()| {
-                self.refuse_unless_mode_and_profile_permit_patches(&patch.origin_session_id)
-            });
-        let (prompt, reason) = match refusal {
-            Ok(()) => {
-                let prompt = render_rework_prompt(&patch, &stale_files);
-                // Every part is redacted already; the whole request is
-                // scanned again because it leaves for the model.
-                (Some(self.scanner.redact(&prompt).text), None)
-            }
-            Err(ClientError::AccessDenied(message)) => (None, Some(message)),
-            Err(other) => return Err(other),
-        };
+        let (prompt, reason) =
+            self.rework_request(&patch, || render_rework_prompt(&patch, &stale_files))?;
         Ok(PatchRework {
             patch_id: patch.id,
             session_id,
@@ -1375,6 +1356,83 @@ impl EditOrchestrator {
             notice,
             stale_files,
         })
+    }
+
+    /// The request for a new patch after the user rejected this one and said
+    /// what should change (spec 120 requirement 18, §5.6). Like
+    /// [`Self::patch_rework`] it approves, applies and records nothing: the
+    /// text is a request, and the new patch needs its own Apply.
+    ///
+    /// Refused unless every file is rejected. A pending file is still the
+    /// user's to decide, and an applied one is not something to do over; a
+    /// superseded patch has its own rework.
+    pub fn rejected_patch_rework(&self, patch_id: &str, changes: &str) -> Result<PatchRework> {
+        let changes = changes.trim();
+        if changes.is_empty() {
+            return Err(ClientError::InvalidInput(
+                "Say what should change in the rejected patch".to_string(),
+            ));
+        }
+        let patch = self.patch_store.load(patch_id)?;
+        if patch.status == PATCH_SUPERSEDED {
+            return Err(ClientError::InvalidInput(format!(
+                "Patch {patch_id} was superseded because its files changed after its preview; it \
+                 is reworked without a list of changes"
+            )));
+        }
+        let session_id = rework_session(&patch)?;
+        // A one-shot proposal's decisions are in the edit session it owns.
+        let undone = self
+            .session_store
+            .read_patch_events(&patch.session_id)?
+            .file_states(patch_id, Some(&patch_paths(&patch)))
+            .into_iter()
+            .filter(|file| file.state != PatchFileState::Rejected)
+            .map(|file| file.path)
+            .collect::<Vec<_>>();
+        if patch.files.is_empty() || !undone.is_empty() {
+            return Err(ClientError::InvalidInput(format!(
+                "Patch {patch_id} is not rejected as a whole: {}",
+                if undone.is_empty() {
+                    "it has no files".to_string()
+                } else {
+                    format!("{} was not rejected", undone.join(", "))
+                }
+            )));
+        }
+        let (prompt, reason) =
+            self.rework_request(&patch, || render_rejection_prompt(&patch, changes))?;
+        Ok(PatchRework {
+            // The window sends it back with the turn and the session keeps it,
+            // so the user's text is redacted here too.
+            notice: self.scanner.redact(&rejection_notice(&patch, changes)).text,
+            patch_id: patch.id,
+            session_id,
+            prompt,
+            reason,
+            stale_files: Vec::new(),
+        })
+    }
+
+    /// `render`'s request, or why the session's mode or the permission profile
+    /// does not allow proposing a patch.
+    fn rework_request(
+        &self,
+        patch: &ProposedPatch,
+        render: impl FnOnce() -> String,
+    ) -> Result<(Option<String>, Option<String>)> {
+        let refusal = self
+            .refuse_unless_mode_and_profile_permit_patches(&patch.session_id)
+            .and_then(|()| {
+                self.refuse_unless_mode_and_profile_permit_patches(&patch.origin_session_id)
+            });
+        match refusal {
+            // The whole request is scanned, whatever its parts went through
+            // before, because it leaves for the model.
+            Ok(()) => Ok((Some(self.scanner.redact(&render()).text), None)),
+            Err(ClientError::AccessDenied(message)) => Ok((None, Some(message))),
+            Err(other) => Err(other),
+        }
     }
 
     /// The paths whose current content is exactly what this patch's own
@@ -1769,6 +1827,21 @@ impl EditOrchestrator {
         )?;
         Ok(path)
     }
+}
+
+/// The conversation a patch is reworked in: the chat it was asked from, else
+/// the session it is stored in.
+fn rework_session(patch: &ProposedPatch) -> Result<String> {
+    [&patch.origin_session_id, &patch.session_id]
+        .into_iter()
+        .find(|id| !id.is_empty())
+        .cloned()
+        .ok_or_else(|| {
+            ClientError::InvalidInput(format!(
+                "Patch {} names no session to rework it in",
+                patch.id
+            ))
+        })
 }
 
 fn patch_paths(patch: &ProposedPatch) -> Vec<String> {

@@ -2976,7 +2976,7 @@ fn app_js_settles_a_patch_card_with_no_pending_file() {
         "{review}"
     );
     assert!(
-        review.contains("footer.hidden = isSettled() && !shown.length;"),
+        review.contains("footer.hidden = isSettled() && !shown.length && !state.changes;"),
         "{review}"
     );
     assert!(

@@ -2,6 +2,9 @@
 //! requirements 4, 7, 9; acceptance 4–5): `/api/apply-patch` answers a stale
 //! patch with a typed 409, and `/api/patch-rework` builds the rework in the
 //! patch's own session lane without approving or applying anything.
+//!
+//! Spec 120 Task 4 (requirements 17-18, §5.6; acceptance 16-18): the same
+//! route with `changes`, after the user rejected the patch.
 
 use super::tests::{
     get_for_test, isolated_data_dir, percent_encode_for_test, post_fields_for_test, serve_for_test,
@@ -12,7 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use workspace_engine::{CancelToken, MockModelAdapter};
+use workspace_engine::{CancelToken, MockModelAdapter, ModelAdapter, ModelRequest, ModelRun};
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -417,6 +420,202 @@ fn a_rework_runs_in_its_patch_session_lane_and_a_busy_lane_refuses_it() {
     assert_eq!(body["sessionId"], session_id.as_str());
     drop(busy);
     let (status, body) = rework(port, &token, &repo_arg, &patch_id);
+    assert_eq!(status, 200, "{body}");
+    assert!(body["prompt"].is_string(), "{body}");
+    fs::remove_dir_all(&repo).ok();
+}
+
+fn reject(port: u16, token: &str, repo: &str, patch_id: &str, paths: &str) {
+    let (status, body) = parse(&post_fields_for_test(
+        port,
+        token,
+        "/api/reject-patch-files",
+        &[("repo", repo), ("patch_id", patch_id), ("paths", paths)],
+    ));
+    assert_eq!(status, 200, "{body}");
+}
+
+fn rework_with_changes(
+    port: u16,
+    token: &str,
+    repo: &str,
+    patch_id: &str,
+    changes: &str,
+) -> (u16, serde_json::Value) {
+    parse(&post_fields_for_test(
+        port,
+        token,
+        "/api/patch-rework",
+        &[("repo", repo), ("patch_id", patch_id), ("changes", changes)],
+    ))
+}
+
+/// Answers every request and keeps what it was sent.
+struct RecordingModel(std::sync::Arc<std::sync::Mutex<String>>);
+
+impl ModelAdapter for RecordingModel {
+    fn stream_response(
+        &mut self,
+        request: &ModelRequest,
+        cancel: &CancelToken,
+        on_token: &mut dyn FnMut(&str),
+        on_wait: &mut dyn FnMut(u64),
+    ) -> workspace_engine::Result<ModelRun> {
+        self.0.lock().unwrap().push_str(&format!("{request:?}"));
+        MockModelAdapter::new("Noted.").stream_response(request, cancel, on_token, on_wait)
+    }
+}
+
+/// Spec 120 acceptance 16 (the request) and 17: it names each rejected file
+/// with its diff and the user's text, and a key typed in that text is in
+/// neither the answer nor what the model is sent.
+#[test]
+fn a_rejection_with_changes_builds_one_redacted_request() {
+    let repo = temp_repo("changes");
+    fs::write(repo.join("main.js"), "run();\n").unwrap();
+    fs::write(repo.join("game.js"), "tick();\n").unwrap();
+    let repo_arg = repo.to_string_lossy().to_string();
+    let (session_id, patch_id) = propose(
+        &repo,
+        &[("main.js", "pause();\n"), ("game.js", "tick(2);\n")],
+    );
+    let (port, token) = serve_for_test();
+    reject(port, &token, &repo_arg, &patch_id, "main.js\ngame.js");
+
+    // Assembled here so this file holds nothing that looks like a key.
+    let key = format!("{}{}", "AKIA", "QWERTYUIOPASDFGH");
+    let changes = format!("use a fixed delay with {key}");
+    let (status, body) = rework_with_changes(port, &token, &repo_arg, &patch_id, &changes);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["sessionId"], session_id.as_str());
+    assert!(body["reason"].is_null(), "{body}");
+    assert_eq!(body["staleFiles"], serde_json::json!([]));
+    let prompt = body["prompt"].as_str().unwrap();
+    for part in [
+        "\"Add a pause key\"",
+        "- main.js",
+        "- game.js",
+        "+pause();",
+        "+tick(2);",
+        "use a fixed delay with",
+        "needs its own approval",
+    ] {
+        assert!(prompt.contains(part), "{part} in {prompt}");
+    }
+    let notice = body["notice"].as_str().unwrap();
+    assert!(
+        notice.starts_with("You rejected 2 files and asked for: use a fixed delay with"),
+        "{notice}"
+    );
+    assert!(!body.to_string().contains(&key), "{body}");
+
+    let sent = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let form = [
+        ("repo", repo_arg.as_str()),
+        ("session_id", &session_id),
+        ("prompt", prompt),
+        ("notice", notice),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_string(), value.to_string()))
+    .collect::<HashMap<_, _>>();
+    let (events, _discard) = std::sync::mpsc::channel();
+    run_chat_request_with(&form, &CancelToken::new(), &events, &mut |_| {
+        Ok(Box::new(RecordingModel(sent.clone())))
+    })
+    .expect("the turn runs");
+    let sent = sent.lock().unwrap();
+    assert!(sent.contains("use a fixed delay with"), "{sent}");
+    assert!(!sent.contains(&key), "{sent}");
+
+    assert_eq!(
+        fs::read_to_string(repo.join("main.js")).unwrap(),
+        "run();\n",
+        "the request applies nothing"
+    );
+    fs::remove_dir_all(&repo).ok();
+}
+
+/// Spec 120 §5.6: only a patch rejected as a whole is asked for again. A
+/// pending, an applied and a superseded file each refuse it, and so does an
+/// empty text, which must not fall back to the stale rework.
+#[test]
+fn a_patch_not_wholly_rejected_is_not_reworked_with_changes() {
+    let repo = temp_repo("not-rejected");
+    fs::write(repo.join("main.js"), "run();\n").unwrap();
+    fs::write(repo.join("game.js"), "tick();\n").unwrap();
+    let repo_arg = repo.to_string_lossy().to_string();
+    let files = [("main.js", "pause();\n"), ("game.js", "tick(2);\n")];
+    let (port, token) = serve_for_test();
+    let refused = |patch_id: &str, changes: &str, why: &str| {
+        let (status, body) = rework_with_changes(port, &token, &repo_arg, patch_id, changes);
+        assert_eq!(status, 500, "{body}");
+        assert!(body["error"].as_str().unwrap().contains(why), "{body}");
+        assert!(body.get("prompt").is_none(), "{body}");
+    };
+
+    let (_, patch_id) = propose(&repo, &files);
+    refused(
+        &patch_id,
+        "a fixed delay",
+        "main.js, game.js was not rejected",
+    );
+    reject(port, &token, &repo_arg, &patch_id, "main.js");
+    refused(&patch_id, "a fixed delay", ": game.js was not rejected");
+    let (status, body) = parse(&post_fields_for_test(
+        port,
+        &token,
+        "/api/apply-patch",
+        &[
+            ("repo", &repo_arg),
+            ("patch_id", &patch_id),
+            ("paths", "game.js"),
+        ],
+    ));
+    assert_eq!(status, 200, "{body}");
+    refused(&patch_id, "a fixed delay", ": game.js was not rejected");
+
+    let (_, rejected) = propose(&repo, &[("main.js", "pause();\n")]);
+    reject(port, &token, &repo_arg, &rejected, "main.js");
+    refused(&rejected, "  ", "Say what should change");
+
+    let (_, stale) = propose(&repo, &[("main.js", "pause();\n")]);
+    fs::write(repo.join("main.js"), "walk();\n").unwrap();
+    let (status, _) = apply(port, &token, &repo_arg, &stale);
+    assert_eq!(status, 409);
+    refused(&stale, "a fixed delay", "was superseded");
+    fs::remove_dir_all(&repo).ok();
+}
+
+/// Spec 120 acceptance 18, the engine's half: in Ask mode the rejection
+/// stands, and the answer says why there is no request.
+#[test]
+fn a_rejection_with_changes_in_ask_mode_stands_and_says_why() {
+    let repo = temp_repo("changes-ask");
+    fs::write(repo.join("main.js"), "run();\n").unwrap();
+    let repo_arg = repo.to_string_lossy().to_string();
+    let (session_id, patch_id) = propose(&repo, &[("main.js", "pause();\n")]);
+    let engine = engine_for_repo(&repo_arg).unwrap();
+    let set_mode = |mode| {
+        engine
+            .session_store
+            .set_session_mode(&session_id, mode, "user")
+            .unwrap();
+    };
+    set_mode(workspace_engine::SessionMode::Ask);
+
+    let (port, token) = serve_for_test();
+    reject(port, &token, &repo_arg, &patch_id, "main.js");
+    let (status, body) = rework_with_changes(port, &token, &repo_arg, &patch_id, "a fixed delay");
+    assert_eq!(status, 200, "{body}");
+    assert!(body["prompt"].is_null(), "{body}");
+    assert!(
+        body["reason"].as_str().unwrap().contains("Ask mode"),
+        "{body}"
+    );
+    // Send again, once the mode allows a patch.
+    set_mode(workspace_engine::SessionMode::Code);
+    let (status, body) = rework_with_changes(port, &token, &repo_arg, &patch_id, "a fixed delay");
     assert_eq!(status, 200, "{body}");
     assert!(body["prompt"].is_string(), "{body}");
     fs::remove_dir_all(&repo).ok();

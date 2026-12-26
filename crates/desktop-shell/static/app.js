@@ -10730,7 +10730,7 @@ function createReattachedApprovalCard(approval) {
         // rejected, so "resolved" is the only honest single word for it.
         onResolved: () => {
           settlePendingDecision(wrapper);
-          resolveReattachedApproval(approval, "resolved");
+          return resolveReattachedApproval(approval, "resolved");
         },
         // Spec 115: the engine superseded it, so it is no longer waiting.
         // Closing it out also drops it from `reattachedApprovals`, which would
@@ -16545,7 +16545,7 @@ function appendProposals(message, payload, repo) {
       // after a wholly rejected patch showed a failed request.
       onResolved: ({ verificationDue }) => {
         settlePendingDecision(review.line);
-        if (verificationDue) verifyReviewedPatch(review, payload.taskId || "", repo);
+        return verificationDue ? verifyReviewedPatch(review, payload.taskId || "", repo) : null;
       },
     });
     // Spec 108 D7: one decision at a time. The suggestion is its own card,
@@ -18344,7 +18344,10 @@ function leavePatchReview(sessionId) {
   if (dismissedPatchReview?.sessionId !== sessionId) dismissedPatchReview = null;
   if (openPatchReview?.sessionId !== sessionId) hidePatchReview();
   patchReviewsById.forEach((review, patchId) => {
-    if (review.sessionId !== sessionId) patchReviewsById.delete(patchId);
+    // Text that could not be sent waits for the user's return.
+    if (review.sessionId !== sessionId && !review.hasUnsentChanges()) {
+      patchReviewsById.delete(patchId);
+    }
   });
 }
 
@@ -18422,10 +18425,11 @@ function wireReviewPanel() {
 
 // The due verification of a settled patch. It runs in the patch's session; one
 // settled after the user left that session is offered there on their return,
-// because a verification stream draws into the conversation on screen.
-function verifyReviewedPatch(review, taskId, patchRepo) {
+// because a verification stream draws into the conversation on screen. Resolves
+// once a started run has ended, whatever became of it.
+async function verifyReviewedPatch(review, taskId, patchRepo) {
   if (review.sessionId === currentSessionId) {
-    startVerification(patchRepo);
+    await startVerification(patchRepo).catch((error) => toast(error.message));
     return;
   }
   pendingVerifications.push({
@@ -18454,8 +18458,9 @@ function createPatchPreview(payload, patchRepo, options = {}) {
 // the ticks do too.
 //
 // `onResolved` is called once no file is left pending, with whether a
-// verification is due for this patch. A patch reattached after a crash closes
-// its task there, or the next launch offers the same patch again. See
+// verification is due for this patch, and may return a promise of what it
+// started. A patch reattached after a crash closes its task there, or the next
+// launch offers the same patch again. See
 // docs/specs/45_crash_recovery_prompt.md §5.7.
 //
 // `viewedLine` is the line of a decided patch that is only looked at again: the
@@ -18476,6 +18481,12 @@ function createPatchReview(
     error: null,
     // `null`, or the flagged files and the exact selection they were found in.
     secrets: null,
+    // Reject was clicked for the whole patch and its question is open. Nothing
+    // is rejected yet.
+    asking: false,
+    // `null`, or what became of the user's changes after the rejection:
+    // `{ sending, message }`, where `message` says why no turn started.
+    changes: null,
     superseded: null,
     files: (payload.files || []).map((file) => {
       const stats = diffStats(file.diff);
@@ -18545,7 +18556,33 @@ function createPatchReview(
   selectionText.setAttribute("role", "status");
   const applyButton = footerButton("", "btn-sm btn-primary", applySelected);
   const rejectButton = footerButton("Reject", "btn-sm btn-quiet", rejectSelected);
-  footer.append(notices, actions);
+
+  // Requirement 17: rejecting the whole patch asks first. One element for the
+  // review's life, so a redraw keeps the text and the caret.
+  const question = document.createElement("label");
+  question.className = "review-panel-changes";
+  question.textContent = "What should change? (optional)";
+  const changesInput = document.createElement("textarea");
+  changesInput.placeholder = "For example: use a fixed delay, and leave the setting out";
+  question.append(changesInput);
+  const backButton = footerButton("Back", "btn-sm btn-quiet", () => {
+    state.asking = false;
+    state.error = null;
+    renderFooter();
+    rejectButton.focus({ preventScroll: true });
+  });
+  const rejectOnlyButton = footerButton("Reject only", "btn-sm", () => void runReject());
+  const sendButton = footerButton("Send", "btn-sm btn-primary", () => {
+    void (state.changes ? sendChanges() : runReject({ thenSend: true }));
+  });
+  changesInput.addEventListener("input", updateCounts);
+  changesInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !sendButton.disabled) {
+      event.preventDefault();
+      sendButton.click();
+    }
+  });
+  footer.append(notices, question, actions);
 
   const patchLine = viewedLine || createPatchLine(state.patchId, payload.summary, patchRepo);
   const line = patchLine.element;
@@ -18562,6 +18599,7 @@ function createPatchReview(
     card: line,
     scrollTop: 0,
     isWaiting: () => !isSettled(),
+    hasUnsentChanges: () => Boolean(state.changes),
     stopWaiting,
     syncLine,
   };
@@ -18639,6 +18677,7 @@ function createPatchReview(
       file.state = "undecided";
       file.selected = false;
     });
+    state.asking = false;
     render();
   }
 
@@ -18715,13 +18754,22 @@ function createPatchReview(
       element.append(paragraph(state.error.message));
       shown.push(element);
     }
+    if (state.changes?.message) {
+      const element = notice("The patch is rejected, but your changes were not sent");
+      element.append(paragraph(state.changes.message));
+      shown.push(element);
+    }
     if (stale) shown.push(stale.notice);
     notices.replaceChildren(...shown);
     notices.hidden = !shown.length;
+    question.hidden = !state.asking && !state.changes;
 
     if (state.superseded) {
       selectionText.textContent = reworking ? "Reworking…" : "";
       actions.replaceChildren(selectionText, ...hideButton(), ...(retryOffered ? [retry] : []));
+    } else if (state.changes) {
+      actions.replaceChildren(selectionText, ...hideButton(), sendButton);
+      updateCounts();
     } else if (isSettled()) {
       selectionText.textContent = syncLine();
       actions.replaceChildren(selectionText, ...hideButton());
@@ -18742,14 +18790,19 @@ function createPatchReview(
         }),
       );
       updateCounts();
+    } else if (state.asking) {
+      actions.replaceChildren(backButton, selectionText, rejectOnlyButton, sendButton);
+      updateCounts();
     } else {
       actions.replaceChildren(selectionText, rejectButton, applyButton);
       updateCounts();
     }
-    footer.hidden = isSettled() && !shown.length;
+    footer.hidden = isSettled() && !shown.length && !state.changes;
     // A control that was just used is gone or disabled. The footer keeps the
-    // keyboard's place without preselecting an answer.
-    if (hadFocus && !footer.contains(document.activeElement)) {
+    // keyboard's place without preselecting an answer. The browser takes the
+    // focus from a hidden field only later, so that is asked for by name.
+    const focused = document.activeElement;
+    if (hadFocus && (!footer.contains(focused) || (question.hidden && focused === changesInput))) {
       (footer.hidden ? $("review-panel") : footer).focus({ preventScroll: true });
     }
   }
@@ -18768,7 +18821,17 @@ function createPatchReview(
     rejectButton.textContent = busy === "reject" ? "Rejecting…" : "Reject";
     applyButton.disabled = Boolean(busy) || !ticked.length;
     rejectButton.disabled = Boolean(busy) || !ticked.length;
-    if (busy) {
+    const sending = Boolean(state.changes?.sending);
+    backButton.disabled = rejectOnlyButton.disabled = Boolean(busy);
+    sendButton.textContent = state.changes && !sending ? "Send again" : "Send";
+    sendButton.disabled = Boolean(busy) || sending || !changesInput.value.trim();
+    // Read-only, not disabled: disabling it would drop the keyboard's place.
+    changesInput.readOnly = Boolean(busy) || sending;
+    if (state.changes) {
+      selectionText.textContent = sending ? "Sending…" : "";
+    } else if (state.asking && !busy) {
+      selectionText.textContent = "";
+    } else if (busy) {
       const sent = plural(state.busy.files, "file", "files");
       selectionText.textContent = `${busy === "apply" ? "Writing" : "Rejecting"} ${sent}…`;
     } else {
@@ -18780,7 +18843,10 @@ function createPatchReview(
   // notice was about the selection as it stood, so it goes with it; "Apply
   // anyway" must never send something other than what is ticked.
   function selectionChanged() {
-    if (state.secrets || state.error) {
+    // The question is about the whole patch. Its text stays for the next time.
+    const answered = state.asking && !rejectsWholePatch();
+    if (answered) state.asking = false;
+    if (state.secrets || state.error || answered) {
       state.secrets = null;
       state.error = null;
       renderFooter();
@@ -18855,10 +18921,14 @@ function createPatchReview(
   }
 
   // Every file answered, one way or the other. The panel closes, except on a
-  // hook's warning, which would close with it (requirement 7).
+  // hook's warning, which would close with it (requirement 7), and while the
+  // user's changes are being sent: it says so if they cannot be. Resolves once
+  // what the source started has ended.
   async function reportResolvedIfSettled(verificationDue) {
     if (!isSettled()) return;
-    if (openPatchReview === review && !state.hookWarnings.length) hidePatchReview();
+    if (openPatchReview === review && !state.hookWarnings.length && !state.changes) {
+      hidePatchReview();
+    }
     await onResolved?.({ verificationDue: verificationDue === true });
   }
 
@@ -19067,7 +19137,7 @@ function createPatchReview(
       const applied = result.appliedFiles || [];
       markFiles(applied, "applied", selection.hunkSelection);
       render();
-      await reportResolvedIfSettled(result.verificationDue);
+      const followUp = reportResolvedIfSettled(result.verificationDue);
       toast(
         selection.allowSecrets
           ? `Applied ${applied.length} file(s) despite secret warning`
@@ -19078,6 +19148,7 @@ function createPatchReview(
           toast(`Status unavailable: ${error.message}`);
         });
       }
+      await followUp;
     } catch (error) {
       state.busy = null;
       // Spec 115: the files changed after this preview. Nothing was written
@@ -19188,7 +19259,33 @@ function createPatchReview(
     if (paths.length) void runApply(snapshotSelection(paths));
   }
 
-  async function rejectSelected() {
+  // Requirement 17: with nothing applied and no unticked file left waiting,
+  // Reject ends the patch.
+  function rejectsWholePatch() {
+    return state.files.every(
+      (file) => file.state === "rejected" || (file.state === "pending" && file.selected),
+    );
+  }
+
+  // A worker's patch is rejected without the question, as its plan is declined
+  // (spec 120 D8): the user writes to the worker in its own prompt box.
+  function rejectSelected() {
+    if (state.busy || !selectedPendingPaths().length) return;
+    const inWorker = Boolean(workerView) || isWorkerSession(review.sessionId);
+    if (inWorker || !rejectsWholePatch()) {
+      void runReject();
+      return;
+    }
+    state.asking = true;
+    state.error = null;
+    renderFooter();
+    // The user asked for the field, so it takes the focus.
+    changesInput.focus({ preventScroll: true });
+  }
+
+  // `thenSend`: the user said what should change. The order is proposal §5.6's:
+  // reject, settle the card as its source does, then send one turn.
+  async function runReject({ thenSend = false } = {}) {
     const paths = selectedPendingPaths();
     if (!paths.length || state.busy) return;
     beginRequest("reject", paths.length);
@@ -19200,6 +19297,8 @@ function createPatchReview(
       state.busy = null;
       const rejected = result.rejectedFiles || [];
       markFiles(rejected, "rejected");
+      state.asking = false;
+      if (thenSend && isSettled()) state.changes = { sending: true, message: "" };
       render();
       toast(`Rejected ${rejected.length} file(s)`);
       await reportResolvedIfSettled(result.verificationDue);
@@ -19207,6 +19306,56 @@ function createPatchReview(
       state.busy = null;
       showError("The files could not be rejected", error.message);
       renderFooter();
+      return;
+    }
+    if (state.changes) await sendChanges();
+  }
+
+  // The rejection stands whatever happens here. A turn that cannot start keeps
+  // the text, says why and offers Send again.
+  async function sendChanges() {
+    state.changes = { sending: true, message: "" };
+    renderFooter();
+    const message = await requestChanges(changesInput.value.trim());
+    state.changes = message ? { sending: false, message } : null;
+    if (!message) changesInput.value = "";
+    renderFooter();
+    if (!message || review.card !== line || openPatchReview === review) return;
+    // It closed when the turn began. A newer patch's review stays in front.
+    if (!openPatchReview) presentPatchReview(review);
+    if (openPatchReview !== review) toast(message);
+  }
+
+  // Sends the engine's request as one turn; answers why it did not start, or "".
+  async function requestChanges(changes) {
+    try {
+      const result = await api(
+        "/api/patch-rework",
+        form({ repo: patchRepo, patch_id: state.patchId, changes }),
+      );
+      if (!result.prompt) return result.reason || "Damaian could not start on them.";
+      // The turn goes to the session on screen, so that must be the patch's.
+      if (result.sessionId && result.sessionId !== currentSessionId) {
+        return "Open this patch's session to send them.";
+      }
+      if (sessionSubmitting()) return "Damaian is still working in this session.";
+      if (pendingDecisionApplies()) return "This session waits on another decision of yours.";
+      if (openPatchReview === review) hidePatchReview();
+      let failure = "";
+      await sendChatPrompt({
+        prompt: result.prompt,
+        restorePrompt: false,
+        agentic: true,
+        notice: result.notice,
+        onFailure: (error) => {
+          failure = error.message || "The turn did not finish.";
+        },
+      });
+      return failure;
+    } catch (error) {
+      // A busy lane answers 409 `session_working`; its `error` says what the
+      // session is doing.
+      return error.message || "Damaian could not start on them.";
     }
   }
 
@@ -21167,9 +21316,12 @@ async function sendChatPrompt(options = {}) {
     if (options.notice) userMessage.message.classList.add("notice");
     assistantMessage = appendChatMessage("assistant", "");
     // Cleared here rather than after success: the prompt is already echoed in
-    // the log above, and leaving it in the box makes it look unsent.
-    $("chat-prompt").value = "";
-    autoGrowPrompt();
+    // the log above, and leaving it in the box makes it look unsent. A turn
+    // Damaian starts itself did not take its text from there.
+    if (!options.notice) {
+      $("chat-prompt").value = "";
+      autoGrowPrompt();
+    }
     // A scoped repair from the findings panel needs the agentic turn, which
     // reads, edits and re-runs. Its text ("Fix the 2 findings… error…") would
     // otherwise match the edit heuristic and go to the one-shot patch flow
@@ -21308,6 +21460,7 @@ async function sendChatPrompt(options = {}) {
     } else {
       if (indicator) indicator.finish("failed");
       renderChatMessageError(assistantMessage, error);
+      options.onFailure?.(error);
       if (shown) {
         toast(error.message);
         if (restoreSubmittedPrompt) restorePrompt(prompt);

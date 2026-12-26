@@ -517,6 +517,15 @@ and counts, a body with the diffs, and a footer that owns the decision.
 - **After a secret warning no button is filled,** because neither choice is the
   safe default: **Cancel** and **Apply anyway**. The override covers exactly the
   selection that was flagged; changing a tick withdraws the warning.
+- **Rejecting a whole patch asks what should change,** in a
+  `.review-panel-changes` field above the buttons: **Back**, **Reject only** and
+  **Send**, which is filled and enabled once there is text. The answer is
+  optional, and nothing is rejected before one of the last two is clicked. The
+  field takes the focus, because the user's own click opened it. **Reject** acts
+  at once when an unticked file would still wait, after a partial apply, and in a
+  worker's session.
+- **Changes that could not be sent keep their text.** The patch stays rejected,
+  a notice says why, and **Send again** is the filled button beside **Hide**.
 - **A decided file stays, marked,** without a checkbox. A change left out of an
   apply is `.diff-hunk.left-out` and says *not applied*.
 - **A decided patch is only looked at.** It has no checkboxes and no footer,
