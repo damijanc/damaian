@@ -2143,12 +2143,24 @@ body.terminal-resizing {
 
 /* Controls sit below the box, not over it. The left group is attach, the mode
    pill (spec 58), then the skill (spec 118); the skill, last in that group,
-   takes `margin-right: auto`, which is what pushes the model group and send to the right edge. */
+   takes `margin-right: auto`, which is what pushes the model group and send to the right edge.
+   When the row does not fit (beside the review panel, or with a long skill
+   name), that group moves to a second row as one piece, still at the right,
+   rather than squeezing the model id away. */
 .composer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.composer-send-group {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 6px;
 }
 
 .attach-menu {

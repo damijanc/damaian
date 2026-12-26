@@ -292,13 +292,16 @@ line.
 controls that belongs to the surface *above* it rather than to a card. Glyph
 buttons and `.btn-trigger` settings on the left, the single filled action on
 the right, pushed there by `margin-right: auto` on the last item of the left
-group. Two rules matter:
+group. These rules matter:
 
 - **The controls sit below the field, never over it.** See the §8
   anti-pattern.
 - **A `.btn-trigger` names its setting.** A `.trigger-key` (muted, weight 500)
   precedes the value — *Mode Code*, *Effort Default* — so a bare value is never
   ambiguous. The model trigger is exempt: its id is self-evident.
+- **A row that does not fit wraps once.** The model, effort and send controls
+  (`.composer-send-group`) move to a second row together, still at the right
+  edge; the model id shortens only when that row is full too.
 
 **The skill control** (`.skill-control`, spec 118) follows the mode trigger and
 carries the left group's `margin-right: auto`.

@@ -293,6 +293,24 @@ fn the_panel_has_a_width_a_narrow_form_and_hides() {
     }
 }
 
+/// Beside the open panel the composer has 396px: the model, effort and send
+/// controls wrap as one piece, or the model id is squeezed to "g..".
+#[test]
+fn the_composer_row_wraps_beside_the_panel() {
+    let group = super::INDEX_HTML
+        .split("class=\"composer-send-group\"")
+        .nth(1)
+        .expect("the group");
+    let send = group.find("id=\"ask-btn\"").expect("send is in the group");
+    assert!(group[..send].contains("id=\"chat-model-menu\""));
+    let row = super::STYLE_CSS
+        .split("\n.composer-actions {")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .expect("the row's rule");
+    assert!(row.contains("flex-wrap: wrap"), "{row}");
+}
+
 /// Requirement 10: one function writes the line's states and texts, for the
 /// live review and for a reloaded session.
 #[test]

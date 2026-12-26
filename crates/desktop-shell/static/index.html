@@ -400,77 +400,79 @@
                 <button id="session-skill-clear" type="button">×</button>
               </span>
             </div>
-            <div id="chat-model-menu" class="model-menu">
-              <button
-                id="chat-model-menu-btn"
-                class="btn-trigger model-trigger"
-                type="button"
-                aria-haspopup="menu"
-                aria-expanded="false"
-                aria-controls="chat-model-popover"
-                data-entry-panel="root"
-              >
-                <span class="bolt-icon" aria-hidden="true"></span>
-                <span id="model-menu-summary" class="model-menu-summary"></span>
-                <span class="menu-caret" aria-hidden="true"></span>
-              </button>
-              <button
-                id="chat-effort-menu-btn"
-                class="btn-trigger effort-trigger"
-                type="button"
-                aria-haspopup="menu"
-                aria-expanded="false"
-                aria-controls="chat-model-popover"
-                data-entry-panel="reasoning"
-                title="Reasoning effort"
-              >
-                <span class="trigger-key">Effort</span>
-                <span id="effort-menu-summary"></span>
-                <span class="menu-caret" aria-hidden="true"></span>
-              </button>
-              <div id="chat-model-popover" class="model-popover" role="menu" hidden>
-                <div id="model-menu-root" class="model-menu-panel">
-                  <button id="model-reset-btn" class="model-reset-row" type="button">
-                    <span>Reset to default</span>
-                    <span class="reset-icon" aria-hidden="true"></span>
-                  </button>
-                  <button class="model-menu-row" type="button" data-panel="provider">
-                    <span>Provider</span>
-                    <strong id="model-provider-value"></strong>
-                    <span class="row-chevron" aria-hidden="true"></span>
-                  </button>
-                  <button class="model-menu-row" type="button" data-panel="model">
-                    <span>Model</span>
-                    <strong id="model-name-value"></strong>
-                    <span class="row-chevron" aria-hidden="true"></span>
-                  </button>
-                  <button class="model-menu-row" type="button" data-panel="reasoning">
-                    <span>Effort</span>
-                    <strong id="model-reasoning-value"></strong>
-                    <span class="row-chevron" aria-hidden="true"></span>
-                  </button>
-                </div>
-                <div id="model-menu-provider" class="model-menu-panel" hidden>
-                  <button class="model-menu-back" type="button" data-panel="root">Provider</button>
-                  <div id="model-provider-options" class="model-option-list"></div>
-                </div>
-                <div id="model-menu-model" class="model-menu-panel" hidden>
-                  <button class="model-menu-back" type="button" data-panel="root">Model</button>
-                  <div id="model-options" class="model-option-list"></div>
-                  <div class="custom-model-row">
-                    <input id="custom-model-input" type="text" autocomplete="off" placeholder="Custom model" />
-                    <button id="custom-model-apply-btn" type="button">Apply</button>
+            <div class="composer-send-group">
+              <div id="chat-model-menu" class="model-menu">
+                <button
+                  id="chat-model-menu-btn"
+                  class="btn-trigger model-trigger"
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  aria-controls="chat-model-popover"
+                  data-entry-panel="root"
+                >
+                  <span class="bolt-icon" aria-hidden="true"></span>
+                  <span id="model-menu-summary" class="model-menu-summary"></span>
+                  <span class="menu-caret" aria-hidden="true"></span>
+                </button>
+                <button
+                  id="chat-effort-menu-btn"
+                  class="btn-trigger effort-trigger"
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  aria-controls="chat-model-popover"
+                  data-entry-panel="reasoning"
+                  title="Reasoning effort"
+                >
+                  <span class="trigger-key">Effort</span>
+                  <span id="effort-menu-summary"></span>
+                  <span class="menu-caret" aria-hidden="true"></span>
+                </button>
+                <div id="chat-model-popover" class="model-popover" role="menu" hidden>
+                  <div id="model-menu-root" class="model-menu-panel">
+                    <button id="model-reset-btn" class="model-reset-row" type="button">
+                      <span>Reset to default</span>
+                      <span class="reset-icon" aria-hidden="true"></span>
+                    </button>
+                    <button class="model-menu-row" type="button" data-panel="provider">
+                      <span>Provider</span>
+                      <strong id="model-provider-value"></strong>
+                      <span class="row-chevron" aria-hidden="true"></span>
+                    </button>
+                    <button class="model-menu-row" type="button" data-panel="model">
+                      <span>Model</span>
+                      <strong id="model-name-value"></strong>
+                      <span class="row-chevron" aria-hidden="true"></span>
+                    </button>
+                    <button class="model-menu-row" type="button" data-panel="reasoning">
+                      <span>Effort</span>
+                      <strong id="model-reasoning-value"></strong>
+                      <span class="row-chevron" aria-hidden="true"></span>
+                    </button>
+                  </div>
+                  <div id="model-menu-provider" class="model-menu-panel" hidden>
+                    <button class="model-menu-back" type="button" data-panel="root">Provider</button>
+                    <div id="model-provider-options" class="model-option-list"></div>
+                  </div>
+                  <div id="model-menu-model" class="model-menu-panel" hidden>
+                    <button class="model-menu-back" type="button" data-panel="root">Model</button>
+                    <div id="model-options" class="model-option-list"></div>
+                    <div class="custom-model-row">
+                      <input id="custom-model-input" type="text" autocomplete="off" placeholder="Custom model" />
+                      <button id="custom-model-apply-btn" type="button">Apply</button>
+                    </div>
+                  </div>
+                  <div id="model-menu-reasoning" class="model-menu-panel" hidden>
+                    <button class="model-menu-back" type="button" data-panel="root">Effort</button>
+                    <div id="model-reasoning-options" class="model-option-list"></div>
                   </div>
                 </div>
-                <div id="model-menu-reasoning" class="model-menu-panel" hidden>
-                  <button class="model-menu-back" type="button" data-panel="root">Effort</button>
-                  <div id="model-reasoning-options" class="model-option-list"></div>
-                </div>
               </div>
+              <button id="ask-btn" class="send-button" type="button" aria-label="Send message">
+                <span class="send-icon" aria-hidden="true"></span>
+              </button>
             </div>
-            <button id="ask-btn" class="send-button" type="button" aria-label="Send message">
-              <span class="send-icon" aria-hidden="true"></span>
-            </button>
           </div>
         </footer>
 
