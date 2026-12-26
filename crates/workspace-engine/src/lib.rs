@@ -357,7 +357,7 @@ pub use skills::{
     read_selected_skill_file, read_skill_for_review, rehash, remove_user_skill,
     render_skill_instruction_block, resolve_package_file, review_skill, select_skill,
     set_skill_enabled, short_hash, shorten_catalogue_description, skill_catalogue,
-    skill_instruction_closing_delimiter, skill_needs_hash, skill_package_hash,
+    skill_instruction_closing_delimiter, skill_needs_hash, skill_package_hash, user_skill_folder,
 };
 pub use stagnation::{
     RepairStall, RepairStallReason, detect_repair_stall, proposed_patch_digest, repair_state_entry,

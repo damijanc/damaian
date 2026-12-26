@@ -98,6 +98,9 @@ pub struct PopularSkillListing {
     /// The user has a skill of this name, whoever wrote it, so this one is not
     /// offered (requirement 8).
     pub in_use: bool,
+    /// The user's skill of this name is a copy of this one, so removing it
+    /// brings the original back.
+    pub copied: bool,
     /// The user's copy was made from another version than the one that ships
     /// now, and they have not chosen to keep theirs.
     pub newer_version: bool,
@@ -312,6 +315,7 @@ impl Shelf {
                     version: skill.manifest.version.clone(),
                     hash: skill.hash.clone(),
                     in_use,
+                    copied: in_use && records.contains_key(name),
                     newer_version: in_use
                         && records
                             .get(name)
@@ -726,7 +730,7 @@ mod tests {
         let fixture = Fixture::new();
         let config = fixture.config();
         let shelf = shelf(OLD);
-        assert!(!shelf.list(&config)[0].in_use);
+        assert!(!shelf.list(&config)[0].in_use && !shelf.list(&config)[0].copied);
         let review = shelf.read(NAME).unwrap();
         assert!(review.skill_md.contains("Old text."));
         assert_eq!(review.files, ["SKILL.md", "a.md", "a/b.md"]);

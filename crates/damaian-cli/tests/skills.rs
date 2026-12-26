@@ -174,7 +174,11 @@ fn assert_state(fixture: &Fixture, name: &str, state: &str) {
 #[test]
 fn skills_lists_source_version_state_and_why_one_is_invalid() {
     let fixture = Fixture::new("list");
-    assert_eq!(fixture.listing(), "no skills found\n");
+    assert!(
+        fixture
+            .listing()
+            .starts_with("no skills found\n\npopular skills ")
+    );
 
     fixture.repository_skill("code-review", "", "Read the diff.\n");
     fixture.repository_skill("wrong-name", "", "Body.\n");
@@ -320,7 +324,11 @@ fn a_user_skill_is_added_shown_when_enabled_and_removed() {
     assert!(refused.contains("skill-enable"), "{refused}");
 
     succeeded(&fixture.run(&["skill-remove", "my-skill"]));
-    assert_eq!(fixture.listing(), "no skills found\n");
+    assert!(
+        fixture
+            .listing()
+            .starts_with("no skills found\n\npopular skills ")
+    );
     assert!(folder.join("SKILL.md").exists(), "the source is untouched");
 }
 
@@ -415,4 +423,53 @@ fn a_prompt_that_mentions_the_flag_is_left_alone() {
     let output = fixture.ask(&["ask", fixture.repo_arg(), "Explain", "--skill", "to", "me"]);
     assert!(succeeded(&output).contains("Reviewed."));
     assert!(fixture.stored("Explain --skill to me"));
+}
+
+/// Spec 121 requirement 16.
+#[test]
+fn a_popular_skill_is_listed_added_off_and_shown_when_enabled() {
+    let fixture = Fixture::new("popular");
+    let name = "write-a-skill";
+    let listing = fixture.listing();
+    assert_eq!(line_for(&listing, name), "write-a-skill  Damaian  MIT");
+    assert!(
+        line_for(&listing, "web-guidance").ends_with("adapted by Damaian"),
+        "{listing}"
+    );
+    assert!(
+        !fixture.data.join("skills").exists(),
+        "listing wrote something"
+    );
+    let refused = failed(&fixture.ask(&["ask", fixture.repo_arg(), "--skill", name, "Go."]));
+    assert!(refused.contains(name), "{refused}");
+    assert!(failed(&fixture.run(&["skill-add", "--popular"])).contains("<name>"));
+    let unknown = failed(&fixture.run(&["skill-add", "--popular", "not-one"]));
+    assert!(unknown.contains("ships no skill named"), "{unknown}");
+
+    let output = succeeded(&fixture.run(&["skill-add", "--popular", name]));
+    assert!(output.contains("disabled until skill-enable"), "{output}");
+    let listing = fixture.listing();
+    assert_eq!(
+        line_for(&listing, name),
+        "write-a-skill  user  1.0.0  disabled"
+    );
+    assert_eq!(listing.matches("write-a-skill").count(), 1, "{listing}");
+    let output = succeeded(&fixture.run(&["skill-enable", fixture.repo_arg(), name]));
+    assert!(output.contains("  | # "), "{output}");
+    assert_state(&fixture, name, "active");
+
+    let records = fixture.data.join("skills/.popular.json");
+    let old = fs::read_to_string(&records).unwrap();
+    assert!(!fixture.listing().contains("newer version"));
+    let hash = old
+        .split("\"hash\": \"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap();
+    fs::write(&records, old.replacen(hash, "sha256:old", 1)).unwrap();
+    assert!(
+        fixture.listing().contains("a newer version is available"),
+        "{}",
+        fixture.listing()
+    );
 }

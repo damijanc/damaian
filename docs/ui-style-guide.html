@@ -794,6 +794,32 @@
           <button type="button" class="app-dialog-btn">Approve</button>
         </div>
       </div>
+      <p class="sg-hint">
+        A newer version of a popular skill (spec 121) lists what changed first and warns when the
+        user's own edits would be lost. <strong>Cancel takes focus</strong> and changes nothing.
+      </p>
+      <div class="app-dialog app-dialog-skill">
+        <p class="app-dialog-title">Use the new version of this skill?</p>
+        <div class="skill-dialog-body">
+          <p class="app-dialog-message">
+            This is the version that comes with Damaian now. It would replace your copy.
+          </p>
+          <p class="skill-edits-note">
+            You changed your copy. Those changes are deleted if you use the new version.
+          </p>
+          <div class="skill-changes">
+            <p class="hook-review-label">Changed since your copy was made</p>
+            <ul>
+              <li>Changed: SKILL.md</li>
+            </ul>
+          </div>
+        </div>
+        <div class="app-dialog-actions">
+          <button type="button" class="app-dialog-btn">Cancel</button>
+          <button type="button" class="app-dialog-btn">Keep mine</button>
+          <button type="button" class="app-dialog-btn">Use new version</button>
+        </div>
+      </div>
     </section>
 
     <section class="sg-section">

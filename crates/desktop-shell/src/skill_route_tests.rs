@@ -2,7 +2,10 @@ use super::tests::{
     get_for_test, isolated_data_dir, json_of, percent_encode_for_test as encode,
     post_fields_for_test, serve_for_test, temp_shell_repo,
 };
-use super::{TurnEvent, default_engine, run_chat_request_with};
+use super::{
+    TurnEvent, config_for_repo, default_engine, reveal_skill_for_form, run_chat_request_with,
+    turn_on_popular_skill,
+};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
@@ -513,4 +516,225 @@ fn a_session_names_the_users_skill_while_its_task_is_open() {
         .update_task_status(&task, TaskStatus::Complete, None)
         .unwrap();
     assert!(active_skill(&fixture, &session.id).is_null());
+}
+
+fn popular_names(listing: &Value) -> Vec<&str> {
+    listing["popular"]
+        .as_array()
+        .expect("a popular list")
+        .iter()
+        .map(|skill| skill["name"].as_str().unwrap())
+        .collect()
+}
+
+fn installed(name: &str) -> PathBuf {
+    isolated_data_dir().join("skills").join(name)
+}
+
+/// Spec 121 acceptance 1, 4 and 6: listed and shown without a trace, turned on
+/// with the hash that was shown, removed, and turned on again as it shipped.
+#[test]
+fn a_popular_skill_is_shown_turned_on_removed_and_offered_again() {
+    let fixture = Fixture::new("skill-popular");
+    let name = "test-driven-development";
+    let listing = fixture.list();
+    assert!(popular_names(&listing).contains(&name), "{listing}");
+    let offered = listing["popular"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|skill| skill["name"] == name)
+        .unwrap();
+    assert_eq!(offered["from"], "Superpowers");
+    assert_eq!(offered["license"], "MIT");
+    assert_eq!(offered["adapted"], true);
+
+    let review = fixture.review("popular", name);
+    assert_eq!(review["source"], "popular");
+    assert_eq!(
+        review["origin"]["url"],
+        "https://github.com/obra/superpowers"
+    );
+    assert_eq!(review["inRepository"], false);
+    assert_eq!(review["newer"], Value::Null);
+    assert!(
+        review["files"]
+            .as_array()
+            .unwrap()
+            .contains(&"SOURCE.md".into())
+    );
+    let shown_text = review["skillMd"].as_str().unwrap();
+    assert!(shown_text.contains("# Test-Driven Development"));
+    assert!(!installed(name).exists(), "showing it wrote something");
+    assert_eq!(popular_names(&fixture.list()), popular_names(&listing));
+
+    let turn_on =
+        |hash: &str| fixture.post("/api/skill-popular-add", &[("name", name), ("hash", hash)]);
+    let stale = turn_on("sha256:0000").expect_err("a stale hash is refused");
+    assert!(stale.contains("changed since it was shown"), "{stale}");
+    assert!(!installed(name).exists());
+
+    let hash = review["hash"].as_str().unwrap();
+    let after = turn_on(hash).unwrap();
+    let own = row(&after, "user", name);
+    assert_eq!(own["state"], "active");
+    assert_eq!(own["fromPopular"], true);
+    assert_eq!(own["newerVersion"], false);
+    assert!(!popular_names(&after).contains(&name), "{after}");
+    let taken = turn_on(hash).expect_err("the name is taken");
+    assert!(taken.contains("already exists"), "{taken}");
+
+    write(&installed(name).join("SKILL.md"), "mine now");
+    let removed = fixture
+        .post("/api/skill-remove", &[("name", name)])
+        .unwrap();
+    assert_eq!(popular_names(&removed), popular_names(&listing));
+    turn_on(hash).unwrap();
+    assert_eq!(fixture.review("user", name)["skillMd"], shown_text);
+}
+
+/// Requirement 8: a user skill hides the popular one, a repository skill of the
+/// same name does not, but the dialog can say what will happen to it.
+#[test]
+fn a_repository_skill_of_the_same_name_does_not_hide_a_popular_one() {
+    let fixture = Fixture::new("skill-popular-names");
+    let name = "systematic-debugging";
+    fixture.repository_skill(name, "", "The team's way.\n");
+    assert!(popular_names(&fixture.list()).contains(&name));
+    assert_eq!(fixture.review("popular", name)["inRepository"], true);
+
+    fixture.user_skill(name, "", "My own, not a copy.\n");
+    let listing = fixture.list();
+    assert!(!popular_names(&listing).contains(&name));
+    let own = row(&listing, "user", name);
+    assert_eq!(own["fromPopular"], false);
+    assert_eq!(own["newerVersion"], false);
+    assert_eq!(row(&listing, "repository", name)["fromPopular"], false);
+    for path in ["/api/skill-popular-replace", "/api/skill-popular-keep"] {
+        let hash = fixture.review("popular", name)["hash"].clone();
+        let refused = fixture
+            .post(
+                path,
+                &[
+                    ("name", name),
+                    ("hash", hash.as_str().unwrap()),
+                    ("current_hash", "sha256:0000"),
+                ],
+            )
+            .expect_err("it is not a copy");
+        assert!(refused.contains("was not made from"), "{refused}");
+    }
+}
+
+/// Requirement 12 over HTTP. The record says the copy was made from a version
+/// that no longer ships, as it would after an update of the app.
+#[test]
+fn a_newer_version_is_offered_kept_and_taken() {
+    let fixture = Fixture::new("skill-popular-newer");
+    let name = "write-a-skill";
+    let hash = fixture.review("popular", name)["hash"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    fixture
+        .post("/api/skill-popular-add", &[("name", name), ("hash", &hash)])
+        .unwrap();
+    let records = isolated_data_dir().join("skills/.popular.json");
+    let made_from_an_old_version = || {
+        let mut all: Value = serde_json::from_slice(&fs::read(&records).unwrap()).unwrap();
+        all[name] = serde_json::json!({
+            "hash": "sha256:old",
+            "files": { "SKILL.md": "sha256:old", "gone.md": "sha256:old" },
+        });
+        fs::write(&records, all.to_string()).unwrap();
+    };
+    made_from_an_old_version();
+
+    assert_eq!(row(&fixture.list(), "user", name)["newerVersion"], true);
+    let review = fixture.review("popular", name);
+    let newer = &review["newer"];
+    assert_eq!(newer["edited"], true);
+    assert_eq!(newer["added"], serde_json::json!([]));
+    assert_eq!(newer["changed"], serde_json::json!(["SKILL.md"]));
+    assert_eq!(newer["removed"], serde_json::json!(["gone.md"]));
+
+    let kept = fixture
+        .post(
+            "/api/skill-popular-keep",
+            &[("name", name), ("hash", &hash)],
+        )
+        .unwrap();
+    assert_eq!(row(&kept, "user", name)["newerVersion"], false);
+
+    made_from_an_old_version();
+    let current = newer["currentHash"].as_str().unwrap();
+    let replace = |current: &str| {
+        fixture.post(
+            "/api/skill-popular-replace",
+            &[("name", name), ("hash", &hash), ("current_hash", current)],
+        )
+    };
+    let late = replace("sha256:0000").expect_err("the copy was edited meanwhile");
+    assert!(late.contains("changed since it was shown"), "{late}");
+    let replaced = replace(current).unwrap();
+    let own = row(&replaced, "user", name);
+    assert_eq!(own["state"], "active", "a skill that was on stays on");
+    assert_eq!(own["newerVersion"], false);
+}
+
+/// Requirement 6: a copy that cannot be turned on stays, off, and the message
+/// says so.
+#[test]
+fn a_copy_that_cannot_be_enabled_stays_off_and_says_so() {
+    let fixture = Fixture::new("skill-popular-half");
+    let name = "code-review";
+    let mut config = config_for_repo(fixture.repo()).unwrap();
+    config.data_dir = fixture.repo.join("own-data");
+    // Where the enablement would be written.
+    let settings = config.user_config_path().parent().unwrap().to_path_buf();
+    fs::create_dir_all(&settings).unwrap();
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o555)).unwrap();
+    let hash = fixture.review("popular", name)["hash"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let error = turn_on_popular_skill(&config, fixture.repo(), name, &hash).unwrap_err();
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        error.contains("could not be turned on and is off"),
+        "{error}"
+    );
+    assert!(config.data_dir.join("skills/code-review/SKILL.md").exists());
+}
+
+/// Acceptance 8. The launcher is replaced, so no window opens.
+#[test]
+fn only_the_folder_of_a_users_own_skill_is_revealed() {
+    let fixture = Fixture::new("skill-reveal");
+    let folder = fixture.user_skill("route-reveal", "", "Mine.\n");
+    fixture.repository_skill("route-not-revealed", "", "Theirs.\n");
+    std::os::unix::fs::symlink(&folder, installed("route-link")).unwrap();
+    let reveal = |name: &str| {
+        let form: HashMap<String, String> = [("repo", fixture.repo()), ("name", name)]
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        let mut opened = None;
+        let result = reveal_skill_for_form(&form, |path| {
+            opened = Some(path.to_path_buf());
+            Ok(())
+        });
+        (result, opened)
+    };
+    assert_eq!(reveal("route-reveal"), (Ok(()), Some(folder)));
+    for name in [
+        "route-not-revealed",
+        "route-unknown",
+        "route-link",
+        "../skills/route-reveal",
+        "",
+    ] {
+        let (result, opened) = reveal(name);
+        assert!(result.is_err() && opened.is_none(), "{name}: {opened:?}");
+    }
 }

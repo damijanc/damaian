@@ -1134,13 +1134,23 @@
           </p>
           <section class="settings-section">
             <div class="section-heading">
-              <h3>Installed skills</h3>
+              <h3>Your skills</h3>
               <button id="skill-add-btn" type="button">Add from folder…</button>
             </div>
             <p id="skills-off-note" class="skills-off-note" hidden>
               Skills are turned off (skills_enabled=false), so none of these is used.
             </p>
             <div id="skill-list" class="settings-list-card">
+              <div class="provider-empty-row">Loading skills…</div>
+            </div>
+          </section>
+          <section class="settings-section">
+            <h3>Popular skills</h3>
+            <p class="settings-page-hint">
+              These come with Damaian and do nothing until you turn one on. Then it is your own copy,
+              and you can change it.
+            </p>
+            <div id="popular-skill-list" class="settings-list-card">
               <div class="provider-empty-row">Loading skills…</div>
             </div>
           </section>

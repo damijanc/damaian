@@ -591,6 +591,14 @@ only `.skill-dialog-body` scrolls, so the buttons stay in view.
   package changed meanwhile the engine refuses it, and the reason is shown.
 - The same dialog confirms turning on one of the user's own skills, and serves
   *View* with a single Close button.
+- **A popular skill** (spec 121) uses it too, with its source, licence and
+  *Adapted by Damaian* among the facts. For a newer version it lists the changed
+  files first, warns in `.skill-edits-note` when the user's own edits would be
+  lost, and has three buttons: *Cancel* (focused), *Keep mine* and *Use new
+  version*. Only the last two decide something.
+- **Settings › Skills** lists **Your skills** and, below, **Popular skills**, in
+  the same card and rows. A list is drawn again after a change, so focus goes to
+  the row of the skill that was changed.
 
 ### Question surface
 

@@ -7883,38 +7883,86 @@ const SKILL_STATE_LABELS = {
 // decision covers exactly the package that was shown.
 async function renderSettingsSkills() {
   const container = $("skill-list");
+  const popular = $("popular-skill-list");
   const repoPath = repo();
   $("skill-add-btn").disabled = !repoPath;
   $("skills-off-note").hidden = true;
-  const empty = (text) => {
+  const empty = (list, text) => {
     const row = document.createElement("div");
     row.className = "provider-empty-row";
     row.textContent = text;
-    container.replaceChildren(row);
+    list.replaceChildren(row);
   };
   if (!repoPath) {
-    empty("Open a folder to see your skills and the ones it brings.");
+    empty(container, "Open a folder to see your skills and the ones it brings.");
+    empty(popular, "Open a folder to see the skills that come with Damaian.");
     return;
   }
   let payload;
   try {
     payload = await api(`/api/skills?repo=${encodeURIComponent(repoPath)}`);
   } catch (error) {
-    empty(`Skills could not be loaded: ${error.message}`);
+    empty(container, `Skills could not be loaded: ${error.message}`);
+    empty(popular, "Skills could not be loaded.");
     return;
   }
   if (repo() !== repoPath) return;
   $("skills-off-note").hidden = payload.skillsEnabled;
-  if (!payload.skills.length) {
-    empty("No skills yet. Add one from a folder that contains a SKILL.md.");
-    return;
+  if (payload.skills.length) {
+    container.replaceChildren(...payload.skills.map((skill) => skillSettingEntry(repoPath, skill)));
+  } else {
+    empty(
+      container,
+      "No skills yet. Turn on a popular one, or add one from a folder that contains a SKILL.md.",
+    );
   }
-  container.replaceChildren(...payload.skills.map((skill) => skillSettingEntry(repoPath, skill)));
+  if (payload.popular.length) {
+    popular.replaceChildren(...payload.popular.map((skill) => popularSkillEntry(repoPath, skill)));
+  } else {
+    empty(popular, "All popular skills are in your list.");
+  }
+}
+
+// A skill that ships with Damaian and is not among the user's own (spec 121).
+function popularSkillEntry(repoPath, skill) {
+  const row = document.createElement("div");
+  row.className = "settings-row skill-entry";
+  row.dataset.skill = skill.name;
+  const copy = document.createElement("div");
+  copy.className = "hook-row-copy";
+  const title = document.createElement("strong");
+  title.textContent = skill.name;
+  const summary = document.createElement("p");
+  summary.textContent = skill.summary;
+  const origin = document.createElement("p");
+  origin.textContent = [skill.from, skill.license, skill.adapted && "adapted by Damaian"]
+    .filter(Boolean)
+    .join(" · ");
+  copy.append(title, summary, origin);
+  const actions = document.createElement("div");
+  actions.className = "provider-row-actions hook-row-actions";
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn-sm";
+  button.textContent = "Turn on…";
+  button.setAttribute("aria-label", `Turn on skill ${skill.name}`);
+  button.addEventListener("click", () => void openPopularSkill(repoPath, skill.name, "add"));
+  actions.append(button);
+  row.append(copy, actions);
+  return row;
+}
+
+// The lists are drawn again after a change, so the row that was used is gone.
+function focusSkillRow(name) {
+  const rows = [...$("skill-list").children, ...$("popular-skill-list").children];
+  const row = rows.find((entry) => entry.dataset.skill === name);
+  row?.querySelector("input:not(:disabled), button:not(:disabled)")?.focus();
 }
 
 function skillSettingEntry(repoPath, skill) {
   const row = document.createElement("div");
   row.className = "settings-row skill-entry";
+  if (skill.source === "user") row.dataset.skill = skill.name;
   const copy = document.createElement("div");
   copy.className = "hook-row-copy";
   const line = (text) => {
@@ -7938,6 +7986,7 @@ function skillSettingEntry(repoPath, skill) {
   if (skill.description) line(skill.description);
   if (skill.reason) line(skill.reason);
   if (skill.state === "shadowed") line("Your own skill of the same name takes its place.");
+  if (skill.newerVersion) line("A newer version is available.");
 
   const actions = document.createElement("div");
   actions.className = "provider-row-actions hook-row-actions";
@@ -7983,22 +8032,29 @@ function skillSettingEntry(repoPath, skill) {
   } else if (readable) {
     button("View", "btn-quiet", () => openSkillDialog(repoPath, skill, "view"));
   }
-  if (own) button("Remove", "btn-danger", () => removeSkill(repoPath, skill));
+  if (skill.newerVersion) {
+    button("See new version…", "", () => openPopularSkill(repoPath, skill.name, "newer"));
+  }
+  if (own) {
+    button("Show in Finder", "btn-quiet", () => revealSkill(repoPath, skill));
+    button("Remove", "btn-danger", () => removeSkill(repoPath, skill));
+  }
   row.append(copy, actions);
   return row;
 }
 
 // Posts one change and draws the list again. The message names the state the
 // engine reports afterwards: a skill switched on may still need its review.
-async function postSkill(path, fields) {
+async function postSkill(path, fields, message = "") {
   try {
     const payload = await api(path, form(fields));
     const name = payload.name || fields.name;
     const skill = payload.skills.find((entry) => entry.name === name);
     toast(
-      skill
-        ? `Skill ${name}: ${SKILL_STATE_LABELS[skill.state] || skill.state}`
-        : `Removed skill ${name}`,
+      message ||
+        (skill
+          ? `Skill ${name}: ${SKILL_STATE_LABELS[skill.state] || skill.state}`
+          : `Removed skill ${name}`),
     );
     await renderSettingsSkills();
     return true;
@@ -8026,10 +8082,60 @@ async function addSkillFromFolder() {
 async function removeSkill(repoPath, skill) {
   const confirmed = await confirmDialog(
     "Remove skill?",
-    `Remove "${skill.name}" from your skills? Damaian deletes its own copy. The folder you added it from is not touched.`,
+    skill.fromPopular
+      ? `Remove "${skill.name}" from your skills? Damaian deletes your copy, with any changes you made to it. You can turn on the original again under Popular skills.`
+      : `Remove "${skill.name}" from your skills? Damaian deletes its own copy. The folder you added it from is not touched.`,
     { danger: true, confirmLabel: "Remove" },
   );
-  if (confirmed) await postSkill("/api/skill-remove", { repo: repoPath, name: skill.name });
+  if (!confirmed) return;
+  const removed = await postSkill("/api/skill-remove", { repo: repoPath, name: skill.name });
+  if (removed) focusSkillRow(skill.name);
+}
+
+async function revealSkill(repoPath, skill) {
+  try {
+    await api("/api/skill-reveal", form({ repo: repoPath, name: skill.name }));
+  } catch (error) {
+    toast(error.message, { duration: 7000 });
+  }
+}
+
+// Shows a skill that ships with Damaian: to turn it on ("add"), or to decide
+// about a version newer than the user's copy ("newer"). The decision sends back
+// the hashes of what was shown. Closing the dialog changes nothing.
+async function openPopularSkill(repoPath, name, purpose) {
+  const opener = document.activeElement;
+  let review;
+  try {
+    const query = new URLSearchParams({ repo: repoPath, source: "popular", name });
+    review = (await api(`/api/skills?${query}`)).review;
+  } catch (error) {
+    toast(error.message, { duration: 7000 });
+    return;
+  }
+  if (purpose === "newer" && !review.newer) {
+    toast(`There is no newer version of ${name} to take`);
+    await renderSettingsSkills();
+    return;
+  }
+  const decision = await showSkillDialog(review, purpose);
+  if (opener?.isConnected) opener.focus();
+  if (!decision) return;
+  const fields = { repo: repoPath, name, hash: review.hash };
+  if (purpose === "add") {
+    const message = `${name} is on. It is your own copy now, and Show in Finder opens it for editing.`;
+    // Also after a failure: the copy may exist without being on.
+    if (!(await postSkill("/api/skill-popular-add", fields, message))) await renderSettingsSkills();
+  } else if (decision === "keep") {
+    await postSkill("/api/skill-popular-keep", fields, `You keep your version of ${name}`);
+  } else {
+    await postSkill(
+      "/api/skill-popular-replace",
+      { ...fields, current_hash: review.newer.currentHash },
+      `${name} is the new version now`,
+    );
+  }
+  focusSkillRow(name);
 }
 
 // Shows a package and carries out what the user decides about it. The decision
@@ -8056,7 +8162,7 @@ async function openSkillDialog(repoPath, skill, purpose) {
 
 // Everything a decision about a skill rests on, in one scrolling surface with
 // the actions always in view: nothing is cut short or folded away. Every string
-// from the package is text. Resolves to "approve", "decline" or null.
+// from the package is text. Resolves to "approve", "decline", "keep" or null.
 function showSkillDialog(review, purpose, state) {
   return new Promise((resolve) => {
     const backdrop = document.createElement("div");
@@ -8066,6 +8172,13 @@ function showSkillDialog(review, purpose, state) {
         <p id="skill-dialog-title" class="app-dialog-title"></p>
         <div class="skill-dialog-body" tabindex="0" role="region" aria-label="Skill package">
           <p class="app-dialog-message"></p>
+          <p class="skill-edits-note" hidden>
+            You changed your copy. Those changes are deleted if you use the new version.
+          </p>
+          <div class="skill-changes" hidden>
+            <p class="hook-review-label">Changed since your copy was made</p>
+            <ul></ul>
+          </div>
           <dl class="skill-facts"></dl>
           <div class="skill-ignored">
             <p class="hook-review-label">Ignored settings</p>
@@ -8078,6 +8191,7 @@ function showSkillDialog(review, purpose, state) {
         </div>
         <div class="app-dialog-actions">
           <button type="button" class="app-dialog-btn skill-dialog-dismiss"></button>
+          <button type="button" class="app-dialog-btn skill-dialog-keep" hidden>Keep mine</button>
           <button type="button" class="app-dialog-btn skill-dialog-approve"></button>
         </div>
       </div>
@@ -8103,6 +8217,23 @@ function showSkillDialog(review, purpose, state) {
         approve: "Turn on",
       },
       view: { title: "Skill", message: "", dismiss: "Close", approve: "" },
+      add: {
+        title: "Turn on this skill?",
+        message: `A skill is instructions the assistant follows. Read it before you turn it on. Damaian makes your own copy, which you can change, and it will be available in every repository.${
+          review.inRepository
+            ? " This repository brings a skill of the same name. Yours will be used in its place."
+            : ""
+        }`,
+        dismiss: "Cancel",
+        approve: "Turn on",
+      },
+      newer: {
+        title: "Use the new version of this skill?",
+        message:
+          "This is the version that comes with Damaian now. It would replace your copy, and a skill that is on stays on. If you keep yours, you are asked again only when there is another version.",
+        dismiss: "Cancel",
+        approve: "Use new version",
+      },
     }[purpose];
     find(".app-dialog-title").textContent = purpose === "view" ? review.name : words.title;
     find(".app-dialog-message").textContent = words.message;
@@ -8110,12 +8241,19 @@ function showSkillDialog(review, purpose, state) {
 
     const list = (items, none) => (items.length ? items.join(", ") : none);
     const needs = review.needs;
+    const origin = review.origin;
     const facts = [
       ["Name", review.name],
-      ["Source", own ? "Your skill" : "This repository"],
+      ...(origin
+        ? [
+            ["Source", origin.url ? `${origin.from}, ${origin.url}` : origin.from],
+            ["Licence", origin.license],
+            ...(origin.adapted ? [["Changes", "Adapted by Damaian; see SOURCE.md"]] : []),
+          ]
+        : [["Source", own ? "Your skill" : "This repository"]]),
       ["Version", review.version || "not stated"],
       ["Description", review.description],
-      ["Folder", review.location],
+      ...(review.location ? [["Folder", review.location]] : []),
       ["Modes", needs.modes ? list(needs.modes, "none") : "any"],
       ["Tools", list(needs.tools, "none")],
       ["Commands", list(needs.commands, "none")],
@@ -8148,6 +8286,25 @@ function showSkillDialog(review, purpose, state) {
       find(".skill-files").append(item);
     }
 
+    if (purpose === "newer") {
+      const { edited, added, changed, removed } = review.newer;
+      find(".skill-edits-note").hidden = !edited;
+      find(".skill-changes").hidden = !(added.length || changed.length || removed.length);
+      for (const [word, files] of [
+        ["Added", added],
+        ["Changed", changed],
+        ["Removed", removed],
+      ]) {
+        for (const file of files) {
+          const item = document.createElement("li");
+          item.textContent = `${word}: ${file}`;
+          find(".skill-changes ul").append(item);
+        }
+      }
+    }
+
+    const keep = find(".skill-dialog-keep");
+    keep.hidden = purpose !== "newer";
     const dismiss = find(".skill-dialog-dismiss");
     const approve = find(".skill-dialog-approve");
     dismiss.textContent = words.dismiss;
@@ -8169,6 +8326,7 @@ function showSkillDialog(review, purpose, state) {
     };
     document.addEventListener("keydown", onKeydown, true);
     approve.addEventListener("click", () => cleanup("approve"));
+    keep.addEventListener("click", () => cleanup("keep"));
     dismiss.addEventListener("click", () => cleanup(purpose === "review" ? "decline" : null));
     // Declining is the default: it takes focus, and approving is never the
     // filled or pre-selected choice (UI style guide §4, §5).

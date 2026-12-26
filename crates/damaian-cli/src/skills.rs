@@ -11,8 +11,9 @@ use std::path::Path;
 use workspace_engine::{
     AuditLog, ClientError, Config, DeclaredNeeds, MemoryNeed, NetworkNeed, Result, SelectedBy,
     SelectedSkill, SessionMode, SkillListing, SkillManifest, SkillPackageReview,
-    SkillReviewDecision, SkillSource, SkillState, add_user_skill, audit_skill_refused, list_skills,
-    read_package_for_review, remove_user_skill, review_skill, select_skill, set_skill_enabled,
+    SkillReviewDecision, SkillSource, SkillState, add_popular_skill, add_user_skill,
+    audit_skill_refused, list_popular_skills, list_skills, read_package_for_review,
+    read_popular_skill, remove_user_skill, review_skill, select_skill, set_skill_enabled,
     short_hash, visible_line, visible_text,
 };
 
@@ -20,13 +21,15 @@ fn config_for(repo: &str) -> Result<Config> {
     Config::load_for_repository(Some(Path::new(repo)))
 }
 
-/// `skills <repo>`: every package in both locations, usable or not.
+/// `skills <repo>`: every package in both locations, usable or not, then those
+/// that ship with Damaian and are not among the user's own.
 pub fn listing(repo: &str) -> Result<String> {
     let config = config_for(repo)?;
     let mut output = String::new();
     if !config.skills_enabled {
         output.push_str("skills are turned off (skills_enabled=false)\n");
     }
+    let popular = list_popular_skills(&config);
     let listings = list_skills(&config, repo);
     if listings.is_empty() {
         output.push_str("no skills found\n");
@@ -43,6 +46,32 @@ pub fn listing(repo: &str) -> Result<String> {
         if let SkillState::Invalid { reason } | SkillState::NotLoaded { reason } = &skill.state {
             output.push_str(&format!("  reason: {}\n", visible_line(reason)));
         }
+        if skill.source == SkillSource::User
+            && popular
+                .iter()
+                .any(|entry| entry.newer_version && entry.origin.name == skill.name)
+        {
+            output.push_str("  a newer version is available; see Settings > Skills in the app\n");
+        }
+    }
+    let offered: Vec<_> = popular.iter().filter(|skill| !skill.in_use).collect();
+    if !offered.is_empty() {
+        output.push_str("\npopular skills (not used until skill-add --popular <name>):\n");
+    }
+    for skill in offered {
+        let origin = &skill.origin;
+        output.push_str(&format!(
+            "{}  {}  {}{}\n  {}\n",
+            origin.name,
+            origin.source,
+            origin.license,
+            if origin.adapted {
+                "  adapted by Damaian"
+            } else {
+                ""
+            },
+            origin.summary
+        ));
     }
     Ok(output)
 }
@@ -143,15 +172,26 @@ pub fn set_enabled(repo: &str, name: &str, enabled: bool) -> Result<String> {
 /// `skill-add <folder>`: copies a folder into the user's own skills.
 pub fn add(folder: &str) -> Result<String> {
     let config = Config::load_for_repository(None)?;
-    let path = add_user_skill(&config, folder)?;
+    Ok(added(&add_user_skill(&config, folder)?))
+}
+
+/// `skill-add --popular <name>`: the user's own copy of a skill that ships with
+/// Damaian. `skill-enable` shows it, as it does any other.
+pub fn add_popular(name: &str) -> Result<String> {
+    let config = Config::load_for_repository(None)?;
+    let hash = read_popular_skill(name)?.hash;
+    Ok(added(&add_popular_skill(&config, name, &hash)?))
+}
+
+fn added(path: &Path) -> String {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    Ok(format!(
+    format!(
         "{name} added\nwrote {}\nit is disabled until skill-enable turns it on\n",
         path.display()
-    ))
+    )
 }
 
 /// `skill-remove <name>`. The current folder stands in for the repository; it

@@ -47,6 +47,7 @@ fn usage() -> &'static str {
   damaian skill-enable <repo> <name>
   damaian skill-disable <repo> <name>
   damaian skill-add <folder>
+  damaian skill-add --popular <name>
   damaian skill-remove <name>
   damaian provider-check [--provider <id>] [--model <name>] [--image] [--key-env <variable>]
                       (sends small billed requests; see provider-check --help)
@@ -349,7 +350,12 @@ fn run() -> workspace_engine::Result<()> {
             print!("{}", skills::set_enabled(repo, name, enabled)?);
         }
         "skill-add" => {
-            print!("{}", skills::add(require_arg(&args, 1, "<folder>")?)?);
+            let folder = require_arg(&args, 1, "<folder>")?;
+            if folder == "--popular" {
+                print!("{}", skills::add_popular(require_arg(&args, 2, "<name>")?)?);
+            } else {
+                print!("{}", skills::add(folder)?);
+            }
         }
         "skill-remove" => {
             print!("{}", skills::remove(require_arg(&args, 1, "<name>")?)?);

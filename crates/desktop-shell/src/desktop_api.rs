@@ -153,12 +153,17 @@ pub(crate) fn open_in_vscode(repo: &str) -> Result<PathBuf, String> {
 
 fn reveal_in_finder(repo: &str) -> Result<PathBuf, String> {
     let path = validate_working_folder(repo)?;
+    open_folder_in_finder(&path)?;
+    Ok(path)
+}
+
+pub(crate) fn open_folder_in_finder(path: &Path) -> Result<(), String> {
     let status = Command::new("open")
-        .arg(&path)
+        .arg(path)
         .status()
         .map_err(|error| format!("failed to open Finder: {error}"))?;
     if status.success() {
-        Ok(path)
+        Ok(())
     } else {
         Err(format!("Finder launch failed with status {status}"))
     }

@@ -1,4 +1,5 @@
-//! The skill routes (spec 118 Task 6): list, show, review, toggle, add, remove.
+//! The skill routes (spec 118 Task 6): list, show, review, toggle, add, remove,
+//! and those for the skills that ship with Damaian (spec 121 Task 4).
 //!
 //! None of them runs a package file, and none can widen what a skill may do:
 //! they call the engine functions the CLI calls. A package's own words leave
@@ -7,10 +8,12 @@
 
 use super::*;
 use workspace_engine::{
-    AuditLog, MemoryNeed, NetworkNeed, SecretScanner, SelectedBy, SessionMode, SkillListing,
-    SkillManifest, SkillReviewDecision, SkillSource, SkillState, add_user_skill,
-    audit_skill_refused, enable_shown_user_skill, list_skills, read_skill_for_review,
-    remove_user_skill, review_skill, select_skill, set_skill_enabled, visible_line, visible_text,
+    AuditLog, MemoryNeed, NetworkNeed, PopularSkillListing, SecretScanner, SelectedBy, SessionMode,
+    SkillListing, SkillManifest, SkillReviewDecision, SkillSource, SkillState, add_popular_skill,
+    add_user_skill, audit_skill_refused, enable_shown_user_skill, keep_own_skill_version,
+    list_popular_skills, list_skills, newer_popular_version, read_popular_skill,
+    read_skill_for_review, remove_user_skill, replace_with_popular_skill, review_skill,
+    select_skill, set_skill_enabled, user_skill_folder, visible_line, visible_text,
 };
 
 fn state_name(state: &SkillState) -> &'static str {
@@ -33,7 +36,10 @@ fn mode_names(modes: Option<&Vec<SessionMode>>) -> Option<Vec<&'static str>> {
     modes.map(|modes| modes.iter().map(|mode| mode.as_str()).collect())
 }
 
-fn listing_json(skill: &SkillListing) -> serde_json::Value {
+fn listing_json(skill: &SkillListing, popular: &[PopularSkillListing]) -> serde_json::Value {
+    let origin = (skill.source == SkillSource::User)
+        .then(|| popular.iter().find(|entry| entry.origin.name == skill.name))
+        .flatten();
     let reason = match &skill.state {
         SkillState::Invalid { reason } | SkillState::NotLoaded { reason } => {
             Some(visible_line(reason))
@@ -49,6 +55,21 @@ fn listing_json(skill: &SkillListing) -> serde_json::Value {
         "version": skill.version.as_deref().map(visible_line),
         // `null` is "any mode": the package declared none.
         "modes": mode_names(skill.declared.modes.as_ref()),
+        // Whether it is the user's copy of a skill that ships with Damaian, and
+        // whether another version of that one ships now.
+        "fromPopular": origin.is_some_and(|entry| entry.copied),
+        "newerVersion": origin.is_some_and(|entry| entry.newer_version),
+    })
+}
+
+fn popular_json(skill: &PopularSkillListing) -> serde_json::Value {
+    let origin = &skill.origin;
+    serde_json::json!({
+        "name": origin.name,
+        "summary": origin.summary,
+        "from": origin.source,
+        "license": origin.license,
+        "adapted": origin.adapted,
     })
 }
 
@@ -56,18 +77,28 @@ fn listing_json(skill: &SkillListing) -> serde_json::Value {
 /// skill the request just installed.
 fn skills_json(repo: &str, added: Option<&str>) -> Result<String, String> {
     if repo.trim().is_empty() {
-        return Ok("{\"repositoryPath\":\"\",\"skillsEnabled\":true,\"skills\":[]}".to_string());
+        return Ok(
+            "{\"repositoryPath\":\"\",\"skillsEnabled\":true,\"skills\":[],\"popular\":[]}"
+                .to_string(),
+        );
     }
     // Read here, after any write, so the answer carries what was just decided.
     let config = config_for_repo(repo)?;
+    let popular = list_popular_skills(&config);
     let skills: Vec<_> = list_skills(&config, repo)
         .iter()
-        .map(listing_json)
+        .map(|skill| listing_json(skill, &popular))
+        .collect();
+    let offered: Vec<_> = popular
+        .iter()
+        .filter(|skill| !skill.in_use)
+        .map(popular_json)
         .collect();
     let mut body = serde_json::json!({
         "repositoryPath": repo,
         "skillsEnabled": config.skills_enabled,
         "skills": skills,
+        "popular": offered,
     });
     if let Some(name) = added {
         body["name"] = name.into();
@@ -81,16 +112,67 @@ fn review_json(repo: &str, source: &str, name: &str) -> Result<String, String> {
     let source = match source {
         "user" => SkillSource::User,
         "repository" => SkillSource::Repository,
+        "popular" => return popular_review_json(repo, name),
         other => {
             return Err(format!(
-                "A skill's source is user or repository, not {other}"
+                "A skill's source is user, repository or popular, not {other}"
             ));
         }
     };
     let config = config_for_repo(repo)?;
     let shown = read_skill_for_review(&config, repo, source, name)
         .map_err(|error| visible_line(&error.to_string()))?;
-    let manifest = &shown.package.manifest;
+    let mut review = package_json(
+        &shown.package.manifest,
+        &shown.package.files,
+        &shown.skill_md,
+        &shown.hash,
+    );
+    review["source"] = source.as_str().into();
+    review["location"] = visible_line(&shown.package.root.to_string_lossy()).into();
+    Ok(serde_json::json!({ "review": review }).to_string())
+}
+
+/// A skill that ships with Damaian, before it is turned on or before its newer
+/// version replaces the user's copy. Nothing is written.
+fn popular_review_json(repo: &str, name: &str) -> Result<String, String> {
+    let config = config_for_repo(repo)?;
+    let shown = read_popular_skill(name).map_err(|error| visible_line(&error.to_string()))?;
+    let origin = &shown.origin;
+    let mut review = package_json(&shown.manifest, &shown.files, &shown.skill_md, &shown.hash);
+    review["source"] = "popular".into();
+    review["origin"] = serde_json::json!({
+        "from": origin.source,
+        "url": origin.source_url,
+        "license": origin.license,
+        "adapted": origin.adapted,
+    });
+    review["inRepository"] = list_skills(&config, repo)
+        .iter()
+        .any(|skill| skill.source == SkillSource::Repository && skill.name == name)
+        .into();
+    // The user's own files are named here, so they are made visible too.
+    review["newer"] = newer_popular_version(&config, name)
+        .map(|newer| {
+            serde_json::json!({
+                "currentHash": newer.current_hash,
+                "edited": newer.edited,
+                "added": visible_lines(&newer.added),
+                "changed": visible_lines(&newer.changed),
+                "removed": visible_lines(&newer.removed),
+            })
+        })
+        .into();
+    Ok(serde_json::json!({ "review": review }).to_string())
+}
+
+/// What every review shows of a package, wherever it is read from.
+fn package_json(
+    manifest: &SkillManifest,
+    files: &[String],
+    skill_md: &str,
+    hash: &str,
+) -> serde_json::Value {
     let declared = &manifest.declared;
     let hosts = match &declared.network {
         NetworkNeed::None => Vec::new(),
@@ -111,27 +193,22 @@ fn review_json(repo: &str, source: &str, name: &str) -> Result<String, String> {
             })
         })
         .collect();
-    Ok(serde_json::json!({
-        "review": {
-            "name": manifest.name,
-            "source": source.as_str(),
-            "version": manifest.version.as_deref().map(visible_line),
-            "description": visible_line(&manifest.description),
-            "location": visible_line(&shown.package.root.to_string_lossy()),
-            "hash": shown.hash,
-            "needs": {
-                "modes": mode_names(declared.modes.as_ref()),
-                "tools": visible_lines(&declared.tools),
-                "commands": visible_lines(&declared.commands),
-                "network": hosts,
-                "memory": memory,
-            },
-            "ignoredKeys": ignored,
-            "files": visible_lines(&shown.package.files),
-            "skillMd": visible_text(&shown.skill_md),
-        }
+    serde_json::json!({
+        "name": manifest.name,
+        "version": manifest.version.as_deref().map(visible_line),
+        "description": visible_line(&manifest.description),
+        "hash": hash,
+        "needs": {
+            "modes": mode_names(declared.modes.as_ref()),
+            "tools": visible_lines(&declared.tools),
+            "commands": visible_lines(&declared.commands),
+            "network": hosts,
+            "memory": memory,
+        },
+        "ignoredKeys": ignored,
+        "files": visible_lines(files),
+        "skillMd": visible_text(skill_md),
     })
-    .to_string())
 }
 
 pub(crate) fn handle_skills(stream: &mut dyn Write, request: &Request) -> Result<(), String> {
@@ -237,6 +314,88 @@ pub(crate) fn handle_skill_remove(stream: &mut dyn Write, request: &Request) -> 
         "application/json",
         &skills_json(&repo, None)?,
     )
+}
+
+/// Turning on a skill that ships with Damaian: the user's own copy, enabled.
+/// A failure to enable it keeps the copy, off, and says so, because that is
+/// what the user will find in the list.
+pub(crate) fn turn_on_popular_skill(
+    config: &Config,
+    repo: &str,
+    name: &str,
+    hash: &str,
+) -> Result<(), String> {
+    add_popular_skill(config, name, hash).map_err(|error| visible_line(&error.to_string()))?;
+    // An unedited copy has the hash that was shown.
+    enable_shown_user_skill(config, repo, name, hash)
+        .map(|_| ())
+        .map_err(|error| {
+            format!(
+                "`{name}` is in your skills now, but it could not be turned on and is off: {}",
+                visible_line(&error.to_string())
+            )
+        })
+}
+
+pub(crate) fn handle_skill_popular_add(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let repo = required_form(&form, "repo")?;
+    let name = required_form(&form, "name")?;
+    let hash = required_form(&form, "hash")?;
+    turn_on_popular_skill(&config_for_repo(&repo)?, &repo, &name, &hash)?;
+    let body = skills_json(&repo, None)?;
+    write_response(stream, request, 200, "application/json", &body)
+}
+
+pub(crate) fn handle_skill_popular_replace(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let repo = required_form(&form, "repo")?;
+    let name = required_form(&form, "name")?;
+    let hash = required_form(&form, "hash")?;
+    let current = required_form(&form, "current_hash")?;
+    replace_with_popular_skill(&config_for_repo(&repo)?, &name, &hash, &current)
+        .map_err(|error| visible_line(&error.to_string()))?;
+    let body = skills_json(&repo, None)?;
+    write_response(stream, request, 200, "application/json", &body)
+}
+
+pub(crate) fn handle_skill_popular_keep(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let repo = required_form(&form, "repo")?;
+    let name = required_form(&form, "name")?;
+    let hash = required_form(&form, "hash")?;
+    keep_own_skill_version(&config_for_repo(&repo)?, &name, &hash)
+        .map_err(|error| visible_line(&error.to_string()))?;
+    let body = skills_json(&repo, None)?;
+    write_response(stream, request, 200, "application/json", &body)
+}
+
+/// Opens the folder of one of the user's own skills. Only a name is read from
+/// the form; a skill's name has no dot, so the folder is never one that macOS
+/// would run. `open` is injected so tests can see the path without a window.
+pub(crate) fn reveal_skill_for_form(
+    form: &HashMap<String, String>,
+    open: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let repo = required_form(form, "repo")?;
+    let name = required_form(form, "name")?;
+    let folder = user_skill_folder(&config_for_repo(&repo)?, &name)
+        .map_err(|error| visible_line(&error.to_string()))?;
+    open(&folder)
+}
+
+pub(crate) fn handle_skill_reveal(stream: &mut dyn Write, request: &Request) -> Result<(), String> {
+    reveal_skill_for_form(&parse_form(&request.body), open_folder_in_finder)?;
+    write_response(stream, request, 200, "application/json", "{\"ok\":true}")
 }
 
 /// The skill a chat request names, if it names one.

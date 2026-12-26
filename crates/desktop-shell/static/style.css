@@ -3281,6 +3281,13 @@ body.terminal-resizing {
   font-size: 12px;
 }
 
+/* Edits of the user's that a newer version would delete (spec 121). */
+.skill-edits-note {
+  margin: 0;
+  color: var(--warn);
+  font-size: 13px;
+}
+
 /* The package scrolls as one piece and the actions stay in view, so nothing a
    decision rests on is cut off or folded away. */
 .app-dialog.app-dialog-skill {

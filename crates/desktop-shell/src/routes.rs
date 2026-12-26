@@ -137,6 +137,10 @@ pub(crate) enum Route {
     SkillEnabled,
     SkillAdd,
     SkillRemove,
+    SkillPopularAdd,
+    SkillPopularReplace,
+    SkillPopularKeep,
+    SkillReveal,
     ConfigSet,
     PostConfigFile,
     ModelKey,
@@ -385,6 +389,14 @@ pub(crate) const ROUTES: &[(&str, &str, Route)] = &[
     ("POST", "/api/skill-enabled", Route::SkillEnabled),
     ("POST", "/api/skill-add", Route::SkillAdd),
     ("POST", "/api/skill-remove", Route::SkillRemove),
+    ("POST", "/api/skill-popular-add", Route::SkillPopularAdd),
+    (
+        "POST",
+        "/api/skill-popular-replace",
+        Route::SkillPopularReplace,
+    ),
+    ("POST", "/api/skill-popular-keep", Route::SkillPopularKeep),
+    ("POST", "/api/skill-reveal", Route::SkillReveal),
     ("POST", "/api/config-set", Route::ConfigSet),
     ("POST", "/api/config-file", Route::PostConfigFile),
     ("POST", "/api/model-key", Route::ModelKey),
@@ -594,6 +606,10 @@ impl Route {
             | Route::SkillEnabled
             | Route::SkillAdd
             | Route::SkillRemove
+            | Route::SkillPopularAdd
+            | Route::SkillPopularReplace
+            | Route::SkillPopularKeep
+            | Route::SkillReveal
             | Route::ConfigSet
             | Route::PostConfigFile
             | Route::ModelKey

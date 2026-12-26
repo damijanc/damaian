@@ -1558,6 +1558,16 @@ pub fn read_skill_for_review(
     read_package_for_review(folder).map_err(invalid_input_error)
 }
 
+/// The folder of one of the user's own skills, for opening it (spec 121
+/// requirement 10). A repository skill, an unknown name and a symbolic link
+/// have none.
+pub fn user_skill_folder(config: &Config, name: &str) -> EngineResult<PathBuf> {
+    ensure_valid_skill_name(name)?;
+    real_package_dir(&user_skills_root(config), name).ok_or_else(|| {
+        ClientError::InvalidInput(format!("No user skill named `{name}` is installed"))
+    })
+}
+
 /// The user's decision about one repository skill, written to **user**
 /// config, never to the repository's own (D3). An approval carries the hash
 /// the user saw; it is recomputed here and must still match, so a package
