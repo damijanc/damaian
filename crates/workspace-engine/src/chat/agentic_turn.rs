@@ -2085,9 +2085,10 @@ impl ChatOrchestrator {
                 // rather than a failure. Everything above — the marker, the
                 // measured zero, the audit — has already happened either
                 // way; only the task's outcome waits on the user.
+                let carries_images = st.messages.iter().any(|message| !message.images.is_empty());
                 if let Some(candidate) = self
                     .config
-                    .fallback_provider_for(&refusal)
+                    .fallback_provider_for(&refusal, carries_images)
                     .filter(|_| !st.turn_options.provider_fallback_used)
                 {
                     let offer = PendingProviderFallback {

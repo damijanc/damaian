@@ -100,6 +100,8 @@ pub enum ImageFormat {
 }
 
 impl ImageFormat {
+    const ALL: [Self; 4] = [Self::Png, Self::Jpeg, Self::Gif, Self::Webp];
+
     pub fn mime_type(self) -> &'static str {
         match self {
             Self::Png => "image/png",
@@ -469,6 +471,11 @@ impl ImageStore {
     /// process never reads half an image.
     pub fn put(&self, normalised: &Normalised) -> Result<ImageRef, ImageError> {
         let path = self.path_for(&normalised.image)?;
+        // Before the image, so a captured image is never stored unmarked.
+        if normalised.image.provenance == ImageProvenance::AgentCaptured {
+            write_replacing(&self.captured_marker(&normalised.image.hash), b"")
+                .map_err(|error| ImageError::Io(error.to_string()))?;
+        }
         let intact = fs::read(&path)
             .map(|stored| sha256_hex(&stored) == normalised.image.hash)
             .unwrap_or(false);
@@ -495,5 +502,53 @@ impl ImageStore {
             });
         }
         Ok(bytes)
+    }
+
+    /// The image stored under `hash`, with its bytes. The reference is rebuilt
+    /// from what is stored, so a caller that names an image by hash alone
+    /// (spec 54 Task 6) cannot misstate its type, size or provenance.
+    pub fn find(&self, hash: &str) -> Result<(ImageRef, Vec<u8>), ImageError> {
+        for format in ImageFormat::ALL {
+            let mut image = ImageRef {
+                hash: hash.to_string(),
+                mime_type: format.mime_type().to_string(),
+                width: 0,
+                height: 0,
+                bytes: 0,
+                provenance: ImageProvenance::UserAttached,
+            };
+            let bytes = match self.read(&image) {
+                Ok(bytes) => bytes,
+                Err(ImageError::NotFound { .. }) => continue,
+                Err(error) => return Err(error),
+            };
+            (image.width, image.height) =
+                ImageReader::with_format(Cursor::new(&bytes), format.codec())
+                    .into_dimensions()
+                    .map_err(|error| ImageError::Undecodable {
+                        format,
+                        reason: error.to_string(),
+                    })?;
+            image.bytes = bytes.len() as u64;
+            if self
+                .captured_marker(hash)
+                .try_exists()
+                .map_err(|error| ImageError::Io(error.to_string()))?
+            {
+                image.provenance = ImageProvenance::AgentCaptured;
+            }
+            return Ok((image, bytes));
+        }
+        Err(ImageError::NotFound {
+            hash: hash.to_string(),
+        })
+    }
+
+    /// An empty file beside an image Damaian captured, because the bytes
+    /// cannot say where they came from. Never removed: when the user attaches
+    /// the same pixels, calling them captured is the safe mistake, and calling
+    /// a screenshot the user's own is not.
+    fn captured_marker(&self, hash: &str) -> PathBuf {
+        self.dir.join(format!("{hash}.captured"))
     }
 }

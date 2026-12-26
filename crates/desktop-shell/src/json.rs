@@ -567,6 +567,44 @@ pub(crate) fn patch_payload_json(
     )
 }
 
+/// [`patch_payload_json`] with what became of each file so far: `state`, and
+/// `acceptedHunks` (empty means "not recorded"). Spec 120 §5.4.
+///
+/// `session_id` is the session whose log holds the patch's decisions. It is
+/// read now, never kept, because a file can be decided after a card was built.
+pub(crate) fn patch_payload_with_states(
+    engine: &WorkspaceEngine,
+    patch: &workspace_engine::ProposedPatch,
+    session_id: &str,
+) -> Result<serde_json::Value, String> {
+    let payload = patch_payload_json(
+        &patch.id,
+        &patch.summary,
+        &patch.files,
+        patch.repair_scope.as_ref(),
+    );
+    let mut payload: serde_json::Value =
+        serde_json::from_str(&payload).map_err(|error| error.to_string())?;
+    let paths = patch
+        .files
+        .iter()
+        .map(|file| file.path.clone())
+        .collect::<Vec<_>>();
+    let states = engine
+        .session_store
+        .read_patch_events(session_id)
+        .map_err(|error| error.to_string())?
+        .file_states(&patch.id, Some(&paths));
+    if let Some(files) = payload["files"].as_array_mut() {
+        // Both lists are in the patch's own file order.
+        for (file, review) in files.iter_mut().zip(states) {
+            file["state"] = serde_json::json!(review.state);
+            file["acceptedHunks"] = serde_json::json!(review.accepted_hunks);
+        }
+    }
+    Ok(payload)
+}
+
 pub(crate) fn patch_files_json(files: &[ProposedFilePatch]) -> String {
     files
         .iter()
@@ -981,8 +1019,14 @@ pub(crate) fn message_json(
         .as_ref()
         .map(|thinking| format!(",\"thinking\":{}", thinking_json(Some(thinking))))
         .unwrap_or_default();
+    // Absent for a message with no images, as in the session log (spec 54).
+    let images_field = if message.images.is_empty() {
+        String::new()
+    } else {
+        format!(",\"images\":{}", serde_json::json!(message.images))
+    };
     format!(
-        "{{\"id\":\"{}\",\"sessionId\":\"{}\",\"taskId\":{},\"role\":\"{}\",\"content\":\"{}\",\"createdAtMs\":{},\"seq\":{}{}{}{}}}",
+        "{{\"id\":\"{}\",\"sessionId\":\"{}\",\"taskId\":{},\"role\":\"{}\",\"content\":\"{}\",\"createdAtMs\":{},\"seq\":{}{}{}{}{}}}",
         escape_json(&message.id),
         escape_json(&message.session_id),
         message
@@ -996,6 +1040,7 @@ pub(crate) fn message_json(
         seq,
         kind_field,
         thinking_field,
+        images_field,
         question_fields
     )
 }

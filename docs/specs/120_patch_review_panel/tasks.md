@@ -1,0 +1,171 @@
+# Spec 120 tasks
+
+**Started:** 2026-12-24 (planned 2026-12-24)
+
+Implementation plan for [`proposal.md`](proposal.md). Today's code and the
+decisions (O1–O5, D1–D10) are in [`context.md`](context.md); the approved look is
+[`design.html`](design.html).
+
+## Global constraints
+
+- One task, one session (AGENTS.md).
+- **What an approval covers does not change.** `/api/apply-patch`,
+  `/api/reject-patch-files`, `/api/patch-rework` and `/api/rollback-patch` keep
+  their requests, checks and refusals; only `/api/patch-rework` gains the
+  optional `changes` of Task 4. The hash check, the secret scan, the
+  protected paths, the hooks and the working mode are not touched. An apply
+  sends exactly what is ticked at the click.
+- **Hiding, closing or replacing the panel decides nothing.**
+- **The engine reports states; the window prints them.**
+- Model- and file-authored text enters the DOM through `textContent`.
+- **Order.** Tasks run in number order, one at a time. Task 1 does not touch
+  `app.js` and may run while another task holds it, but not beside #54 Task 6 or
+  any other task holding `session.rs`, `edit.rs` or the shell's routes. Tasks
+  2–6 never run beside #54 Task 7, #117 Task 6, #118 Task 6 or any task of
+  #119, nor any other task holding `app.js`, `style.css` or `index.html`.
+- **The style guide moves with the component,** in the same change.
+- **Checks:** the scoped checks listed in each task, plus
+  `scripts/quality-gate.sh fmt node lint typos deny`,
+  `cargo clippy -p <crate> --all-targets --locked -- -D warnings` for each crate
+  touched, and `npm run specs:check -- --strict`. The workspace clippy and test
+  suite stay with CI (AGENTS.md).
+- **UI changes** are checked in the running app with
+  `serves_the_ui_for_manual_inspection` on its own port
+  (`DAMAIAN_UI_INSPECTION_PORT`, never 4765) and its own data directory,
+  stopped by PID. Never write to the user's data directory.
+
+## Progress
+
+| Task | State | Durable result |
+|---|---|---|
+| 1 · The state of a decided patch (req 13) | Done 2026-12-24 (CI pending) | **Landed (engine):** the `patch_rolled_back` session event (`PatchRolledBack`), written by `rollback_stored_patch` right after the files are restored and before the audit event; a failed write is one entry in the result's `warnings`. `SessionStore::read_patch_events` reads a session's patch events and pending patches in one pass, and `PatchEvents::file_states` folds them. `EditOrchestrator::session_patches` builds `patches`, and `verification_due_for_patch` answers `verificationDue`. **Landed (shell):** `patches` on `/api/session` (`patchId`, `taskId`, `title` and, per file, `path`, `state`, `acceptedHunks`, `additions`, `deletions`; the applied hunks only are counted; title and counts are `null` when the stored patch cannot be read). `GET /api/patch-review` (a UI route): the patch payload with `state` and `acceptedHunks` on each file, and `staleFiles`. The same two fields on the patch payload of `/api/pending-card` and of `/api/recovery`'s reattached cards, read from the log on each request (`patch_payload_with_states`). `verificationDue` on the answers of `/api/apply-patch` (false when a possible secret blocked it) and `/api/reject-patch-files`. **For Tasks 2 and 3:** an empty `acceptedHunks` means "not recorded", never "none"; a patch nothing was decided about is not in `patches`, the pending card draws it; a live turn's, a worker's and `/api/propose-edit`'s payload carry no `state`, so a missing one means pending; `verificationDue` is also true for a one-shot patch, about its own edit session, so its source still decides whether to start one; `/api/patch-review` answers a refusal as a 500 with `error`, like the other patch routes. **Deviations:** `staleFiles` is not in the plan: Task 3 removes `supersededPatches` and still shows the stale notice in **View**. A one-shot patch's states come from its own edit session, because the chat's log holds only the copied `patch_superseded` and would call an applied file superseded. `lib.rs` (route dispatch) was needed beside the listed files. **Expected overlap:** built beside #118 Task 6, before it was on `main`, on the owner's decision (2026-12-24); both edit the shell's `lib.rs`, `routes.rs` and `session_api.rs`, and `docs/specs/README.md`, so whichever lands second resolves small conflicts there. **Limit, unchanged:** a rollback of several files that is refused at a later one has already restored the earlier ones and records none of them, in the session or in the audit log's summary event; Task 3 rolls back one file at a time, so the window does not meet it. **Tests:** 6 fold tests in `session.rs`, 8 in `workspace-engine/tests/patch_review.rs`, 8 route tests in the new `desktop-shell/src/patch_review_tests.rs` and 1 in `recovery.rs`. **Checks:** `cargo nextest run -p workspace-engine` 3,236 of 3,237 and `-p desktop-shell` 432 of 445 passed in the agent sandbox; the 14 failures (a file-watcher test and 13 worker socket tests) need what the sandbox blocks, and pass outside it. `cargo clippy` for both crates clean; `scripts/quality-gate.sh fmt node lint typos deny` and `npm run specs:check -- --strict` passed. The workspace clippy and test suite are left to CI. |
+| 2 · The panel for a waiting patch (req 1–9, 15, 20) | Done 2026-12-26 (CI pending) | **Landed:** `createPatchReview` builds one review per patch: its state, the parts the panel shows (`heading`, `content`, `footer`) and its `line`. `#review-panel` shows one review at a time (`showPatchReview`, `hidePatchReview`, `presentPatchReview`, `leavePatchReview`); it is a third column above 1100px and covers part of the conversation below. An applied file stays in the state, counts follow single hunks, and a missing `state` means pending. The secret, stale, hook and error notices are in the footer. A verification starts only when `verificationDue` is true. The composer slot counts an open panel as the patch's home, and **Show** opens it. **Kept reviewable until Task 5:** `createPatchPreview` is now a small adapter that places the same review inside the conversation (`.patch-preview`: heading, footer, diffs) for the worker, reattached and one-shot patches, so every check is the same code; the one-shot source still never starts a verification. **Decisions the plan left open:** a file's tick moves all its hunks, and a file with no ticked hunk is not ticked; changing a tick withdraws a secret warning or an error, so **Apply anyway** sends only what was flagged; a failed request is shown in the footer, not as a toast; a hook's warning keeps the panel open; a hidden patch stays hidden over a reload of its session and opens again after the user was elsewhere; a patch settled after the user left its session gets the existing verification offer card on their return; the conversation's side gutters are 22px while the panel is open. **Deviations:** the worker suggestion before a patch already opens the panel after **Continue here** or a started worker, because live turns need it (listed in Task 5; by code and test only, not driven). The review's **Rollback** button was unreachable (an applied file left the list) and is gone; Task 3 builds it. `.conversation` got an explicit `minmax(0, 1fr)` column, because at 420px the header's ⋮ was cut off. **For Task 3:** the decided line is interim (`Patch decided · 1 applied · 1 rejected`; `data-state` `applied`, `rejected` or `stale`; **Open** only while a stale or hook notice is left to read). `renderHunks` already marks a hunk left out of an applied file, from `acceptedHunks`. The superseded records of a reload and their `.patch-preview-header` styles, `.diff-rollback`, and the Git status message are untouched. Loading a session builds its review anew, so ticks survive hiding but not leaving the session. **For Task 5:** `verifyWorker` still runs whatever `verificationDue` says, as before. **Harness:** a test-only model, `patch-review-inspection`, raises live decisions for the prompts `scenario: long`, `two`, `secret` and `command` (`review_panel_tests.rs`). **Driven on the harness:** acceptance 1–5, 10, 12 and 13, also the pointer drag, arrow keys and reset of the width, its return after a reload and a server restart, and the Workers board hiding the panel. Limits: in 1 the focus was on a sidebar button, because the composer's lock disables its field, as before; in 10 the command's *Always allow* menu was not used; the hook warning and the refused apply were stubbed answers. A worker's patch and the one-shot route were not driven; the reattached one was rejected inline. **Tests:** 9 new source tests in `desktop-shell/src/review_panel_tests.rs`; the pinned ones in `tests.rs` moved to the functions that carry the behaviour now. **Checks:** `cargo nextest run -p desktop-shell`: 441 of 454 passed in the agent sandbox; the other 13 are worker socket tests it blocks, and pass outside it (82 of 82 `worker` tests). `cargo clippy -p desktop-shell` clean; `scripts/quality-gate.sh fmt node lint typos deny` and `npm run specs:check -- --strict` passed. The workspace clippy and test suite are left to CI. |
+| 3 · Decided patches: lines, View and Rollback (req 10–14) | Not started | |
+| 4 · Reject asks what should change (req 17–19) | Not started | |
+| 5 · Workers, recovery and the other sources (req 16) | Not started | |
+| 6 · Full walk, documentation and close-out | Not started | |
+
+## Task 1 · The state of a decided patch (req 13)
+
+Files: `workspace-engine/src/{session,edit}.rs`,
+`desktop-shell/src/{edit_api,session_api,json,recovery,routes}.rs`.
+
+- [x] Session event `patch_rolled_back` (task, patch, paths), written by
+      `rollback_stored_patch` after the files are restored. A failed write is a
+      warning on the result, not an error.
+- [x] One engine function that folds `patch_file_decided`, `patch_superseded`
+      and `patch_rolled_back` into each patch's per-file state (`pending`,
+      `applied`, `rejected`, `rolled_back`, `superseded`, `undecided`) and accepted
+      hunks.
+      The last event of a file wins.
+- [x] `patches` on `/api/session`: patch, task, title, per-file state and
+      counts, no diffs. Leave `supersededPatches` until Task 3 stops using it.
+- [x] `GET /api/patch-review`, with `session_in_repository`.
+- [x] Per-file states on the patch payload of `/api/pending-card`, and on a
+      reattached card's payload when it is read, not when it was built.
+- [x] `verificationDue` on the answers of `/api/apply-patch` and
+      `/api/reject-patch-files` (proposal §5.6).
+- [x] Tests: acceptance 8 and 9; a rollback with the audit log off is still in
+      the session log; `/api/session` with a patch that can no longer be read.
+
+Checks: `cargo nextest run -p workspace-engine session`;
+`cargo nextest run -p desktop-shell patch`.
+
+## Task 2 · The panel for a waiting patch (req 1–9, 15, 20)
+
+Files: `static/{index.html,app.js,style.css}`, `desktop-shell/src/tests.rs`, the
+style guide's two files.
+
+- [x] `#review-panel` and its layout, width and narrow form (proposal §5.1).
+      Every rule that sets `display` gets its `[hidden]` rule.
+- [x] Split `createPatchPreview` into the review and its line (§5.2). Applied
+      files stay in the state. The redraw no longer scrolls `#chat-log` and
+      keeps the panel's scroll position and focus.
+- [x] Header, body and footer as designed; counts that follow single hunks; the
+      busy state; the secret, stale and error notices in the footer.
+- [x] `appendProposals`: the line goes through `setPendingDecision`, and the
+      panel opens for the session on screen.
+- [x] Open, hide, close and session rules (req 6–8).
+- [x] Start a verification only when `verificationDue` says so.
+- [x] The composer slot (req 15): its home, **Show** and its title text.
+- [x] Until Task 5, the worker, reattached and one-shot patches must stay
+      reviewable. Say in the progress table how.
+- [x] Style guide: the *Review panel* section and the live examples; correct
+      §4's and §5's mentions of the patch preview.
+- [x] Update the tests named in context.md.
+- [x] Drive acceptance 1–5, 10, 12 and 13 on the harness.
+
+Checks: `cargo nextest run -p desktop-shell app_js`;
+`cargo nextest run -p desktop-shell patch`.
+
+## Task 3 · Decided patches: lines, View and Rollback (req 10–14)
+
+Files: `static/{app.js,style.css}`, `desktop-shell/src/tests.rs`.
+
+- [ ] The line's states and texts, from one function used live and on reload.
+- [ ] Draw the lines of `patches` in `loadSession`, for worker sessions too.
+      Remove `createSupersededPatchRecord`, `renderSupersededPatches` and
+      `supersededPatches`; **View** shows the stale notice instead.
+- [ ] **View**: read-only, from the live review when there is one, otherwise
+      from `/api/patch-review`. While a patch waits, viewing an older one
+      replaces it in the panel, and the waiting line offers **Open**.
+- [ ] **Rollback** per file; a refusal is shown beside that file.
+- [ ] `appendGitStatusAfterChange` only refreshes the repo bar; rename it to say
+      so.
+- [ ] Drive acceptance 6, 7 and 14 on the harness, with a reload.
+
+Checks: `cargo nextest run -p desktop-shell app_js`.
+
+## Task 4 · Reject asks what should change (req 17–19)
+
+Files: `workspace-engine/src/edit.rs`, `desktop-shell/src/edit_api.rs`,
+`static/{app.js,style.css}`, `desktop-shell/src/{stale_patch_tests,tests}.rs`,
+the style guide's two files.
+
+- [ ] `changes` on `/api/patch-rework` and its engine request (proposal §5.6).
+      The stale rework's request and answer stay byte for byte the same.
+- [ ] The footer's question, with **Reject only**, **Send** and the way back.
+      The field takes the focus, because the user asked for it.
+- [ ] The order of §5.6 and **Send again**; no question after a partial apply.
+- [ ] Style guide: the question in the footer.
+- [ ] Tests: acceptance 17 and 18; the route refuses a patch with a pending or an
+      applied file.
+- [ ] Drive acceptance 16 on the harness.
+
+Checks: `cargo nextest run -p desktop-shell patch`;
+`cargo nextest run -p workspace-engine edit`.
+
+## Task 5 · Workers, recovery and the other sources (req 16)
+
+Files: `static/app.js`, `desktop-shell/src/tests.rs`.
+
+- [ ] `renderWorkerApproval`: the line in the worker's conversation, the panel
+      for its patch, `verifyWorker` when settled. A patch the log says is
+      settled is not offered again, and a partly decided one takes its states
+      from `patches`.
+- [ ] `openWorkerSessionAt` with `review: true` opens the panel for a patch.
+- [ ] `createReattachedApprovalCard`: the line inside the card; `onResolved` and
+      `onSuperseded` as today.
+- [ ] `proposePatchFromChat`.
+- [ ] The worker suggestion before a patch: the panel opens after **Continue
+      here** or after a worker started.
+- [ ] Remove what Task 2 left in place for these sources.
+- [ ] Drive acceptance 11 on the harness. A restart needs a harness that can
+      start again on an earlier run's directory; #119 Task 1 plans the same, so
+      reuse it if it exists.
+
+Checks: `cargo nextest run -p desktop-shell app_js`;
+`cargo nextest run -p desktop-shell worker`.
+
+## Task 6 · Full walk, documentation and close-out
+
+- [ ] Walk all eighteen acceptance criteria on the harness in one build, at both
+      window sizes and by keyboard only. Record the results here.
+- [ ] `USER_GUIDE.md`: *File Changes*, *When the files changed after the
+      preview*, *When Damaian is waiting for you* and *Status rows*.
+      `TROUBLESHOOTING.md`: every mention of the patch card.
+- [ ] Dated notes in the specs whose rules changed: 107 (where a decision is
+      shown), 112 (the slot's home) and 115 (the stale record).
+- [ ] Close-out per AGENTS.md *When a spec becomes Done*: the status line, the
+      README row and *What to build next*, this table and header, `Depends on:`
+      references, and the `CHANGELOG.md` Unreleased line.

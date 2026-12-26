@@ -22,7 +22,10 @@ use crate::patch_rework::{PatchRework, render_rework_prompt, rework_notice};
 use crate::path_policy::PathPolicy;
 use crate::protected_paths::{ensure_patch_paths_allowed, record_task_protected_paths_from_prompt};
 use crate::secret_scanner::SecretScanner;
-use crate::session::{CallModel, PatchFileDecision, Session, SessionStore, Task, TaskStatus};
+use crate::session::{
+    CallModel, PatchEvents, PatchFileDecision, PatchFileState, PatchRolledBack, Session,
+    SessionStore, Task, TaskStatus,
+};
 use crate::verification::{VerificationEvent, fold_verification};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -132,6 +135,32 @@ pub struct EditProposalResult {
 /// preview (spec 115). Recovery and the pending-decision readers treat it as
 /// settled; it is never applied.
 pub const PATCH_SUPERSEDED: &str = "superseded";
+
+/// One decided patch as a reloaded conversation shows it (spec 120 §5.4):
+/// enough for its line, and no diff.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPatch {
+    pub patch_id: String,
+    pub task_id: String,
+    /// `None` when the stored patch can no longer be read.
+    pub title: Option<String>,
+    pub files: Vec<SessionPatchFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPatchFile {
+    pub path: String,
+    pub state: PatchFileState,
+    /// Empty means "not recorded" (see [`crate::session::PatchFileReview`]).
+    pub accepted_hunks: Vec<String>,
+    /// Lines added and removed: by the accepted hunks where those are
+    /// recorded, otherwise by the file's whole change. `None` when the stored
+    /// patch can no longer be read.
+    pub additions: Option<usize>,
+    pub deletions: Option<usize>,
+}
 
 #[derive(Debug, Clone)]
 pub struct PatchStore {
@@ -1570,12 +1599,21 @@ impl EditOrchestrator {
         approved_by: &str,
     ) -> Result<crate::patch_engine::PatchRollbackResult> {
         let patch = self.patch_store.load(patch_id)?;
-        let result = self.patch_engine.rollback_patch(
+        let mut result = self.patch_engine.rollback_patch(
             repository_root,
             &patch,
             selected_paths,
             approved_by,
         )?;
+        // Before the audit event, so that a failing audit log cannot keep the
+        // rollback out of the conversation. The files are already restored: a
+        // failure here is told, not returned as a rollback that did not happen.
+        if let Err(error) = self.record_patch_rollback(&patch, &result) {
+            result.warnings.push(format!(
+                "The files were rolled back, but this could not be recorded in the session, so a \
+                 reloaded conversation will still show them as applied: {error}"
+            ));
+        }
         self.audit_log.record(
             "stored_patch_rolled_back",
             &[
@@ -1587,6 +1625,102 @@ impl EditOrchestrator {
             ],
         )?;
         Ok(result)
+    }
+
+    fn record_patch_rollback(
+        &self,
+        patch: &ProposedPatch,
+        result: &crate::patch_engine::PatchRollbackResult,
+    ) -> Result<()> {
+        let (Some(task_id), false) = (patch.task_id.as_deref(), patch.session_id.is_empty()) else {
+            return Ok(());
+        };
+        let paths = [&result.restored_files[..], &result.deleted_files[..]].concat();
+        if paths.is_empty() {
+            return Ok(());
+        }
+        self.session_store.append_patch_rolled_back(
+            &patch.session_id,
+            &PatchRolledBack {
+                task_id: task_id.to_string(),
+                patch_id: patch.id.clone(),
+                paths,
+            },
+        )
+    }
+
+    /// Every patch of the session that something was decided about, in log
+    /// order. A patch with no decision yet is the pending card's to draw.
+    pub fn session_patches(&self, session_id: &str) -> Result<Vec<SessionPatch>> {
+        let events = self.session_store.read_patch_events(session_id)?;
+        events
+            .patches()
+            .into_iter()
+            .map(|(patch_id, task_id)| self.session_patch(session_id, &events, patch_id, task_id))
+            .collect()
+    }
+
+    fn session_patch(
+        &self,
+        session_id: &str,
+        events: &PatchEvents,
+        patch_id: &str,
+        task_id: &str,
+    ) -> Result<SessionPatch> {
+        // A patch that is gone or damaged must not fail the whole session: its
+        // line gets shorter instead.
+        let patch = self.patch_store.load(patch_id).ok();
+        // A one-shot proposal's decisions are in the edit session it owns; the
+        // chat it was asked from has only the copied `patch_superseded`.
+        let own_events = match &patch {
+            Some(patch) if !patch.session_id.is_empty() && patch.session_id != session_id => {
+                Some(self.session_store.read_patch_events(&patch.session_id)?)
+                    .filter(|own| own.patches().iter().any(|(id, _)| *id == patch_id))
+            }
+            _ => None,
+        };
+        let paths = patch.as_ref().map(patch_paths);
+        let files = own_events
+            .as_ref()
+            .unwrap_or(events)
+            .file_states(patch_id, paths.as_deref())
+            .into_iter()
+            .map(|file| {
+                let counts = patch
+                    .as_ref()
+                    .and_then(|patch| patch.files.iter().find(|stored| stored.path == file.path))
+                    .map(|stored| changed_lines(&stored.hunks, &file.accepted_hunks));
+                SessionPatchFile {
+                    path: file.path,
+                    state: file.state,
+                    accepted_hunks: file.accepted_hunks,
+                    additions: counts.map(|(additions, _)| additions),
+                    deletions: counts.map(|(_, deletions)| deletions),
+                }
+            })
+            .collect();
+        Ok(SessionPatch {
+            patch_id: patch_id.to_string(),
+            task_id: task_id.to_string(),
+            title: patch.map(|patch| patch.summary),
+            files,
+        })
+    }
+
+    /// Whether the verification that is due in the patch's session is this
+    /// patch's (spec 120 §5.6), so the window asks for one only when there is
+    /// one to run.
+    pub fn verification_due_for_patch(&self, patch_id: &str) -> Result<bool> {
+        let patch = self.patch_store.load(patch_id)?;
+        if patch.session_id.is_empty() {
+            return Ok(false);
+        }
+        let events = self
+            .session_store
+            .read_verification_events(&patch.session_id, &[])?;
+        Ok(fold_verification(events.iter())
+            .due
+            .is_some_and(|due| due.patch_id == patch.id))
     }
 
     pub fn reject_stored_patch(&self, patch_id: &str, rejected_by: &str) -> Result<PathBuf> {
@@ -1635,6 +1769,24 @@ impl EditOrchestrator {
         )?;
         Ok(path)
     }
+}
+
+fn patch_paths(patch: &ProposedPatch) -> Vec<String> {
+    patch.files.iter().map(|file| file.path.clone()).collect()
+}
+
+/// Lines added and removed by the accepted hunks, or by all of them when none
+/// is recorded.
+fn changed_lines(hunks: &[crate::diff::Hunk], accepted: &[String]) -> (usize, usize) {
+    let count = |tag: &str| {
+        hunks
+            .iter()
+            .filter(|hunk| accepted.is_empty() || accepted.contains(&hunk.id))
+            .flat_map(|hunk| &hunk.lines)
+            .filter(|line| line.tag == tag)
+            .count()
+    };
+    (count("insert"), count("delete"))
 }
 
 pub fn parse_generated_edit(raw: &str) -> Result<GeneratedEdit> {

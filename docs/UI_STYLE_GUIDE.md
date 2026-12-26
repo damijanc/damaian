@@ -42,8 +42,8 @@ restart to be visible — there is no live reload.
 4. **Containers size to content.** No element reserves space it is not using.
 5. **One primary action per surface.** If everything is emphasised, nothing is.
 6. **Every state has one home.** A pending decision lives in its card at the
-   end of the conversation; a running action lives in its status row in the
-   turn. Nothing else repeats the state while that home is in view. A pointer
+   end of the conversation, and a patch in the review panel its line opens
+   (§5); a running action lives in its status row in the turn. Nothing else repeats the state while that home is in view. A pointer
    elsewhere — the composer status slot (§4) — appears only while the home is
    scrolled out of view, and goes away when it comes back
    ([spec 112](specs/112_status_in_one_place/proposal.md)).
@@ -282,7 +282,7 @@ session* and ⋮ both hide this way) hides it with `opacity`, never `display` or
   the one filled control. It is disabled while a turn runs.
 
 `.inline-actions` is the shared action row: a content-sized flex row, the same
-shape as `.command-approval-actions` and `.patch-actions`. Use it anywhere a
+shape as `.command-approval-actions`. Use it anywhere a
 group of buttons sits together. It was a `1fr 1fr` grid until spec 43, which
 produced 456px buttons in settings and wrapped any third button onto its own
 line.
@@ -315,13 +315,14 @@ none does.
 
 | Priority | `data-kind` | Shown when | Text | Button |
 |---|---|---|---|---|
-| 1 | `needs-you` | A pending decision whose card is out of view | "Needs your answer" for a question, else the decision's label | **Answer** (question) or **Show**: scrolls to and focuses the card |
+| 1 | `needs-you` | A pending decision whose card is out of view | "Needs your answer" for a question, else the decision's label | **Answer** (question) or **Show**: scrolls to and focuses the card; for a patch, opens and focuses the review panel |
 | 2 | `working` | A running action of this session whose status row (or card's running row) is out of view | The action's label, or "Stopping: …" | None |
 | 3 | `busy` | The session works on something this window never streamed (working-sessions poll) | "Busy elsewhere: {label}" | None |
 
 - **Shown only while the home is out of view.** An `IntersectionObserver`
   watches the pending frame and the running action's status rows; while one is
-  visible its entry is skipped (§1, "every state has one home"). The observer's
+  visible its entry is skipped (§1, "every state has one home"). A patch has two
+  homes that count: its line, and the review panel while it is open. The observer's
   root is the viewport, because below 1100px the page scrolls rather than the
   log.
 - **One line.** `.composer-status-label` is clipped to about 60 characters,
@@ -451,8 +452,8 @@ tree has uncommitted changes, `.worker-dialog-dirty` (a `--warn` left border on
 
 ## 5. Approval surfaces
 
-Command approval and patch preview are held to stricter rules than the rest of
-the UI, because the user is granting consent rather than navigating.
+Command approval and the review panel are held to stricter rules than the rest
+of the UI, because the user is granting consent rather than navigating.
 
 - **The subject is shown in full.** A command under review wraps and is shown
   in its entirety — never horizontally scrolled, elided, or capped behind a
@@ -469,6 +470,55 @@ the UI, because the user is granting consent rather than navigating.
   and anything else that outlives the turn.
 - **Nothing is pre-selected toward approval.** Focus does not land on the
   primary action.
+
+### Review panel
+
+Spec 120 moves code changes out of the conversation. `#review-panel`
+(`.review-panel`) is a third column beside it: a header with the patch's title
+and counts, a body with the diffs, and a footer that owns the decision.
+
+- **Only code changes open here.** Commands, checks, plans and questions stay in
+  the conversation.
+- **Opening the panel never moves the keyboard focus,** and no button is
+  preselected. Only the user's own **Show**, or **Open** from the keyboard,
+  moves the focus into it.
+- **✕ hides the panel and decides nothing.** The patch keeps waiting, its ticks
+  stay, and its line offers **Open**. The panel belongs to its session: it hides
+  when the user goes to another conversation or to the Workers board.
+- **It closes by itself only when every file is decided,** and not while a
+  hook's warning is still to be read.
+- **One scroll area.** `.review-panel-body` scrolls; the footer never leaves the
+  view. Inside the panel a `.diff-view` has no height of its own, and a path
+  wraps rather than ending in "…".
+- **The footer holds the only filled button.** **Apply** is `.btn-primary` and
+  names what it sends (*Apply 2 files*); **Reject** is `.btn-quiet`.
+- **The counts say what is ticked now,** down to single changes: *2 files · 3 of
+  4 changes*. A file's tick moves all its changes, and a file with none ticked
+  is not ticked.
+- **What stopped an apply is said in the footer,** as a `.review-panel-notice`
+  above the buttons, never at the end of a long diff and not only as a toast: a
+  possible secret, a refused request, files that changed since, a hook's
+  warning.
+- **After a secret warning no button is filled,** because neither choice is the
+  safe default: **Cancel** and **Apply anyway**. The override covers exactly the
+  selection that was flagged; changing a tick withdraws the warning.
+- **A decided file stays, marked,** without a checkbox. A change left out of an
+  applied file is `.diff-hunk.left-out` and says *not applied*.
+
+**The line.** In the conversation a patch is one `.review-line` at every stage;
+its diff is never drawn there. `data-state` picks the mark and its colour:
+`waiting` (`--accent`), `applied` (`--ok`), `stale` (`--warn`), `rejected`
+(muted). The text says it too, so the mark is `aria-hidden`.
+
+**Width.** 540px by default, dragged on the left edge (`.review-panel-resize`),
+or with the arrow keys on it (24px, 96px with Shift); double-click resets it.
+It stays between 380px and what leaves the conversation 420px, and is kept on
+this Mac. At 1100px and below there is no room for two columns: the panel covers
+part of the conversation, up to 620px wide, and cannot be resized.
+
+A worker's patch, a patch reattached after a restart and a one-shot patch still
+show the same review inside the conversation (`.patch-preview`, with the footer
+above the diffs) until spec 120 Task 5 moves them.
 
 ### Hook review
 

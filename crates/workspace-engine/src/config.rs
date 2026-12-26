@@ -3467,10 +3467,14 @@ impl Config {
     /// for that contract (spec 56 `tasks.md` C3). An exhausted quota is
     /// offered only a provider with its own key: one sharing the active key
     /// variable is the same empty account under another name (C2).
+    /// When the turn's messages carry images, the model the candidate would
+    /// answer with must accept them, or approving the offer could only fail the
+    /// turn (spec 54 §5.7).
     /// Deterministic: the first match in configuration order.
     pub fn fallback_provider_for(
         &self,
         refusal: &crate::error::ProviderRefusal,
+        carries_images: bool,
     ) -> Option<&ModelProviderConfig> {
         let native_tools = self.supports_native_tools();
         self.model_providers.iter().find(|candidate| {
@@ -3479,7 +3483,18 @@ impl Config {
                 && candidate.supports_native_tools == native_tools
                 && (*refusal != crate::error::ProviderRefusal::QuotaExhausted
                     || candidate.api_key_env != self.model_api_key_env)
+                && (!carries_images || self.fallback_accepts_images(candidate))
         })
+    }
+
+    /// Asks about the model [`Self::apply_model_provider_defaults`] would make
+    /// active: the candidate's first, or the current one when it lists none.
+    fn fallback_accepts_images(&self, candidate: &ModelProviderConfig) -> bool {
+        let model = candidate.models.first().unwrap_or(&self.model_name);
+        matches!(
+            self.image_input(&candidate.id, model),
+            ImageInputPermission::Allowed { .. }
+        )
     }
 
     fn upsert_model_provider(&mut self, overlay: ModelProviderConfigOverlay) {

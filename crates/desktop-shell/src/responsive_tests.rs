@@ -537,6 +537,7 @@ fn a_resume_request_is_classified_by_its_paused_turns_session() {
         query: HashMap::new(),
         headers: HashMap::new(),
         body,
+        upload: Vec::new(),
     };
     let route = routes::Route::ResumePlanStream;
     assert_eq!(

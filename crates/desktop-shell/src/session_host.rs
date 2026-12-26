@@ -208,6 +208,7 @@ fn request_from(fields: &mut Map<String, Value>) -> Option<Request> {
         query: map("query")?,
         headers: map("headers")?,
         body,
+        upload: Vec::new(),
     })
 }
 
@@ -322,6 +323,7 @@ mod tests {
             query: HashMap::from([("a".to_string(), "b c".to_string())]),
             headers: HashMap::from([("origin".to_string(), "tauri://localhost".to_string())]),
             body: "repo=%2Fx&prompt=line%0Abreak".to_string(),
+            upload: Vec::new(),
         };
         let line = request_line(&request);
         assert!(!line.contains('\n'), "one line on the socket");

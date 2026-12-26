@@ -235,7 +235,10 @@ fn browser_diagnostic_run_id() -> String {
     format!("run-{millis}")
 }
 
-fn web_diagnostic_artifact_path(config: &Config, relative_path: &str) -> Result<PathBuf, String> {
+pub(crate) fn web_diagnostic_artifact_path(
+    config: &Config,
+    relative_path: &str,
+) -> Result<PathBuf, String> {
     let relative = Path::new(relative_path);
     if relative.is_absolute()
         || !relative_path.starts_with("web-diagnostics/")

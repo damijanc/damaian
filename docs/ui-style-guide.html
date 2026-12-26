@@ -1562,17 +1562,164 @@ If it does, reuse it; otherwise add with_retry in retry.rs.</div>
     </section>
 
     <section class="sg-section">
-      <h2>Patch header</h2>
-      <div class="sg-card">
-        <div class="patch-preview-header">
-          <div class="patch-preview-heading">
-            <strong>Add retry on 503</strong>
-            <span>2 files · +34 −6</span>
+      <h2>Review panel</h2>
+      <p class="sg-hint">
+        Spec 120 (guide §5). Code changes are reviewed beside the conversation; the footer never
+        leaves the view and holds the only filled button. A change left out of an applied file is
+        muted and says so.
+      </p>
+      <section class="review-panel" aria-label="Review the patch" style="position: relative; z-index: 0; width: 100%; height: 460px; border: 1px solid var(--line); box-shadow: none">
+        <header class="review-panel-header">
+          <div class="review-panel-heading">
+            <div class="review-panel-title">
+              <strong>Add retry on 503</strong>
+              <p>1 file · +1 −1</p>
+            </div>
           </div>
-          <div class="patch-actions">
-            <button type="button" class="btn-sm btn-primary">Apply 2</button>
+          <button class="icon-btn" type="button" aria-label="Hide review" title="Hide review">✕</button>
+        </header>
+        <div class="review-panel-body">
+          <div class="review-panel-content">
+            <div class="diff-list">
+              <article class="diff-card pending">
+                <div class="diff-card-header">
+                  <label class="diff-file-select">
+                    <input type="checkbox" checked />
+                    <span>src/upload.rs</span>
+                  </label>
+                  <div class="diff-meta">
+                    <span class="diff-stats">+1 −1</span>
+                    <span class="diff-state">modified</span>
+                  </div>
+                </div>
+                <div class="diff-view">
+                  <div class="diff-hunk">
+                    <label class="diff-hunk-header diff-line hunk">
+                      <input type="checkbox" checked />
+                      <span>@@ -41,2 +41,2 @@</span>
+                    </label>
+                    <div class="diff-line context"> fn send(&amp;self, part: &amp;Part) -&gt; Result&lt;()&gt; {</div>
+                    <div class="diff-line deletion">-    self.client.put(part)</div>
+                    <div class="diff-line addition">+    retry(|| self.client.put(part))</div>
+                  </div>
+                  <div class="diff-hunk">
+                    <label class="diff-hunk-header diff-line hunk">
+                      <input type="checkbox" />
+                      <span>@@ -88,1 +88,2 @@</span>
+                    </label>
+                    <div class="diff-line addition">+    log::debug!("sent");</div>
+                  </div>
+                </div>
+              </article>
+              <article class="diff-card applied">
+                <div class="diff-card-header">
+                  <label class="diff-file-select"><span>src/config.rs</span></label>
+                  <div class="diff-meta">
+                    <span class="diff-stats">+0 −0</span>
+                    <span class="diff-state">applied</span>
+                  </div>
+                </div>
+                <div class="diff-view">
+                  <div class="diff-hunk left-out">
+                    <label class="diff-hunk-header diff-line hunk">
+                      <span>@@ -17,1 +17,2 @@  not applied</span>
+                    </label>
+                    <div class="diff-line addition">+    pub upload_retries: u32,</div>
+                  </div>
+                </div>
+              </article>
+            </div>
+          </div>
+        </div>
+        <footer class="review-panel-footer">
+          <div class="review-panel-actions">
+            <span class="review-panel-selection">1 file · 1 of 2 changes</span>
             <button type="button" class="btn-sm btn-quiet">Reject</button>
+            <button type="button" class="btn-sm btn-primary">Apply 1 file</button>
           </div>
+        </footer>
+      </section>
+      <p class="sg-note">The footer's other states. What stopped an apply is said above the buttons:</p>
+      <div class="sg-grid">
+        <span class="sg-rowlabel">Busy</span>
+        <footer class="review-panel-footer">
+          <div class="review-panel-actions">
+            <span class="review-panel-selection">Writing 2 files…</span>
+            <button type="button" class="btn-sm btn-quiet" disabled>Reject</button>
+            <button type="button" class="btn-sm btn-primary" disabled>Applying…</button>
+          </div>
+        </footer>
+
+        <span class="sg-rowlabel">Possible secret</span>
+        <footer class="review-panel-footer">
+          <div class="review-panel-notices">
+            <div class="review-panel-notice">
+              <strong>1 file may contain a hardcoded secret</strong>
+              <ul>
+                <li><code>src/config.rs</code> — 1 match (aws-access-key)</li>
+              </ul>
+              <p>Nothing was written. Check the diff, then choose.</p>
+            </div>
+          </div>
+          <div class="review-panel-actions">
+            <span class="review-panel-selection">2 files · 3 of 3 changes</span>
+            <button type="button" class="btn-sm btn-quiet">Cancel</button>
+            <button type="button" class="btn-sm">Apply anyway</button>
+          </div>
+        </footer>
+
+        <span class="sg-rowlabel">Refused</span>
+        <footer class="review-panel-footer">
+          <div class="review-panel-notices">
+            <div class="review-panel-notice">
+              <strong>The patch could not be applied</strong>
+              <p>A hook blocked this apply.</p>
+            </div>
+          </div>
+          <div class="review-panel-actions">
+            <span class="review-panel-selection">2 files · 3 of 3 changes</span>
+            <button type="button" class="btn-sm btn-quiet">Reject</button>
+            <button type="button" class="btn-sm btn-primary">Apply 2 files</button>
+          </div>
+        </footer>
+
+        <span class="sg-rowlabel">Files changed since</span>
+        <footer class="review-panel-footer">
+          <div class="review-panel-notices">
+            <div class="patch-stale-notice review-panel-notice">
+              <strong>This file changed after the patch was made</strong>
+              <ul>
+                <li><code>src/upload.rs</code><span> — changed outside Damaian</span></li>
+              </ul>
+              <p class="patch-stale-status">The rework could not start.</p>
+            </div>
+          </div>
+          <div class="review-panel-actions">
+            <span class="review-panel-selection"></span>
+            <button type="button" class="btn-sm">Hide</button>
+            <button type="button" class="btn-sm btn-primary">Rework now</button>
+          </div>
+        </footer>
+      </div>
+      <p class="sg-note">In the conversation a patch is one line, at every stage:</p>
+      <div class="sg-card" style="display: grid; gap: 10px">
+        <div class="review-line" data-state="waiting">
+          <span class="review-line-mark" aria-hidden="true">●</span>
+          <span class="review-line-text">Review the patch · 2 files · +34 −6</span>
+          <button type="button" class="btn-sm btn-quiet">Open</button>
+        </div>
+        <div class="review-line" data-state="applied">
+          <span class="review-line-mark" aria-hidden="true">✓</span>
+          <span class="review-line-text">Patch decided · 1 applied · 1 rejected</span>
+        </div>
+        <div class="review-line" data-state="rejected">
+          <span class="review-line-mark" aria-hidden="true">✕</span>
+          <span class="review-line-text">Patch decided · 2 rejected</span>
+        </div>
+        <div class="review-line" data-state="stale">
+          <span class="review-line-mark" aria-hidden="true">!</span>
+          <span class="review-line-text">Files changed since this patch</span>
+          <button type="button" class="btn-sm btn-quiet">Open</button>
         </div>
       </div>
     </section>

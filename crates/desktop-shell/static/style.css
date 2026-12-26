@@ -104,6 +104,24 @@ label span {
   min-width: 0;
 }
 
+/* The review panel (spec 120) is a third column only while it is open. The
+   clamp keeps the conversation's 420px whatever width the user chose; at
+   1100px and below the panel covers part of the conversation instead. */
+@media (min-width: 1101px) {
+  body.review-panel-open .app {
+    grid-template-columns:
+      300px minmax(420px, 1fr)
+      clamp(380px, var(--review-panel-width, 540px), max(380px, calc(100vw - 720px)));
+  }
+
+  /* The gutters are sized by the window, not by what the panel leaves. */
+  body.review-panel-open .chat-log,
+  body.review-panel-open .composer {
+    padding-left: 22px;
+    padding-right: 22px;
+  }
+}
+
 .sidebar {
   min-height: 0;
   overflow: auto;
@@ -686,6 +704,9 @@ button:disabled {
   min-width: 0;
   min-height: 0;
   display: grid;
+  /* Not the implicit `auto` column: at the 420px the review panel leaves, the
+     composer's own minimum widened it and cut the header's ⋮ off. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto auto;
   background: var(--surface);
 }
@@ -1206,7 +1227,10 @@ button:disabled {
   padding-top: 10px;
 }
 
+/* A review placed inside the conversation: a worker's, a reattached and a
+   one-shot patch until spec 120 Task 5 moves them to the panel. */
 .patch-preview {
+  min-width: 0;
   display: grid;
   gap: 12px;
   margin-top: 12px;
@@ -1255,64 +1279,6 @@ button:disabled {
   font-weight: 700;
 }
 
-.patch-actions {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-/* A settled patch card has nothing left to decide (observation 99); without
-   this the author `display` above keeps Apply 0 and Reject on screen. */
-.patch-actions[hidden] {
-  display: none;
-}
-
-/* `display` below is an author declaration, so it beats the UA `[hidden]`
-   rule and the notice would sit there as an empty bordered box. */
-.patch-secret-notice[hidden] {
-  display: none;
-}
-
-.patch-secret-notice {
-  display: grid;
-  gap: 8px;
-  padding: 12px;
-  border: 1px solid var(--warn);
-  border-radius: 8px;
-  background: var(--surface-soft);
-}
-
-.patch-secret-notice strong {
-  color: var(--warn);
-  font-size: 13px;
-}
-
-.patch-secret-notice p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.patch-secret-notice ul {
-  margin: 0;
-  padding-left: 18px;
-  font-size: 12px;
-}
-
-.patch-secret-notice code {
-  font-size: 12px;
-}
-
-.patch-secret-notice span {
-  color: var(--muted);
-}
-
-.patch-secret-notice .patch-secret-accept {
-  border-color: var(--warn);
-  color: var(--warn);
-}
-
 /* Spec 115: a stale patch's notice — what changed since its preview, and what
    became of the rework. */
 .patch-stale-notice {
@@ -1348,13 +1314,13 @@ button:disabled {
   font-size: 12px;
 }
 
-.patch-stale-notice .patch-stale-status[hidden],
-.patch-stale-notice .inline-actions[hidden] {
+.patch-stale-notice .patch-stale-status[hidden] {
   display: none;
 }
 
-/* Spec 102 Task 5: engine-owned repair-scope review. Like the secret notice,
-   `display` below overrides the UA `[hidden]` rule, so hide it explicitly. */
+/* Spec 102 Task 5: engine-owned repair-scope review. `display` below is an
+   author declaration and overrides the UA `[hidden]` rule, so hide it
+   explicitly. */
 .patch-repair-scope[hidden] {
   display: none;
 }
@@ -3265,26 +3231,6 @@ body.terminal-resizing {
   font-size: 12px;
 }
 
-.patch-hook-warnings {
-  margin-top: 10px;
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--warn);
-  border-radius: 6px;
-  background: var(--surface-soft);
-  padding: 10px 12px;
-}
-
-.patch-hook-warnings strong {
-  font-size: 13px;
-}
-
-.patch-hook-warnings p {
-  margin: 4px 0 0;
-  color: var(--ink);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-
 .settings-provider-editor {
   max-width: 760px;
 }
@@ -3514,7 +3460,7 @@ body.terminal-resizing {
    that identifies the file. */
 /* `display` below is an author declaration, so it beats the UA `[hidden]` rule
    and the collapsed list would stay on screen. Same trap as
-   `.patch-secret-notice[hidden]` above. */
+   `.patch-repair-scope[hidden]` above. */
 .context-file-list[hidden] {
   display: none;
 }
@@ -4182,6 +4128,244 @@ code.fetch-approval-flag-value {
 .diff-hunk-header input {
   width: auto;
   flex: 0 0 auto;
+}
+
+/* The review panel (spec 120, docs/UI_STYLE_GUIDE.md §5): code changes beside
+   the conversation. The body is the only vertical scroller; the footer owns
+   the action and never leaves the view. */
+.review-panel {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  border-left: 1px solid var(--line);
+  background: var(--surface);
+  position: relative;
+}
+
+.review-panel[hidden] {
+  display: none;
+}
+
+/* The panel takes the focus as a whole, so it shows no ring of its own. */
+.review-panel:focus,
+.review-panel-footer:focus {
+  outline: none;
+}
+
+.review-panel-footer:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--accent-soft);
+}
+
+/* A strip straddling the panel's left border, like the terminal's. */
+.review-panel-resize {
+  position: absolute;
+  inset: 0 auto 0 -4px;
+  z-index: 2;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.review-panel-resize:hover,
+.review-panel-resize:focus-visible,
+.review-panel-resize.dragging {
+  outline: none;
+  background: linear-gradient(
+    to right,
+    transparent 3px,
+    var(--accent) 3px,
+    var(--accent) 5px,
+    transparent 5px
+  );
+}
+
+body.review-panel-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.review-panel-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+  padding: 10px 10px 10px 16px;
+}
+
+.review-panel-heading {
+  flex: 1;
+  min-width: 0;
+}
+
+.review-panel-title strong {
+  display: block;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.review-panel-title p {
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.review-panel-body {
+  overflow: auto;
+  background: var(--surface-soft);
+  padding: 14px 16px;
+}
+
+.review-panel-content {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+/* One scroll area: a diff no longer scrolls inside the panel, only a long
+   line does, sideways. */
+.review-panel .diff-view {
+  max-height: none;
+  overflow: auto hidden;
+}
+
+/* What is approved is shown in full: a path wraps rather than ends in "…". */
+.review-panel .diff-file-select span {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* A change left out of an applied file must not look applied. */
+.diff-hunk.left-out .diff-line:not(.hunk) {
+  border-left-color: transparent;
+  background: var(--surface-soft);
+  color: var(--muted);
+}
+
+.review-panel-footer {
+  display: grid;
+  gap: 10px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  padding: 10px 14px 12px 16px;
+}
+
+.patch-preview .review-panel-footer {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.review-panel-footer[hidden],
+.review-panel-notices[hidden] {
+  display: none;
+}
+
+/* A stale file's change can be opened here; it must not push the buttons out. */
+.review-panel-notices {
+  max-height: min(320px, 40vh);
+  overflow: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.review-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.review-panel-actions button {
+  flex: none;
+}
+
+.review-panel-selection {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.review-panel-notice {
+  border: 1px solid var(--warn-line);
+  border-radius: 8px;
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+  font-size: 12px;
+  padding: 9px 11px;
+}
+
+.review-panel-notice > strong {
+  display: block;
+  margin-bottom: 2px;
+  color: inherit;
+  font-size: 12px;
+}
+
+.review-panel-notice p,
+.review-panel-notice li > span {
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+
+.review-panel-notice ul {
+  margin: 0 0 4px;
+  padding-left: 18px;
+}
+
+/* A patch in the conversation is one line, at every stage. */
+.review-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(880px, 100%);
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.review-line[hidden] {
+  display: none;
+}
+
+.review-line-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.review-line-mark {
+  flex: none;
+  width: 14px;
+  text-align: center;
+  font-weight: 700;
+}
+
+.review-line[data-state="waiting"] {
+  border-left: 3px solid var(--accent);
+  padding-left: 10px;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* `.pending-decision` around it already draws the accent edge. */
+.pending-decision > .review-line[data-state="waiting"] {
+  border-left: 0;
+  padding-left: 0;
+}
+
+.review-line[data-state="waiting"] .review-line-mark {
+  color: var(--accent);
+}
+
+.review-line[data-state="applied"] .review-line-mark {
+  color: var(--ok);
+}
+
+.review-line[data-state="stale"] .review-line-mark {
+  color: var(--warn);
 }
 
 .app-dialog-backdrop {
@@ -5518,6 +5702,19 @@ body.worker-view #chat-model-menu {
 
   .conversation {
     min-height: 100vh;
+  }
+
+  /* No room for two columns: the panel covers part of the conversation. */
+  .review-panel {
+    position: fixed;
+    inset: 0 0 0 auto;
+    z-index: 50;
+    width: min(620px, 100%);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.16);
+  }
+
+  .review-panel-resize {
+    display: none;
   }
 
   .settings-shell {

@@ -1083,7 +1083,7 @@ fn rate_limited() -> ProviderRefusal {
 
 fn fallback_id(config: &Config, refusal: &ProviderRefusal) -> Option<String> {
     config
-        .fallback_provider_for(refusal)
+        .fallback_provider_for(refusal, false)
         .map(|candidate| candidate.id.clone())
 }
 

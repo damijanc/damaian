@@ -382,6 +382,81 @@ fn a_non_hex_or_path_like_hash_is_refused() {
     );
 }
 
+/// A turn names its images by hash alone (spec 54 Task 6), so the store must
+/// give back the whole reference, who attached it included.
+#[test]
+fn a_stored_image_is_found_by_its_hash_alone() {
+    let data = temp_dir("find");
+    let store = ImageStore::new(&data);
+    let png = store
+        .put(&user(&png_bytes(&gradient(40, 20))).unwrap())
+        .unwrap();
+    let jpeg = store
+        .put(&user(&jpeg_bytes(&gradient(24, 12))).unwrap())
+        .unwrap();
+    let screenshot = store
+        .put(
+            &normalise(
+                &png_bytes(&gradient(30, 10)),
+                ImageProvenance::AgentCaptured,
+                ImageCaps::default(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+    for image in [png, jpeg, screenshot] {
+        let (found, bytes) = store.find(&image.hash).unwrap();
+        assert_eq!(found, image);
+        assert_eq!(bytes, store.read(&image).unwrap());
+    }
+}
+
+/// The same pixels can arrive both ways, and are stored once. Calling a
+/// screenshot Damaian took "attached by you" is the mistake that matters.
+#[test]
+fn an_image_damaian_captured_stays_captured_when_the_user_attaches_it_too() {
+    let bytes = png_bytes(&gradient(30, 10));
+    let captured = normalise(&bytes, ImageProvenance::AgentCaptured, ImageCaps::default()).unwrap();
+    let attached = user(&bytes).unwrap();
+    for (name, order) in [
+        ("captured-first", [&captured, &attached]),
+        ("attached-first", [&attached, &captured]),
+    ] {
+        let store = ImageStore::new(&temp_dir(name));
+        for image in order {
+            store.put(image).unwrap();
+        }
+        let (found, _) = store.find(&attached.image().hash).unwrap();
+        assert_eq!(found.provenance, ImageProvenance::AgentCaptured, "{name}");
+    }
+}
+
+#[test]
+fn an_unknown_malformed_or_altered_image_is_not_found_by_hash() {
+    let store = ImageStore::new(&temp_dir("find-refused"));
+    let image = store
+        .put(&user(&png_bytes(&gradient(16, 16))).unwrap())
+        .unwrap();
+
+    let unknown = "0".repeat(64);
+    assert_eq!(
+        store.find(&unknown).unwrap_err(),
+        ImageError::NotFound { hash: unknown }
+    );
+    for malformed in ["", "../../etc/passwd", "https://example.com/a.png"] {
+        assert_eq!(
+            store.find(malformed).unwrap_err(),
+            ImageError::InvalidHash(malformed.to_string())
+        );
+    }
+    fs::write(store.path_for(&image).unwrap(), b"something else").unwrap();
+    assert_eq!(
+        store.find(&image.hash).unwrap_err(),
+        ImageError::Tampered { hash: image.hash }
+    );
+}
+
 /// `jpeg` with an EXIF block that says how the camera was held. Orientation 6
 /// means "turn the stored pixels 90° clockwise to see the photo upright".
 fn with_exif_orientation(jpeg: &[u8], orientation: u8) -> Vec<u8> {

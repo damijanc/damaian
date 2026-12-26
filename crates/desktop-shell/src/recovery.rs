@@ -192,7 +192,7 @@ fn sweep_payload(engine: &WorkspaceEngine, sweep: &Sweep) -> Result<String, Stri
     let mut approvals_open = Vec::new();
     for approval in &sweep.approvals {
         if approval.kind == "unavailable" {
-            approvals_open.push(approval_json(approval));
+            approvals_open.push(approval_json(engine, approval));
             continue;
         }
         if !facts.contains_key(&approval.session_id) {
@@ -209,7 +209,7 @@ fn sweep_payload(engine: &WorkspaceEngine, sweep: &Sweep) -> Result<String, Stri
             .is_some_and(|status| status.is_terminal())
             || session.superseded.contains(&approval.task_id);
         if !settled {
-            approvals_open.push(approval_json(approval));
+            approvals_open.push(approval_json(engine, approval));
         }
     }
 
@@ -481,7 +481,7 @@ fn pending_card_payload(
         "{{\"card\":{}}}",
         approval.map_or_else(
             || "null".to_string(),
-            |approval| approval_json(&describe_approval(engine, session_id, approval))
+            |approval| approval_json(engine, &describe_approval(engine, session_id, approval))
         )
     ))
 }
@@ -1125,13 +1125,29 @@ fn json_optional(value: Option<&str>) -> String {
     }
 }
 
-fn approval_json(approval: &Approval) -> String {
+/// `None` when the patch or its session's log cannot be read; the card then
+/// keeps the payload it was described with.
+fn patch_card_with_states(engine: &WorkspaceEngine, approval: &Approval) -> Option<String> {
+    let payload: serde_json::Value = serde_json::from_str(&approval.payload).ok()?;
+    let patch = engine.patch_store.load(payload["patchId"].as_str()?).ok()?;
+    crate::patch_payload_with_states(engine, &patch, &approval.session_id)
+        .ok()
+        .map(|payload| payload.to_string())
+}
+
+fn approval_json(engine: &WorkspaceEngine, approval: &Approval) -> String {
+    // A reattached card was described once at launch and is kept, while its
+    // files can be decided since: a patch's states are read here, each time
+    // the card is asked for (spec 120 §5.4).
+    let with_states = (approval.kind == "patch")
+        .then(|| patch_card_with_states(engine, approval))
+        .flatten();
     format!(
         "{{\"sessionId\":\"{}\",\"taskId\":\"{}\",\"kind\":\"{}\",\"payload\":{},\"unavailableReason\":{}}}",
         escape_json(&approval.session_id),
         escape_json(&approval.task_id),
         approval.kind,
-        approval.payload,
+        with_states.as_ref().unwrap_or(&approval.payload),
         json_optional(approval.unavailable_reason.as_deref())
     )
 }
@@ -2836,5 +2852,41 @@ mod tests {
             pending_card(&engine, &session_id, &task.id)["card"],
             serde_json::Value::Null
         );
+    }
+
+    /// Spec 120 §5.4: a reattached card's payload is built once at launch and
+    /// kept, so a file decided after that must be read from the log when the
+    /// card is asked for, or a reload would offer it again.
+    #[test]
+    fn a_reattached_patch_card_carries_the_states_of_the_moment_it_is_read() {
+        let (engine, dir) = engine("reattached-states");
+        let repo = dir.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(repo.join("a.js"), "a\n").unwrap();
+        fs::write(repo.join("b.js"), "b\n").unwrap();
+        let mut adapter = workspace_engine::MockModelAdapter::new(concat!(
+            "DAMAIAN_EDIT_V1\nSUMMARY: Tune\n",
+            "FILE: a.js\nSTATUS: modified\nCONTENT:\nA\nEND_FILE\n",
+            "FILE: b.js\nSTATUS: modified\nCONTENT:\nB\nEND_FILE\nEND_PATCH\n",
+        ));
+        let patch = engine
+            .edit_orchestrator
+            .propose_edit(&repo, "Tune", &[], None, &mut adapter)
+            .unwrap()
+            .patch;
+        let states = |payload: &str| {
+            let payload: serde_json::Value = serde_json::from_str(payload).unwrap();
+            let files = payload["approvals"][0]["payload"]["files"].clone();
+            [files[0]["state"].clone(), files[1]["state"].clone()]
+        };
+        let (swept, payload) = sweep(&engine);
+        assert_eq!(states(&payload), ["pending", "pending"]);
+
+        engine
+            .edit_orchestrator
+            .reject_stored_patch_files(&patch.id, &["a.js".to_string()], "tester")
+            .unwrap();
+        let payload = sweep_payload(&engine, &swept).unwrap();
+        assert_eq!(states(&payload), ["rejected", "pending"]);
     }
 }

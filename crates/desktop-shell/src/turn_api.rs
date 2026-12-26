@@ -1382,6 +1382,11 @@ pub(crate) fn run_chat_request_with(
         .map(|value| validate_context_files(&engine, &repo, value))
         .transpose()?
         .unwrap_or_default();
+    let images = form
+        .get("images")
+        .map(|hashes| turn_images(&engine.config, hashes))
+        .transpose()?
+        .unwrap_or_default();
 
     let mut adapter = adapter_for(&engine.config)?;
     let mut on_token = |token: &str| {
@@ -1403,7 +1408,10 @@ pub(crate) fn run_chat_request_with(
     // `/api/answer-question-stream` deliver an answer, and `fetch_url` may ask
     // for a host synchronously. Every other driver sets neither or, for an
     // app-managed worker, only the question route (spec 104).
-    let turn_options = ChatTurnOptions::interactive();
+    let turn_options = ChatTurnOptions {
+        images,
+        ..ChatTurnOptions::interactive()
+    };
     // Spec 115 requirement 7: a turn Damaian starts itself (a stale patch's
     // rework) is shown as its `notice`, not as the request. The engine records
     // it beside the task, so a reloaded conversation shows the same line; the
@@ -1458,6 +1466,10 @@ pub(crate) fn chat_model_adapter(
 ) -> Result<Box<dyn ModelAdapter>, String> {
     #[cfg(test)]
     if let Some(adapter) = responsive_tests::gated_adapter_for(config) {
+        return Ok(adapter);
+    }
+    #[cfg(test)]
+    if let Some(adapter) = review_panel_tests::inspection_adapter_for(config) {
         return Ok(adapter);
     }
     if let Ok(response) = env::var("DAMAIAN_MOCK_MODEL_RESPONSE") {

@@ -1,0 +1,631 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Review panel — design for approval (spec 120)</title>
+    <!-- The shipping stylesheet: tokens, buttons and diffs are the real ones. -->
+    <link rel="stylesheet" href="../../../crates/desktop-shell/static/style.css" />
+    <style>
+      /* PROPOSED component styles. These move to style.css when spec 120 is
+         built, and the examples move to docs/ui-style-guide.html. */
+      .review-panel {
+        min-width: 0;
+        min-height: 0;
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr) auto;
+        border-left: 1px solid var(--line);
+        background: var(--surface);
+        position: relative;
+      }
+      .review-panel[hidden] {
+        display: none;
+      }
+      .review-panel-resize {
+        position: absolute;
+        inset: 0 auto 0 -4px;
+        width: 8px;
+        cursor: col-resize;
+      }
+      .review-panel-resize:hover,
+      .review-panel-resize:focus-visible {
+        background: linear-gradient(to right, transparent 3px, var(--accent) 3px 5px, transparent 5px);
+        outline: none;
+      }
+      .review-panel-header {
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
+        border-bottom: 1px solid var(--line);
+        padding: 10px 10px 10px 16px;
+      }
+      .review-panel-heading {
+        flex: 1;
+        min-width: 0;
+      }
+      .review-panel-heading strong {
+        display: block;
+        font-size: 13px;
+        overflow-wrap: anywhere;
+      }
+      .review-panel-heading p {
+        margin-top: 2px;
+        font-variant-numeric: tabular-nums;
+      }
+      .review-panel-body {
+        overflow: auto;
+        background: var(--surface-soft);
+        padding: 14px 16px;
+      }
+      /* One scroll area: the diff no longer scrolls inside the panel. */
+      .review-panel .diff-view {
+        max-height: none;
+        overflow: auto hidden;
+      }
+      /* A change left out of an applied file must not look applied. */
+      .review-panel .diff-hunk.left-out .diff-line:not(.hunk) {
+        border-left-color: transparent;
+        background: var(--surface-soft);
+        color: var(--muted);
+      }
+      .review-panel-footer {
+        display: grid;
+        gap: 10px;
+        border-top: 1px solid var(--line);
+        background: var(--surface);
+        padding: 10px 14px 12px 16px;
+      }
+      .review-panel-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .review-panel-selection {
+        flex: 1;
+        min-width: 0;
+        color: var(--muted);
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+      .review-panel-notice {
+        border: 1px solid var(--warn-line);
+        border-radius: 8px;
+        background: var(--warn-soft);
+        color: var(--warn-ink);
+        font-size: 12px;
+        padding: 9px 11px;
+      }
+      .review-panel-notice strong {
+        display: block;
+        margin-bottom: 2px;
+      }
+      .review-panel-notice p {
+        color: inherit;
+      }
+      .review-panel-changes {
+        display: grid;
+        gap: 5px;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .review-panel-changes textarea {
+        width: 100%;
+        min-height: 62px;
+        resize: vertical;
+      }
+      .review-line {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: min(880px, 100%);
+        color: var(--muted);
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+      }
+      .review-line-text {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .review-line-mark {
+        flex: none;
+        width: 14px;
+        text-align: center;
+        font-weight: 700;
+      }
+      .review-line[data-state="waiting"] {
+        border-left: 3px solid var(--accent);
+        padding-left: 10px;
+        color: var(--ink);
+        font-weight: 600;
+      }
+      .review-line[data-state="waiting"] .review-line-mark {
+        color: var(--accent);
+      }
+      .review-line[data-state="applied"] .review-line-mark {
+        color: var(--ok);
+      }
+      .review-line[data-state="stale"] .review-line-mark {
+        color: var(--warn);
+      }
+
+      /* PAGE layout only. */
+      body {
+        height: auto;
+        overflow: auto;
+        margin: 0 auto;
+        max-width: 1340px;
+        padding: 28px 28px 80px;
+      }
+      .pg-lede {
+        max-width: 760px;
+        margin: 6px 0 0;
+        font-size: 13px;
+      }
+      .pg-section {
+        margin-top: 34px;
+      }
+      .pg-section > p {
+        max-width: 760px;
+        margin: 4px 0 14px;
+      }
+      .pg-window {
+        width: 1280px;
+        height: 760px;
+        display: grid;
+        grid-template-columns: 236px minmax(0, 1fr) 560px;
+        border: 1px solid var(--line-strong);
+        border-radius: 10px;
+        background: var(--surface);
+        overflow: hidden;
+      }
+      .pg-window.closed {
+        grid-template-columns: 236px minmax(0, 1fr);
+      }
+      .pg-narrow {
+        width: 760px;
+        height: 520px;
+        position: relative;
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .pg-narrow .review-panel {
+        position: absolute;
+        inset: 0 0 0 auto;
+        width: min(620px, 100%);
+        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.16);
+      }
+      .pg-side {
+        border-right: 1px solid var(--line);
+        background: var(--sidebar);
+        padding: 16px;
+      }
+      .pg-side p {
+        margin-top: 12px;
+        border-radius: 7px;
+        padding: 6px 8px;
+        color: var(--ink);
+      }
+      .pg-side p.on {
+        background: rgba(0, 0, 0, 0.06);
+        font-weight: 600;
+      }
+      .pg-talk {
+        min-width: 0;
+        min-height: 0;
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr) auto;
+      }
+      .pg-top {
+        border-bottom: 1px solid var(--line);
+        padding: 12px 22px;
+      }
+      .pg-log {
+        overflow: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        padding: 20px 22px;
+      }
+      .pg-log > .say {
+        max-width: 640px;
+        color: var(--ink);
+        font-size: 14px;
+      }
+      .pg-log > .you {
+        align-self: flex-end;
+        border-radius: 10px;
+        background: var(--hover);
+        padding: 9px 12px;
+      }
+      .pg-compose {
+        border-top: 1px solid var(--line);
+        padding: 14px 22px 16px;
+      }
+      .pg-compose div {
+        border: 1px solid var(--line-strong);
+        border-radius: 10px;
+        color: var(--faint);
+        padding: 11px 13px 34px;
+      }
+      .pg-cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr));
+        gap: 18px;
+        align-items: start;
+      }
+      .pg-frame {
+        border: 1px solid var(--line-strong);
+        border-radius: 10px;
+        background: var(--surface);
+        overflow: hidden;
+      }
+      .pg-frame .review-panel {
+        border-left: 0;
+      }
+      .pg-cards figure {
+        margin: 0;
+      }
+      .pg-cards figcaption {
+        margin-bottom: 8px;
+        font-size: 13px;
+        font-weight: 650;
+      }
+      .pg-lines {
+        display: grid;
+        gap: 12px;
+        max-width: 640px;
+        padding: 16px;
+      }
+      .pg-rules {
+        max-width: 760px;
+        margin: 10px 0 0;
+        padding-left: 18px;
+        font-size: 13px;
+      }
+      .pg-rules li + li {
+        margin-top: 6px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Review panel: design for approval</h1>
+    <p class="pg-lede">
+      Spec 120 draft. Buttons, colours and diffs come from Damaian's own stylesheet. Only the
+      panel and the one-line records are new. The first window works: untick a change, apply,
+      reject, hide the panel and open it again.
+    </p>
+
+    <section class="pg-section">
+      <h2>1. A patch is waiting</h2>
+      <p>
+        The panel opens beside the conversation. The conversation keeps one line, and the buttons
+        stay in view however long the diff is.
+      </p>
+      <div class="fit"><div class="pg-window" id="demo">
+        <aside class="pg-side">
+          <strong>Damaian</strong>
+          <p class="on">Retry failed uploads</p>
+          <p>Explain the index watcher</p>
+        </aside>
+        <div class="pg-talk">
+          <div class="pg-top"><h2>Retry failed uploads</h2></div>
+          <div class="pg-log">
+            <p class="say you">Retry an upload when the server answers 503.</p>
+            <p class="say">
+              Uploads fail on the first 503 today. I'll retry up to three times with a growing
+              delay, and make the limit a setting.
+            </p>
+            <div class="review-line" data-state="applied">
+              <span class="review-line-mark" aria-hidden="true">✓</span>
+              <span class="review-line-text">Ran cargo check</span>
+            </div>
+            <div class="review-line" id="line" data-state="waiting">
+              <span class="review-line-mark" aria-hidden="true">●</span>
+              <span class="review-line-text">Review the patch · 2 files · +9 −2</span>
+              <button type="button" class="btn-sm btn-quiet" id="open">Open</button>
+            </div>
+          </div>
+          <div class="pg-compose"><div id="compose">Apply or reject the patch first</div></div>
+        </div>
+        <section class="review-panel" id="panel" aria-label="Review the patch">
+          <div class="review-panel-resize" role="separator" aria-orientation="vertical" aria-label="Resize review panel" tabindex="0"></div>
+          <header class="review-panel-header">
+            <div class="review-panel-heading">
+              <strong>Retry uploads on 503 and make the limit a setting</strong>
+              <p id="meta">2 files · +9 −2</p>
+            </div>
+            <button type="button" class="icon-btn" id="hide" aria-label="Hide review" title="Hide review">✕</button>
+          </header>
+          <div class="review-panel-body"><div class="diff-list" id="files"></div></div>
+          <footer class="review-panel-footer" id="asking" style="display: none">
+            <label class="review-panel-changes" for="changes">What should change? (optional)
+              <textarea id="changes" placeholder="For example: use a fixed delay, and leave the setting out"></textarea>
+            </label>
+            <div class="review-panel-actions">
+              <span class="review-panel-selection"><button type="button" class="btn-sm btn-quiet" id="back">Back</button></span>
+              <button type="button" class="btn-sm" id="only">Reject only</button>
+              <button type="button" class="btn-sm btn-primary" id="send" disabled>Send</button>
+            </div>
+          </footer>
+          <footer class="review-panel-footer" id="footer">
+            <div class="review-panel-actions">
+              <span class="review-panel-selection" id="selection"></span>
+              <button type="button" class="btn-sm btn-quiet" id="reject">Reject</button>
+              <button type="button" class="btn-sm btn-primary" id="apply">Apply 2 files</button>
+            </div>
+          </footer>
+        </section>
+      </div></div>
+      <p style="margin-top: 10px">
+        <button type="button" class="btn-sm" id="reset">Start the example again</button>
+      </p>
+    </section>
+
+    <section class="pg-section">
+      <h2>2. What stays in the conversation</h2>
+      <p>One line per patch. <strong>View</strong> opens the panel again, read-only.</p>
+      <div class="pg-frame pg-lines">
+        <div class="review-line" data-state="waiting"><span class="review-line-mark" aria-hidden="true">●</span><span class="review-line-text">Review the patch · 2 files · +9 −2</span><button type="button" class="btn-sm btn-quiet">Open</button></div>
+        <div class="review-line" data-state="applied"><span class="review-line-mark" aria-hidden="true">✓</span><span class="review-line-text">Applied 2 files · +9 −2</span><button type="button" class="btn-sm btn-quiet">View</button></div>
+        <div class="review-line" data-state="applied"><span class="review-line-mark" aria-hidden="true">✓</span><span class="review-line-text">Applied 1 file, rejected 1 · +7 −2</span><button type="button" class="btn-sm btn-quiet">View</button></div>
+        <div class="review-line" data-state="rejected"><span class="review-line-mark" aria-hidden="true">✕</span><span class="review-line-text">Rejected 2 files</span><button type="button" class="btn-sm btn-quiet">View</button></div>
+        <div class="review-line" data-state="rolled_back"><span class="review-line-mark" aria-hidden="true">↩</span><span class="review-line-text">Rolled back 2 files</span><button type="button" class="btn-sm btn-quiet">View</button></div>
+        <div class="review-line" data-state="stale"><span class="review-line-mark" aria-hidden="true">!</span><span class="review-line-text">Files changed since this patch · reworked</span><button type="button" class="btn-sm btn-quiet">View</button></div>
+      </div>
+    </section>
+
+    <section class="pg-section">
+      <h2>3. When applying needs more from you</h2>
+      <p>The reason appears above the buttons, never at the end of a long diff.</p>
+      <div class="pg-cards">
+        <figure>
+          <figcaption>Rejecting: Damaian asks what should change</figcaption>
+          <div class="pg-frame"><footer class="review-panel-footer" style="border-top: 0">
+            <label class="review-panel-changes">What should change? (optional)
+              <textarea>Use a fixed delay, and leave the setting out.</textarea>
+            </label>
+            <div class="review-panel-actions">
+              <span class="review-panel-selection"><button type="button" class="btn-sm btn-quiet">Back</button></span>
+              <button type="button" class="btn-sm">Reject only</button>
+              <button type="button" class="btn-sm btn-primary">Send</button>
+            </div>
+          </footer></div>
+        </figure>
+        <figure>
+          <figcaption>A possible secret</figcaption>
+          <div class="pg-frame"><footer class="review-panel-footer" style="border-top: 0">
+            <div class="review-panel-notice" role="alert">
+              <strong>1 file may contain a hardcoded secret</strong>
+              <p><code>src/config.rs</code> has 1 match (aws_access_key). Nothing was written. Check the diff, then choose.</p>
+            </div>
+            <div class="review-panel-actions">
+              <span class="review-panel-selection">2 files · 3 of 3 changes</span>
+              <button type="button" class="btn-sm btn-quiet">Cancel</button>
+              <button type="button" class="btn-sm">Apply anyway</button>
+            </div>
+          </footer></div>
+        </figure>
+        <figure>
+          <figcaption>A file changed after the patch was made</figcaption>
+          <div class="pg-frame"><footer class="review-panel-footer" style="border-top: 0">
+            <div class="review-panel-notice" role="alert">
+              <strong>src/upload.rs changed since this patch was made</strong>
+              <p>Nothing was written. Damaian is reworking the change against the current file, and the new patch will need its own review.</p>
+            </div>
+            <div class="review-panel-actions">
+              <span class="review-panel-selection">Reworking…</span>
+              <button type="button" class="btn-sm">Hide</button>
+            </div>
+          </footer></div>
+        </figure>
+        <figure>
+          <figcaption>Applying</figcaption>
+          <div class="pg-frame"><footer class="review-panel-footer" style="border-top: 0">
+            <div class="review-panel-actions">
+              <span class="review-panel-selection" role="status">Writing 2 files…</span>
+              <button type="button" class="btn-sm btn-quiet" disabled>Reject</button>
+              <button type="button" class="btn-sm btn-primary" disabled>Applying…</button>
+            </div>
+          </footer></div>
+        </figure>
+      </div>
+    </section>
+
+    <section class="pg-section">
+      <h2>4. Narrow window</h2>
+      <p>
+        Below 1100px there is no room for two columns, so the panel covers part of the
+        conversation. <strong>✕</strong> brings the conversation back.
+      </p>
+      <div class="fit"><div class="pg-window pg-narrow">
+        <div class="pg-talk">
+          <div class="pg-top"><h2>Retry failed uploads</h2></div>
+          <div class="pg-log"><p class="say">Uploads fail on the first 503 today. I'll retry up to three times.</p></div>
+          <div class="pg-compose"><div>Apply or reject the patch first</div></div>
+        </div>
+        <section class="review-panel" aria-label="Narrow example">
+          <header class="review-panel-header">
+            <div class="review-panel-heading"><strong>Retry uploads on 503 and make the limit a setting</strong><p>2 files · +9 −2</p></div>
+            <button type="button" class="icon-btn" aria-label="Hide review">✕</button>
+          </header>
+          <div class="review-panel-body"><div class="diff-list" id="narrow-files"></div></div>
+          <footer class="review-panel-footer"><div class="review-panel-actions">
+            <span class="review-panel-selection">2 files · 3 of 3 changes</span>
+            <button type="button" class="btn-sm btn-quiet">Reject</button>
+            <button type="button" class="btn-sm btn-primary">Apply 2 files</button>
+          </div></footer>
+        </section>
+      </div></div>
+    </section>
+
+    <section class="pg-section">
+      <h2>5. Rules for the style guide</h2>
+      <ul class="pg-rules">
+        <li>Only code changes open here. Commands, checks, plans and questions stay in the conversation.</li>
+        <li>Opening the panel never moves the keyboard focus, and no button is preselected.</li>
+        <li>✕ hides the panel. It never rejects, and the patch keeps waiting.</li>
+        <li>The footer holds the only filled button. After a secret warning there is none, because neither choice is the safe default.</li>
+        <li>The button and the counts always say what is ticked now, down to single changes.</li>
+        <li>Rejecting a whole patch asks what should change. The answer is optional, and nothing is rejected until Reject only or Send is clicked.</li>
+        <li>The panel closes by itself only when every file is applied or rejected.</li>
+        <li>A decided patch is one line. Its diff is one click away and never redrawn in the conversation.</li>
+      </ul>
+    </section>
+
+    <script>
+      const DATA = [
+        {
+          path: "src/upload.rs",
+          hunks: [
+            ["@@ -41,5 +41,9 @@", [" fn send(&self, part: &Part) -> Result<()> {", "-    self.client.put(part)?;", "-    Ok(())", "+    for attempt in 0..self.config.upload_retries {", "+        match self.client.put(part) {", "+            Err(e) if e.status() == Some(503) => backoff(attempt),", "+            other => return other.map(|_| ()),", "+        }", "+    }", " }"]],
+            ["@@ -88,2 +92,3 @@", [" fn backoff(attempt: u32) {", "+    thread::sleep(Duration::from_millis(250 << attempt));", " }"]],
+          ],
+        },
+        { path: "src/config.rs", hunks: [["@@ -17,2 +17,4 @@", [" pub struct Config {", "+    /// How often a failed upload is tried.", "+    pub upload_retries: u32,", "     pub endpoint: String,"]]] },
+      ];
+      const $ = (id) => document.getElementById(id);
+      const el = (tag, cls, text) => {
+        const node = document.createElement(tag);
+        if (cls) node.className = cls;
+        if (text !== undefined) node.textContent = text;
+        return node;
+      };
+      const fresh = () => DATA.map((f) => ({ path: f.path, state: "pending", on: true, hunks: f.hunks.map(([head, lines]) => ({ head, lines, on: true })) }));
+      let files = fresh();
+      const count = (list, sign) => list.reduce((n, f) => n + f.hunks.filter((h) => h.on).reduce((m, h) => m + h.lines.filter((l) => l[0] === sign).length, 0), 0);
+      const total = (list, sign) => list.reduce((n, f) => n + f.hunks.reduce((m, h) => m + h.lines.filter((l) => l[0] === sign).length, 0), 0);
+      const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+      function draw(target, list, live) {
+        target.replaceChildren(...list.map((f) => {
+          const card = el("article", `diff-card ${f.state}`);
+          const head = el("div", "diff-card-header");
+          const label = el("label", "diff-file-select");
+          if (f.state === "pending") {
+            const box = el("input");
+            box.type = "checkbox";
+            box.checked = f.on;
+            box.onchange = () => { f.on = box.checked; f.hunks.forEach((h) => { h.on = box.checked; }); if (live) render(); };
+            label.append(box);
+          }
+          label.append(el("span", "", f.path));
+          const meta = el("div", "diff-meta");
+          meta.append(el("span", "diff-stats", `+${count([f], "+")} −${count([f], "-")}`), el("span", "diff-state", f.state === "pending" ? "modified" : f.state.replace("_", " ")));
+          if (f.state === "applied") {
+            const back = el("button", "btn-sm", "Rollback");
+            back.type = "button";
+            back.onclick = () => { f.state = "rolled_back"; render(); };
+            meta.append(back);
+          }
+          head.append(label, meta);
+          const view = el("div", "diff-view");
+          f.hunks.forEach((h) => {
+            const leftOut = !h.on && (f.state === "applied" || f.state === "rolled_back");
+            const group = el("div", `diff-hunk${leftOut ? " left-out" : ""}`);
+            const top = el("label", "diff-hunk-header diff-line hunk");
+            if (f.state === "pending") {
+              const box = el("input");
+              box.type = "checkbox";
+              box.checked = h.on;
+              box.onchange = () => { h.on = box.checked; f.on = f.hunks.some((x) => x.on); if (live) render(); };
+              top.append(box);
+            }
+            top.append(el("span", "", h.head + (leftOut ? "  not applied" : "")));
+            group.append(top, ...h.lines.map((l) => el("div", `diff-line ${l[0] === "+" ? "addition" : l[0] === "-" ? "deletion" : "context"}`, l)));
+            view.append(group);
+          });
+          card.append(head, view);
+          return card;
+        }));
+      }
+
+      function show(open) {
+        $("panel").hidden = !open;
+        $("demo").classList.toggle("closed", !open);
+        $("open").hidden = open;
+      }
+
+      function render() {
+        draw($("files"), files, true);
+        const waiting = files.filter((f) => f.state === "pending");
+        const ticked = waiting.filter((f) => f.on);
+        const applied = files.filter((f) => f.state === "applied");
+        const rejected = files.filter((f) => f.state === "rejected");
+        const back = files.filter((f) => f.state === "rolled_back");
+        const hunks = waiting.flatMap((f) => f.hunks);
+        $("footer").hidden = !waiting.length;
+        $("footer").style.display = waiting.length ? "" : "none";
+        $("selection").textContent = `${plural(ticked.length, "file")} · ${hunks.filter((h) => h.on).length} of ${plural(hunks.length, "change")}`;
+        $("apply").textContent = `Apply ${plural(ticked.length, "file")}`;
+        $("apply").disabled = $("reject").disabled = !ticked.length;
+        const line = $("line");
+        const [mark, text] = [line.children[0], line.children[1]];
+        let state = "waiting";
+        let words = `Review the patch · ${plural(waiting.length, "file")} · +${total(waiting, "+")} −${total(waiting, "-")}`;
+        if (!waiting.length) {
+          state = applied.length ? "applied" : back.length ? "rolled_back" : "rejected";
+          const parts = [];
+          if (applied.length) parts.push(`applied ${plural(applied.length, "file")}`);
+          if (rejected.length) parts.push(`rejected ${plural(rejected.length, "file")}`);
+          if (back.length) parts.push(`rolled back ${plural(back.length, "file")}`);
+          words = parts.join(", ");
+          words = words[0].toUpperCase() + words.slice(1);
+          if (applied.length) words += ` · +${count(applied, "+")} −${count(applied, "-")}`;
+        }
+        line.dataset.state = state;
+        mark.textContent = { waiting: "●", applied: "✓", rejected: "✕", rolled_back: "↩" }[state];
+        text.textContent = words;
+        $("meta").textContent = waiting.length ? `${plural(files.length, "file")} · +${count(waiting, "+")} −${count(waiting, "-")}` : words;
+        $("open").textContent = waiting.length ? "Open" : "View";
+        $("compose").textContent = waiting.length ? "Apply or reject the patch first" : "Message Damaian";
+      }
+
+      function decide(state) {
+        files.filter((f) => f.state === "pending" && f.on).forEach((f) => { f.state = state; });
+        render();
+        if (!files.some((f) => f.state === "pending")) show(false);
+      }
+      $("apply").onclick = () => decide("applied");
+      function ask(on) {
+        $("asking").style.display = on ? "" : "none";
+        $("footer").style.display = on || !files.some((f) => f.state === "pending") ? "none" : "";
+        if (on) $("changes").focus();
+      }
+      $("reject").onclick = () => {
+        // Asked only when the whole patch is rejected (proposal §5.6).
+        if (files.some((f) => f.state === "applied" || (f.state === "pending" && !f.on))) decide("rejected");
+        else ask(true);
+      };
+      $("changes").oninput = () => { $("send").disabled = !$("changes").value.trim(); };
+      $("back").onclick = () => ask(false);
+      $("only").onclick = () => { ask(false); decide("rejected"); };
+      $("send").onclick = () => {
+        const text = $("changes").value.trim();
+        ask(false);
+        decide("rejected");
+        $("line").after(el("p", "say extra", `You rejected the patch and asked for: ${text}`), el("p", "say extra", "Working on a new patch…"));
+      };
+      $("hide").onclick = () => show(false);
+      $("open").onclick = () => show(true);
+      $("reset").onclick = () => { document.querySelectorAll(".extra").forEach((n) => n.remove()); $("changes").value = ""; $("send").disabled = true; ask(false); files = fresh(); render(); show(true); };
+
+      // Scales the window examples to the width this page has.
+      function fit() {
+        document.querySelectorAll(".fit").forEach((box) => {
+          const win = box.firstElementChild;
+          win.style.zoom = Math.min(1, box.clientWidth / parseInt(getComputedStyle(win).width, 10) * (Number(win.style.zoom) || 1));
+        });
+      }
+      function refit() {
+        document.querySelectorAll(".fit > *").forEach((win) => { win.style.zoom = 1; });
+        fit();
+      }
+      addEventListener("resize", refit);
+      draw($("narrow-files"), fresh(), false);
+      render();
+      show(true);
+      refit();
+    </script>
+  </body>
+</html>

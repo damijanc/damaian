@@ -74,6 +74,8 @@ mod git_api;
 use git_api::*;
 mod http;
 use http::*;
+mod image_api;
+use image_api::*;
 mod json;
 use json::*;
 mod mcp_health_api;
@@ -289,7 +291,18 @@ impl ShellOptions {
 /// the 2 MiB stack of a spawned thread, which is where both the tests and the
 /// desktop app run this.
 fn handle_connection(stream: &mut TcpStream, options: &ShellOptions) -> Result<(), String> {
-    let request = read_request(stream)?;
+    let (mut request, body) = read_request_head(stream)?;
+    if routes::route_for(&request.method, &request.path) == Some(routes::Route::ImageUpload) {
+        if let Err(error) = check_upload_length(body.length()) {
+            let refusal = json_error(&error.to_string());
+            write_response(stream, &request, 413, "application/json", &refusal)?;
+            discard_unread_body(stream);
+            return Ok(());
+        }
+        request.upload = body.read(stream)?;
+    } else {
+        request.body = String::from_utf8_lossy(&body.read(stream)?).into_owned();
+    }
     if request.method == "OPTIONS" && request.path.starts_with("/api/") {
         return write_preflight_response(stream, &request);
     }
@@ -532,6 +545,12 @@ fn dispatch(
             )
         }
         Route::WebDiagnosticArtifact => handle_web_diagnostic_artifact(stream, request),
+        // Spec 54: attached images. No route takes a URL.
+        Route::Image => handle_image(stream, request),
+        Route::ImageUpload => handle_image_upload(stream, request),
+        Route::ImageFromPath => handle_image_from_path(stream, request),
+        Route::ImageFromDiagnostic => handle_image_from_diagnostic(stream, request),
+        Route::ImagePermission => handle_image_permission(stream, request),
         Route::Config => handle_config(stream, request),
         Route::GetConfigFile => handle_get_config_file(stream, request),
         Route::EffectivePolicy => handle_effective_policy(stream, request),
@@ -653,6 +672,7 @@ fn dispatch(
         Route::Ask => handle_ask(stream, request),
         Route::ProposeEdit => handle_propose_edit(stream, request),
         Route::PatchRework => handle_patch_rework(stream, request),
+        Route::PatchReview => handle_patch_review(stream, request),
         Route::ApplyPatch => handle_apply_patch(stream, request),
         Route::RollbackPatch => handle_rollback_patch(stream, request),
         Route::RejectPatchFiles => handle_reject_patch_files(stream, request),
@@ -718,6 +738,14 @@ mod responsive_tests;
 #[cfg(test)]
 mod stale_patch_tests;
 
+/// Spec 120 Task 1: a decided patch's states after a reload.
+#[cfg(test)]
+mod patch_review_tests;
+
+/// Spec 120 Task 2: the review panel's rules, read from the page's source.
+#[cfg(test)]
+mod review_panel_tests;
+
 #[cfg(test)]
 mod tests;
 
@@ -753,3 +781,7 @@ mod branch_route_tests;
 /// a local bare remote and a fake `gh`.
 #[cfg(test)]
 mod delivery_route_tests;
+
+/// Spec 54 Task 6: attaching images, their permission, and a turn's images.
+#[cfg(test)]
+mod image_route_tests;

@@ -2423,7 +2423,13 @@ fn a_server_that_never_answers_costs_one_timeout_per_file_and_never_delays_a_rea
     // Three timeouts, plus one launch of the server.
     assert!(took < timeout * 3 + START_TIMEOUT, "{took:?}");
     let opened = fixture.requested("notify textDocument/didOpen ");
-    let closed = fixture.requested("notify textDocument/didClose ");
+    // `didClose` is a notification, so the pass can end before the server has
+    // logged the last one.
+    let closed = || fixture.requested("notify textDocument/didClose ");
+    wait_until("the last file to be closed", START_TIMEOUT, || {
+        closed().len() >= 3
+    });
+    let closed = closed();
     assert_eq!(opened.len(), 3, "{opened:?}");
     assert_eq!(opened, closed, "every opened file is closed again");
     assert!(covered_files(&fixture.repo).is_empty());

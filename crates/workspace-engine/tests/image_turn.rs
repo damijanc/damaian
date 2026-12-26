@@ -385,21 +385,29 @@ fn a_model_switch_after_attaching_fails_the_turn_and_never_drops_the_image() {
     assert!(last.content.contains("configured not to accept images"));
 }
 
-/// A provider fallback re-issues the refused round through another provider,
-/// which is the one model change that happens inside a running turn.
-#[test]
-fn a_fallback_to_a_model_without_image_support_fails_the_turn() {
-    let fixture = Fixture::new("fallback");
+/// `vision` active, with `others` configured after it as possible fallbacks:
+/// an id and what it declares about images.
+fn config_with_fallbacks(fixture: &Fixture, others: &[(&str, Option<bool>)]) -> Config {
     let mut config = fixture.vision();
-    let mut other = config.model_providers.last().unwrap().clone();
-    other.id = "text-only".to_string();
-    other.label = "Text only".to_string();
-    other.supports_image_input = Some(false);
-    other.api_key_env = "OTHER_KEY".to_string();
-    config.model_providers.push(other);
+    for (id, images) in others {
+        let mut other = config.model_providers[0].clone();
+        other.id = id.to_string();
+        other.label = id.to_string();
+        other.models = vec![format!("{id}-model")];
+        other.supports_image_input = *images;
+        other.api_key_env = "OTHER_KEY".to_string();
+        config.model_providers.push(other);
+    }
+    config
+}
 
+/// A turn whose first model call the provider refuses.
+fn ask_refused(
+    fixture: &Fixture,
+    config: &Config,
+    images: Vec<ImageRef>,
+) -> Result<ChatTurnResult> {
     let engine = WorkspaceEngine::new(config.clone());
-    let mut refusing = RefusingAdapter;
     let cancel = CancelToken::new();
     let (mut on_token, mut on_progress) = (|_: &str| {}, |_: TurnProgress| {});
     let mut sink = TurnSink {
@@ -408,24 +416,85 @@ fn a_fallback_to_a_model_without_image_support_fails_the_turn() {
         cancel: &cancel,
         steering: None,
     };
-    let paused = engine
-        .chat_orchestrator
-        .ask_with_session_with_options(
-            &fixture.repo,
-            "Look",
-            &[],
-            None,
-            &mut refusing,
-            &mut sink,
-            ChatTurnOptions {
-                images: vec![fixture.red()],
-                ..ChatTurnOptions::interactive()
-            },
-        )
-        .unwrap();
+    engine.chat_orchestrator.ask_with_session_with_options(
+        &fixture.repo,
+        "Look",
+        &[],
+        None,
+        &mut RefusingAdapter,
+        &mut sink,
+        ChatTurnOptions {
+            images,
+            ..ChatTurnOptions::interactive()
+        },
+    )
+}
+
+/// Approving such an offer could only fail the turn, so with no other
+/// provider the turn ends as it does when none is configured.
+#[test]
+fn a_fallback_that_does_not_accept_images_is_not_offered_to_a_turn_with_images() {
+    for images in [Some(false), None] {
+        let fixture = Fixture::new("no-offer");
+        let config = config_with_fallbacks(&fixture, &[("text-only", images)]);
+
+        let error = ask_refused(&fixture, &config, vec![fixture.red()])
+            .expect_err("there is nothing to offer");
+
+        assert!(
+            matches!(
+                &error,
+                ClientError::Provider(workspace_engine::ProviderRefusal::QuotaExhausted, message)
+                    if message == "quota used up"
+            ),
+            "{error}"
+        );
+        assert!(fixture.audit("provider_fallback_offered").is_empty());
+        let refusal = &fixture.audit("provider_refusal")[0];
+        let store = &fixture.engine().session_store;
+        let task = store
+            .read_tasks(&refusal["sessionId"])
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(task.status, TaskStatus::Failed);
+    }
+}
+
+#[test]
+fn a_turn_with_images_is_offered_the_first_fallback_that_accepts_them() {
+    let fixture = Fixture::new("skips");
+    let config = config_with_fallbacks(
+        &fixture,
+        &[("text-only", Some(false)), ("sees", Some(true))],
+    );
+
+    let with_image = ask_refused(&fixture, &config, vec![fixture.red()]).unwrap();
+    let offer = with_image.fallback_proposal.expect("one accepts images");
+    assert_eq!(offer.fallback_provider, "sees");
+    assert_eq!(offer.fallback_model, "sees-model");
+
+    let text = ask_refused(&fixture, &config, Vec::new()).unwrap();
+    let offer = text.fallback_proposal.expect("any provider can take text");
+    assert_eq!(offer.fallback_provider, "text-only");
+}
+
+/// The offer waits for the user, and the settings can change meanwhile, so the
+/// approval is checked again.
+#[test]
+fn a_fallback_that_stopped_accepting_images_fails_the_turn() {
+    let fixture = Fixture::new("fallback");
+    let mut config = config_with_fallbacks(&fixture, &[("other", Some(true))]);
+    let paused = ask_refused(&fixture, &config, vec![fixture.red()]).unwrap();
     let offer = paused.fallback_proposal.expect("another provider exists");
 
-    config.model_provider = "text-only".to_string();
+    config.model_provider = "other".to_string();
+    config.model_name = offer.fallback_model.clone();
+    config
+        .model_providers
+        .last_mut()
+        .unwrap()
+        .supports_image_input = Some(false);
     let (result, _) = fixture.drive(&config, vec![answer("never")], |engine, adapter, sink| {
         engine.chat_orchestrator.resume_after_fallback_decision(
             &offer.id,
@@ -436,7 +505,7 @@ fn a_fallback_to_a_model_without_image_support_fails_the_turn() {
         )
     });
     let error = result.expect_err("the turn fails").to_string();
-    assert!(error.contains("Text only is configured not to"), "{error}");
+    assert!(error.contains("other is configured not to"), "{error}");
     assert!(fixture.sent().is_empty(), "nothing was sent");
     let store = &fixture.engine().session_store;
     let task = store.read_tasks(&paused.session.id).unwrap().pop().unwrap();

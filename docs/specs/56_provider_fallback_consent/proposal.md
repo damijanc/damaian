@@ -140,7 +140,10 @@ fallback candidate (`Config::fallback_provider_for`) is a provider in
   paused turn's messages were built for that contract and may already carry
   native tool calls;
 - for quota exhaustion, also has an `api_key_env` different from the active
-  one (requirement 7): two provider ids reading one key are one account.
+  one (requirement 7): two provider ids reading one key are one account;
+- while the turn's messages carry images, accepts images for the model it would
+  answer with ([spec 54](../54_image_input/proposal.md) §5.7), because approving
+  any other could only fail the turn.
 
 The first match in configuration order is offered.
 

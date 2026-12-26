@@ -392,6 +392,7 @@ fn a_rework_runs_in_its_patch_session_lane_and_a_busy_lane_refuses_it() {
         query: HashMap::new(),
         headers: HashMap::new(),
         body: format!("repo=x&patch_id={patch_id}&session_id=session_on_screen"),
+        upload: Vec::new(),
     };
     assert_eq!(
         route_class(routes::Route::PatchRework, &request),

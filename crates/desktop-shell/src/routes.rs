@@ -17,6 +17,11 @@ pub(crate) enum Route {
     XtermCss,
     Bootstrap,
     WebDiagnosticArtifact,
+    Image,
+    ImageUpload,
+    ImageFromPath,
+    ImageFromDiagnostic,
+    ImagePermission,
     Config,
     GetConfigFile,
     EffectivePolicy,
@@ -104,6 +109,7 @@ pub(crate) enum Route {
     ProposeEdit,
     ApplyPatch,
     PatchRework,
+    PatchReview,
     RollbackPatch,
     RejectPatchFiles,
     RejectPatch,
@@ -162,6 +168,15 @@ pub(crate) const ROUTES: &[(&str, &str, Route)] = &[
         "/api/web-diagnostic-artifact",
         Route::WebDiagnosticArtifact,
     ),
+    ("GET", "/api/image", Route::Image),
+    ("POST", "/api/image", Route::ImageUpload),
+    ("POST", "/api/image-from-path", Route::ImageFromPath),
+    (
+        "POST",
+        "/api/image-from-diagnostic",
+        Route::ImageFromDiagnostic,
+    ),
+    ("GET", "/api/image-permission", Route::ImagePermission),
     ("GET", "/api/config", Route::Config),
     ("GET", "/api/config-file", Route::GetConfigFile),
     ("GET", "/api/effective-policy", Route::EffectivePolicy),
@@ -329,6 +344,7 @@ pub(crate) const ROUTES: &[(&str, &str, Route)] = &[
     ("POST", "/api/propose-edit", Route::ProposeEdit),
     ("POST", "/api/apply-patch", Route::ApplyPatch),
     ("POST", "/api/patch-rework", Route::PatchRework),
+    ("GET", "/api/patch-review", Route::PatchReview),
     ("POST", "/api/rollback-patch", Route::RollbackPatch),
     ("POST", "/api/reject-patch-files", Route::RejectPatchFiles),
     ("POST", "/api/reject-patch", Route::RejectPatch),
@@ -464,6 +480,13 @@ impl Route {
             | Route::XtermCss
             | Route::Bootstrap
             | Route::WebDiagnosticArtifact
+            // Spec 54: storing an image starts nothing; the turn that names it
+            // is the session's work.
+            | Route::Image
+            | Route::ImageUpload
+            | Route::ImageFromPath
+            | Route::ImageFromDiagnostic
+            | Route::ImagePermission
             | Route::Config
             | Route::GetConfigFile
             | Route::EffectivePolicy
@@ -502,6 +525,8 @@ impl Route {
             | Route::Recovery
             // Reads one waiting task's card; writes nothing.
             | Route::PendingCard
+            // Reads one stored patch and its states; writes nothing (spec 120).
+            | Route::PatchReview
             | Route::Checkpoints
             | Route::Session
             | Route::SessionCreate
@@ -714,6 +739,7 @@ mod tests {
             "/api/session-work-cancel",
             "/api/session-note",
             "/api/pending-card",
+            "/api/patch-review",
         ] {
             assert!(!session_work.contains(ui), "{ui} must stay a UI route");
         }

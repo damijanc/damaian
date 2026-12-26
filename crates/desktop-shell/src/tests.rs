@@ -1968,17 +1968,20 @@ fn the_plan_card_asks_one_decision_at_a_time() {
     assert!(row.contains("onHanded?.(started)"), "{row}");
 
     let proposals = app_js_function("appendProposals");
-    assert!(!proposals.contains("patchCard.prepend("), "{proposals}");
-    assert!(proposals.contains("patchCard.hidden = true"), "{proposals}");
+    assert!(!proposals.contains("review.line.prepend("), "{proposals}");
     assert!(
-        proposals.contains("steps.append(suggestionCard, patchCard)"),
-        "the suggestion precedes the patch card: {proposals}"
+        proposals.contains("review.line.hidden = true"),
+        "{proposals}"
+    );
+    assert!(
+        proposals.contains("steps.append(suggestionCard, review.line)"),
+        "the suggestion precedes the patch's line: {proposals}"
     );
     assert!(proposals.contains("onContinue: showPatch"), "{proposals}");
     assert!(proposals.contains("onHanded: showPatch"), "{proposals}");
     assert!(
-        proposals.contains("place(\"patchProposal\", patchCard, steps)"),
-        "the patch card stays the pending decision's card: {proposals}"
+        proposals.contains("place(\"patchProposal\", review.line, steps)"),
+        "the patch's line stays the pending decision's card: {proposals}"
     );
     let css = include_str!("../static/style.css");
     assert!(css.contains(".worker-suggestion-steps > [hidden]"), "{css}");
@@ -2914,28 +2917,36 @@ fn terminal_panel_has_a_persisted_resize_handle() {
     );
 }
 
-/// Observation 99: a patch card with no pending file is a record, not a
-/// decision. It drops Apply and Reject instead of offering "Apply 0".
+/// Observation 99: a patch with no pending file is a record, not a decision.
+/// The review drops its footer, and its line says what was decided, instead of
+/// offering "Apply 0".
 #[test]
 fn app_js_settles_a_patch_card_with_no_pending_file() {
-    let preview = app_js_function("createPatchPreview");
+    let review = app_js_function("createPatchReview");
     assert!(
-        preview
-            .contains(r#"const settled = !state.files.some((file) => file.state === "pending");"#),
-        "{preview}"
+        review.contains(r#"return !state.files.some((file) => file.state === "pending");"#),
+        "{review}"
     );
-    assert!(preview.contains("actions.hidden = settled;"));
-    assert!(preview.contains(r#"wrapper.classList.toggle("settled", settled);"#));
-    assert!(!preview.contains("No patch files left to review."));
-    assert!(super::STYLE_CSS.contains(".patch-actions[hidden] {\n  display: none;"));
+    assert!(
+        review.contains("footer.hidden = isSettled() && !shown.length;"),
+        "{review}"
+    );
+    assert!(
+        review.contains("lineText.textContent = `Patch decided · ${decidedText()}`;"),
+        "{review}"
+    );
+    assert!(!review.contains("No patch files left to review."));
+    assert!(super::STYLE_CSS.contains(
+        ".review-panel-footer[hidden],\n.review-panel-notices[hidden] {\n  display: none;"
+    ));
 }
 
-/// Spec 115 acceptance 6: on `patch_stale` the card shows the stale notice,
-/// settles the pending decision and starts the rework, instead of toasting
-/// the raw "Target file changed…" message.
+/// Spec 115 acceptance 6: on `patch_stale` the review shows the stale notice,
+/// settles the pending decision and starts the rework, instead of showing the
+/// raw "Target file changed…" message.
 #[test]
 fn app_js_shows_a_stale_patch_and_starts_its_rework() {
-    let preview = app_js_function("createPatchPreview");
+    let preview = app_js_function("createPatchReview");
     let catch = &preview[preview
         .find("async function runApply")
         .expect("the card applies through runApply")..];
@@ -2943,17 +2954,17 @@ fn app_js_shows_a_stale_patch_and_starts_its_rework() {
     let stale = catch
         .find(r#"error.payload?.code === "patch_stale""#)
         .expect("runApply branches on the typed refusal");
-    let toast = catch
-        .find("toast(error.message)")
-        .expect("other errors toast");
+    let shown = catch
+        .find(r#"showError("The patch could not be applied", error.message)"#)
+        .expect("other errors are said in the footer");
     assert!(
-        stale < toast,
-        "a stale patch is handled before the toast: {catch}"
+        stale < shown,
+        "a stale patch is handled before the error: {catch}"
     );
     assert!(
-        catch[stale..toast].contains("showStale(error.payload.staleFiles || []);")
-            && catch[stale..toast].contains("return;"),
-        "the stale branch returns without toasting: {catch}"
+        catch[stale..shown].contains("showStale(error.payload.staleFiles || []);")
+            && catch[stale..shown].contains("return;"),
+        "the stale branch returns without the error: {catch}"
     );
 
     let show = &preview[preview
@@ -2963,8 +2974,7 @@ fn app_js_shows_a_stale_patch_and_starts_its_rework() {
     for needle in [
         "state.superseded = staleFiles;",
         "createStaleNotice(staleFiles)",
-        "settlePendingDecision(wrapper);",
-        "actions.remove();",
+        "settlePendingDecision(review.card);",
         ".then(requestRework);",
     ] {
         assert!(show.contains(needle), "showStale lacks {needle}: {show}");
@@ -2972,6 +2982,18 @@ fn app_js_shows_a_stale_patch_and_starts_its_rework() {
     assert!(
         preview.contains(r#"meta.textContent = "Changed since — reworked";"#),
         "{preview}"
+    );
+    // No Apply and no Reject once it is stale: the footer's first branch.
+    let footer = &preview[preview
+        .find("function renderFooter()")
+        .expect("the review draws its footer")..];
+    let stale_branch = &footer[footer
+        .find("if (state.superseded) {")
+        .expect("a stale branch")..];
+    let stale_branch = &stale_branch[..stale_branch.find("} else").unwrap()];
+    assert!(
+        !stale_branch.contains("applyButton") && !stale_branch.contains("rejectButton"),
+        "{stale_branch}"
     );
 
     let rework = &preview[preview
@@ -3003,7 +3025,7 @@ fn app_js_shows_a_stale_patch_and_starts_its_rework() {
         "{rework}"
     );
     assert!(
-        preview.contains(r#"retry.textContent = "Rework now";"#),
+        preview.contains(r#"footerButton("Rework now", "btn-sm btn-primary""#),
         "{preview}"
     );
 
@@ -3046,7 +3068,7 @@ fn app_js_settles_a_reattached_patch_when_it_is_superseded_or_resolved() {
         "an inner card settles the recovery card around it: {settle}"
     );
 
-    let preview = app_js_function("createPatchPreview");
+    let preview = app_js_function("createPatchReview");
     let show = &preview[preview
         .find("function showStale(")
         .expect("the card has a stale state")..];
@@ -3319,7 +3341,7 @@ fn app_js_keeps_a_spent_decision_decided_when_its_turn_fails() {
     assert_eq!(command.matches("restoreActions();").count(), 1, "{command}");
 }
 
-fn app_js_function(name: &str) -> &'static str {
+pub(super) fn app_js_function(name: &str) -> &'static str {
     let app = super::APP_JS;
     let start = app
         .find(&format!("\nfunction {name}("))
@@ -3590,7 +3612,7 @@ fn app_js_places_every_pending_decision_kind_above_the_composer() {
     for kind in kinds {
         let (field, create) = match kind {
             Kind::Question => ("questionProposal", "createQuestionCard"),
-            Kind::Patch => ("patchProposal", "createPatchPreview"),
+            Kind::Patch => ("patchProposal", "createPatchReview"),
             Kind::Checks => ("checkBatch", "createCheckBatchCard"),
             Kind::Command => ("commandProposal", "createCommandApprovalPreview"),
             Kind::RoundBudget => ("roundBudgetProposal", "createRoundBudgetOffer"),
@@ -3633,10 +3655,10 @@ fn app_js_places_every_pending_decision_kind_above_the_composer() {
         "{set}"
     );
     assert!(set.contains("observeStatusHome(home)"), "{set}");
-    let patch = app_js_function("createPatchPreview");
+    let patch = app_js_function("createPatchReview");
     assert!(
         patch.contains("actions.dataset.decisionControls"),
-        "the patch card marks Apply and Reject as its controls"
+        "a review inside the conversation marks Apply and Reject as its controls"
     );
     let focus = app_js_function("focusPendingDecision");
     assert!(
@@ -4213,7 +4235,7 @@ fn due_session(repo: &std::path::Path, changes: &[(&str, &str)]) -> String {
     session.id
 }
 
-fn temp_shell_repo(name: &str) -> std::path::PathBuf {
+pub(super) fn temp_shell_repo(name: &str) -> std::path::PathBuf {
     let repo = std::env::temp_dir().join(format!(
         "damaian-{name}-{}",
         SystemTime::now()
@@ -4700,10 +4722,10 @@ fn the_shared_patch_payload_carries_the_engine_repair_scope() {
 #[test]
 fn the_patch_card_renders_only_engine_repair_scope_facts() {
     let card = super::APP_JS
-        .split("function createPatchPreview(")
+        .split("function createPatchReview(")
         .nth(1)
         .and_then(|rest| rest.split("\nfunction ").next())
-        .expect("the patch preview");
+        .expect("the patch review");
     let without_comments = |text: &str| {
         text.lines()
             .filter(|line| !line.trim_start().starts_with("//"))
@@ -5289,6 +5311,7 @@ fn serves_the_ui_for_manual_inspection() {
     fs::create_dir_all(&repo).unwrap();
     fs::write(repo.join("upload.rs"), "fn upload() {\n    todo!()\n}\n").unwrap();
     fs::write(repo.join("retry.rs"), "// no retry yet\n").unwrap();
+    super::review_panel_tests::write_inspection_files(&repo);
 
     let repo_arg = repo.to_string_lossy().to_string();
     let engine = engine_for_repo(&repo_arg).expect("engine");
@@ -5574,6 +5597,10 @@ fn serves_the_ui_for_manual_inspection() {
     println!(
         "  MCP server session (spec 52: hidden until \"Show MCP server sessions\", then read-only) = {}",
         mcp_server_session.id
+    );
+    println!(
+        "  review panel (spec 120): send \"scenario: long\", \"scenario: two\", \"scenario: secret\" or \"scenario: command\" with provider openai and model {}",
+        super::review_panel_tests::INSPECTION_MODEL
     );
     println!("  delivery repo (spec 37: asks for the base; fake gh) = {delivery_repo}");
     println!("  delivery session = {delivery_session}");
@@ -6332,7 +6359,7 @@ fn legacy_web_diagnostic_session(
 /// Writes a real 160×90 PNG, a stand-in page with an `accent`-coloured
 /// banner, so the thumbnails have something to show. Stored (uncompressed)
 /// deflate keeps it free of an image dependency.
-fn write_inspection_png(path: &std::path::Path, accent: [u8; 3]) {
+pub(super) fn write_inspection_png(path: &std::path::Path, accent: [u8; 3]) {
     const WIDTH: u32 = 160;
     const HEIGHT: u32 = 90;
     let mut pixels = Vec::new();
@@ -9568,6 +9595,7 @@ fn test_request(path: &str, headers: &[(&str, &str)]) -> Request {
             .map(|(key, value)| (key.to_ascii_lowercase(), value.to_string()))
             .collect(),
         body: String::new(),
+        upload: Vec::new(),
     }
 }
 

@@ -480,6 +480,167 @@ pub struct PatchFileDecision {
     pub accepted_hunks: BTreeMap<String, Vec<String>>,
 }
 
+/// Files of an applied patch that were put back as they were (spec 120 §5.4).
+///
+/// The audit log has always recorded a rollback, but it can be switched off,
+/// so a reloaded conversation could not tell a rolled back file from an
+/// applied one. `paths` holds the restored and the deleted files alike: both
+/// are as they were before the patch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchRolledBack {
+    pub task_id: String,
+    pub patch_id: String,
+    pub paths: Vec<String>,
+}
+
+/// What became of one file of a patch (spec 120 requirement 13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PatchFileState {
+    /// Not decided, and the user is still being asked.
+    Pending,
+    Applied,
+    Rejected,
+    RolledBack,
+    /// Never decided: the patch went stale and was replaced (spec 115).
+    Superseded,
+    /// Never decided, and no longer asked: a newer decision replaced the
+    /// patch's (spec 113).
+    Undecided,
+}
+
+/// One file of a patch with its state, as [`PatchEvents::file_states`] folds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchFileReview {
+    pub path: String,
+    pub state: PatchFileState,
+    /// The hunks an apply took, kept after a rollback. Empty means "not
+    /// recorded", which a caller must not read as "no hunks"; it is always
+    /// empty for a file that was never applied.
+    pub accepted_hunks: Vec<String>,
+}
+
+/// One session event that decides something about a patch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PatchEvent {
+    Decided(PatchFileDecision),
+    Superseded(PatchSuperseded),
+    RolledBack(PatchRolledBack),
+}
+
+impl PatchEvent {
+    fn patch_id(&self) -> &str {
+        match self {
+            Self::Decided(event) => &event.patch_id,
+            Self::Superseded(event) => &event.patch_id,
+            Self::RolledBack(event) => &event.patch_id,
+        }
+    }
+
+    fn task_id(&self) -> &str {
+        match self {
+            Self::Decided(event) => &event.task_id,
+            Self::Superseded(event) => &event.task_id,
+            Self::RolledBack(event) => &event.task_id,
+        }
+    }
+
+    fn paths(&self) -> &[String] {
+        match self {
+            Self::Decided(event) => &event.paths,
+            Self::Superseded(event) => &event.paths,
+            Self::RolledBack(event) => &event.paths,
+        }
+    }
+}
+
+/// Everything one session's log says about its patches, read in one pass by
+/// [`SessionStore::read_patch_events`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PatchEvents {
+    events: Vec<PatchEvent>,
+    /// The patches a task of the session is still waiting on.
+    pending: BTreeSet<String>,
+}
+
+impl PatchEvents {
+    /// Every patch with at least one event, as `(patch id, task id)`, in the
+    /// order of each one's first event.
+    pub fn patches(&self) -> Vec<(&str, &str)> {
+        let mut seen = BTreeSet::new();
+        self.events
+            .iter()
+            .filter(|event| seen.insert(event.patch_id()))
+            .map(|event| (event.patch_id(), event.task_id()))
+            .collect()
+    }
+
+    /// The state of each file of one patch. A file's last event wins.
+    ///
+    /// `paths` is the stored patch's file list. The events alone cannot
+    /// replace it: `patch_superseded` names only the stale files, and a file
+    /// nobody decided is in no event. `None` is for a patch that can no longer
+    /// be read, and leaves the files the events name.
+    pub fn file_states(&self, patch_id: &str, paths: Option<&[String]>) -> Vec<PatchFileReview> {
+        let events = self
+            .events
+            .iter()
+            .filter(|event| event.patch_id() == patch_id)
+            .collect::<Vec<_>>();
+        let undecided = if self.pending.contains(patch_id) {
+            PatchFileState::Pending
+        } else {
+            PatchFileState::Undecided
+        };
+        let paths = paths.map(<[String]>::to_vec).unwrap_or_else(|| {
+            let mut seen = BTreeSet::new();
+            events
+                .iter()
+                .flat_map(|event| event.paths())
+                .filter(|path| seen.insert(path.as_str()))
+                .cloned()
+                .collect()
+        });
+        paths
+            .into_iter()
+            .map(|path| {
+                let mut state = None;
+                let mut accepted_hunks = Vec::new();
+                for event in &events {
+                    match event {
+                        // It ends the whole patch, so it reaches the files it
+                        // does not name, but no file that was decided before.
+                        PatchEvent::Superseded(_) => {
+                            state.get_or_insert(PatchFileState::Superseded);
+                        }
+                        _ if !event.paths().contains(&path) => {}
+                        PatchEvent::Decided(decision) if decision.applied => {
+                            state = Some(PatchFileState::Applied);
+                            accepted_hunks = decision
+                                .accepted_hunks
+                                .get(&path)
+                                .cloned()
+                                .unwrap_or_default();
+                        }
+                        PatchEvent::Decided(_) => {
+                            state = Some(PatchFileState::Rejected);
+                            accepted_hunks.clear();
+                        }
+                        PatchEvent::RolledBack(_) => state = Some(PatchFileState::RolledBack),
+                    }
+                }
+                PatchFileReview {
+                    path,
+                    state: state.unwrap_or(undecided),
+                    accepted_hunks,
+                }
+            })
+            .collect()
+    }
+}
+
 /// One `commit_created` event, as the change timeline reads it. The commit
 /// SHA and prepare id are for display and inspection; `paths` is what removes
 /// those files from the commit's candidate set.
@@ -4330,6 +4491,65 @@ impl SessionStore {
             .collect())
     }
 
+    /// Appends the record that files of an applied patch were rolled back.
+    pub fn append_patch_rolled_back(
+        &self,
+        session_id: &str,
+        event: &PatchRolledBack,
+    ) -> Result<()> {
+        let payload = serde_json::to_string(event).map_err(|error| {
+            crate::error::ClientError::Io(format!("patch rollback serialization: {error}"))
+        })?;
+        self.append_session_event(session_id, "patch_rolled_back", &payload)
+    }
+
+    /// Every event of the session that decided something about a patch, and
+    /// the patches a task still waits on.
+    pub fn read_patch_events(&self, session_id: &str) -> Result<PatchEvents> {
+        let Ok(content) = fs::read_to_string(self.session_log_path(session_id)) else {
+            return Ok(PatchEvents::default());
+        };
+        let mut events = Vec::new();
+        // Each task's newest status event decides what it waits on, as in
+        // `pending_approval_for`: one without a link clears an earlier one.
+        let mut waiting: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for event in active_events(&content) {
+            match event.event_type.as_str() {
+                "patch_file_decided" => {
+                    events.extend(serde_json::from_value(event.payload).map(PatchEvent::Decided));
+                }
+                "patch_superseded" => {
+                    events
+                        .extend(serde_json::from_value(event.payload).map(PatchEvent::Superseded));
+                }
+                "patch_rolled_back" => {
+                    events
+                        .extend(serde_json::from_value(event.payload).map(PatchEvent::RolledBack));
+                }
+                "task_status_updated" => {
+                    let task = event.payload.get("task").unwrap_or(&event.payload);
+                    let Some(task_id) = task.get("id").and_then(|id| id.as_str()) else {
+                        continue;
+                    };
+                    let patch_id = event
+                        .payload
+                        .get("pendingApproval")
+                        .filter(|pending| {
+                            pending.get("kind").and_then(|kind| kind.as_str()) == Some("patch")
+                        })
+                        .and_then(|pending| pending.get("proposalId")?.as_str())
+                        .map(str::to_string);
+                    waiting.insert(task_id.to_string(), patch_id);
+                }
+                _ => {}
+            }
+        }
+        Ok(PatchEvents {
+            events,
+            pending: waiting.into_values().flatten().collect(),
+        })
+    }
+
     /// Records the line a reloaded conversation shows for `task_id` instead of
     /// its request (see [`TurnNotice`]).
     pub fn append_turn_notice(&self, session_id: &str, notice: &TurnNotice) -> Result<()> {
@@ -8074,5 +8294,259 @@ mod tests {
             .unwrap();
 
         assert!(store.context_pins(&session.id).unwrap().is_empty());
+    }
+
+    fn decided(paths: &[&str], applied: bool, hunks: &[(&str, &[&str])]) -> PatchFileDecision {
+        PatchFileDecision {
+            task_id: "task_1".to_string(),
+            patch_id: "patch_1".to_string(),
+            paths: paths.iter().map(|path| path.to_string()).collect(),
+            applied,
+            applied_hashes: BTreeMap::new(),
+            accepted_hunks: hunks
+                .iter()
+                .map(|(path, ids)| {
+                    (
+                        path.to_string(),
+                        ids.iter().map(|id| id.to_string()).collect(),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn superseded(paths: &[&str]) -> PatchSuperseded {
+        PatchSuperseded {
+            task_id: "task_1".to_string(),
+            patch_id: "patch_1".to_string(),
+            paths: paths.iter().map(|path| path.to_string()).collect(),
+            files: Vec::new(),
+        }
+    }
+
+    fn rolled_back(paths: &[&str]) -> PatchRolledBack {
+        PatchRolledBack {
+            task_id: "task_1".to_string(),
+            patch_id: "patch_1".to_string(),
+            paths: paths.iter().map(|path| path.to_string()).collect(),
+        }
+    }
+
+    /// `patch_1`'s per-file states as `(path, state)`, for a patch of `paths`.
+    fn patch_states(
+        store: &SessionStore,
+        session_id: &str,
+        paths: Option<&[&str]>,
+    ) -> Vec<(String, PatchFileState)> {
+        let paths = paths.map(|paths| {
+            paths
+                .iter()
+                .map(|path| path.to_string())
+                .collect::<Vec<_>>()
+        });
+        store
+            .read_patch_events(session_id)
+            .unwrap()
+            .file_states("patch_1", paths.as_deref())
+            .into_iter()
+            .map(|file| (file.path, file.state))
+            .collect()
+    }
+
+    fn states(expected: &[(&str, PatchFileState)]) -> Vec<(String, PatchFileState)> {
+        expected
+            .iter()
+            .map(|(path, state)| (path.to_string(), *state))
+            .collect()
+    }
+
+    #[test]
+    fn a_patch_folds_to_its_applied_and_rejected_files() {
+        let store = SessionStore::new(temp_data_dir("patch-fold-mixed"));
+        let session = store.create_session("repo_1", "Patch").unwrap();
+        store
+            .append_patch_file_decision(
+                &session.id,
+                &decided(&["a.rs"], true, &[("a.rs", &["hunk_0", "hunk_2"])]),
+            )
+            .unwrap();
+        store
+            .append_patch_file_decision(&session.id, &decided(&["b.rs"], false, &[]))
+            .unwrap();
+
+        let files = store
+            .read_patch_events(&session.id)
+            .unwrap()
+            .file_states("patch_1", Some(&["a.rs".to_string(), "b.rs".to_string()]));
+        assert_eq!(
+            files,
+            vec![
+                PatchFileReview {
+                    path: "a.rs".to_string(),
+                    state: PatchFileState::Applied,
+                    accepted_hunks: vec!["hunk_0".to_string(), "hunk_2".to_string()],
+                },
+                PatchFileReview {
+                    path: "b.rs".to_string(),
+                    state: PatchFileState::Rejected,
+                    accepted_hunks: Vec::new(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_file_without_an_event_is_pending_only_while_its_patch_is_the_pending_decision() {
+        let store = SessionStore::new(temp_data_dir("patch-fold-pending"));
+        let session = store.create_session("repo_1", "Patch").unwrap();
+        let task = store
+            .create_task(&session.id, "Edit", "mock", "mock")
+            .unwrap();
+        store
+            .await_approval(
+                &task,
+                &PendingApprovalRef {
+                    kind: "patch".to_string(),
+                    proposal_id: "patch_1".to_string(),
+                },
+            )
+            .unwrap();
+        store
+            .append_patch_file_decision(&session.id, &decided(&["a.rs"], true, &[]))
+            .unwrap();
+        let paths: Option<&[&str]> = Some(&["a.rs", "b.rs"]);
+        assert_eq!(
+            patch_states(&store, &session.id, paths),
+            states(&[
+                ("a.rs", PatchFileState::Applied),
+                ("b.rs", PatchFileState::Pending),
+            ])
+        );
+
+        // A newer decision cancels the older task (spec 113), which clears the
+        // link: nobody was ever asked about b.rs again.
+        store
+            .update_task_status(&task, TaskStatus::Cancelled, None)
+            .unwrap();
+        assert_eq!(
+            patch_states(&store, &session.id, paths),
+            states(&[
+                ("a.rs", PatchFileState::Applied),
+                ("b.rs", PatchFileState::Undecided),
+            ])
+        );
+    }
+
+    #[test]
+    fn the_last_event_of_a_patch_file_wins() {
+        let store = SessionStore::new(temp_data_dir("patch-fold-last"));
+        let session = store.create_session("repo_1", "Patch").unwrap();
+        let apply = decided(
+            &["a.rs", "b.rs"],
+            true,
+            &[("a.rs", &["hunk_1"]), ("b.rs", &["hunk_0"])],
+        );
+        store
+            .append_patch_file_decision(&session.id, &apply)
+            .unwrap();
+        store
+            .append_patch_rolled_back(&session.id, &rolled_back(&["a.rs"]))
+            .unwrap();
+        let paths = ["a.rs".to_string(), "b.rs".to_string()];
+        let files = store
+            .read_patch_events(&session.id)
+            .unwrap()
+            .file_states("patch_1", Some(&paths));
+        assert_eq!(files[0].state, PatchFileState::RolledBack);
+        assert_eq!(
+            files[0].accepted_hunks,
+            vec!["hunk_1".to_string()],
+            "what had been applied is still known after the rollback"
+        );
+        assert_eq!(files[1].state, PatchFileState::Applied);
+
+        store
+            .append_patch_file_decision(
+                &session.id,
+                &decided(&["a.rs"], true, &[("a.rs", &["hunk_0"])]),
+            )
+            .unwrap();
+        let files = store
+            .read_patch_events(&session.id)
+            .unwrap()
+            .file_states("patch_1", Some(&paths));
+        assert_eq!(files[0].state, PatchFileState::Applied);
+        assert_eq!(files[0].accepted_hunks, vec!["hunk_0".to_string()]);
+    }
+
+    /// The event names only the stale files, but the whole patch was replaced:
+    /// a file left unticked is superseded too. One decided before keeps its
+    /// decision, even when the event names it.
+    #[test]
+    fn a_superseded_patch_marks_every_file_without_an_earlier_decision() {
+        let store = SessionStore::new(temp_data_dir("patch-fold-superseded"));
+        let session = store.create_session("repo_1", "Patch").unwrap();
+        store
+            .append_patch_file_decision(&session.id, &decided(&["a.rs"], true, &[]))
+            .unwrap();
+        store
+            .append_patch_superseded(&session.id, &superseded(&["a.rs", "b.rs"]))
+            .unwrap();
+        assert_eq!(
+            patch_states(&store, &session.id, Some(&["a.rs", "b.rs", "unticked.rs"])),
+            states(&[
+                ("a.rs", PatchFileState::Applied),
+                ("b.rs", PatchFileState::Superseded),
+                ("unticked.rs", PatchFileState::Superseded),
+            ])
+        );
+    }
+
+    /// A decision written before spec 35 has no accepted hunks. That reads as
+    /// "not recorded", so the file is applied and no hunk is named.
+    #[test]
+    fn an_old_patch_decision_without_accepted_hunks_is_applied_with_none_recorded() {
+        let store = SessionStore::new(temp_data_dir("patch-fold-old"));
+        let session = store.create_session("repo_1", "Patch").unwrap();
+        store
+            .append_session_event(
+                &session.id,
+                "patch_file_decided",
+                r#"{"taskId":"task_1","patchId":"patch_1","paths":["a.rs"],"applied":true}"#,
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .read_patch_events(&session.id)
+                .unwrap()
+                .file_states("patch_1", Some(&["a.rs".to_string()])),
+            vec![PatchFileReview {
+                path: "a.rs".to_string(),
+                state: PatchFileState::Applied,
+                accepted_hunks: Vec::new(),
+            }]
+        );
+    }
+
+    /// Without the stored patch its file list is unknown, so the events' own
+    /// paths are what is left to show.
+    #[test]
+    fn a_patch_that_cannot_be_read_folds_to_the_paths_its_events_name() {
+        let store = SessionStore::new(temp_data_dir("patch-fold-unreadable"));
+        let session = store.create_session("repo_1", "Patch").unwrap();
+        store
+            .append_patch_file_decision(&session.id, &decided(&["b.rs", "a.rs"], true, &[]))
+            .unwrap();
+        store
+            .append_patch_superseded(&session.id, &superseded(&["c.rs"]))
+            .unwrap();
+        assert_eq!(
+            patch_states(&store, &session.id, None),
+            states(&[
+                ("b.rs", PatchFileState::Applied),
+                ("a.rs", PatchFileState::Applied),
+                ("c.rs", PatchFileState::Superseded),
+            ])
+        );
     }
 }

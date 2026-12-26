@@ -2,6 +2,8 @@
 //! server-sent events, CORS and the API token.
 
 use super::*;
+use std::net::Shutdown;
+use std::time::Instant;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Request {
@@ -10,6 +12,9 @@ pub(crate) struct Request {
     pub(crate) query: HashMap<String, String>,
     pub(crate) headers: HashMap<String, String>,
     pub(crate) body: String,
+    /// The raw body of `POST /api/image`, the one route whose body is not
+    /// text. Empty for every other route.
+    pub(crate) upload: Vec<u8>,
 }
 
 impl Request {
@@ -24,7 +29,48 @@ impl Request {
     }
 }
 
-pub(crate) fn read_request(stream: &mut TcpStream) -> Result<Request, String> {
+/// A request's body before it has been read, so a route can refuse it by its
+/// declared length.
+pub(crate) struct UnreadBody {
+    /// What arrived together with the head.
+    buffered: Vec<u8>,
+    length: usize,
+}
+
+impl UnreadBody {
+    pub(crate) fn length(&self) -> usize {
+        self.length
+    }
+
+    /// The body, or what arrived of it when the client closed early.
+    pub(crate) fn read(self, stream: &mut TcpStream) -> Result<Vec<u8>, String> {
+        let mut body = self.buffered;
+        let mut temp = [0_u8; 8192];
+        while body.len() < self.length {
+            let read = stream.read(&mut temp).map_err(|error| error.to_string())?;
+            if read == 0 {
+                break;
+            }
+            body.extend_from_slice(&temp[..read]);
+        }
+        body.truncate(self.length);
+        Ok(body)
+    }
+}
+
+/// Ends a connection whose body was refused unread. Closing with unread bytes
+/// resets the connection, and a client still sending would see that instead of
+/// the answer, so what arrives in the next moments is discarded first.
+pub(crate) fn discard_unread_body(stream: &mut TcpStream) {
+    let _ = stream.shutdown(Shutdown::Write);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut temp = [0_u8; 8192];
+    while Instant::now() < deadline && matches!(stream.read(&mut temp), Ok(read) if read > 0) {}
+}
+
+/// Reads up to the end of the headers. The request's body is still empty.
+pub(crate) fn read_request_head(stream: &mut TcpStream) -> Result<(Request, UnreadBody), String> {
     let mut buffer = Vec::new();
     let mut temp = [0_u8; 8192];
     loop {
@@ -62,27 +108,21 @@ pub(crate) fn read_request(stream: &mut TcpStream) -> Result<Request, String> {
         .get("content-length")
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(0);
-    while buffer.len() < header_end + content_length {
-        let read = stream.read(&mut temp).map_err(|error| error.to_string())?;
-        if read == 0 {
-            break;
-        }
-        buffer.extend_from_slice(&temp[..read]);
-    }
 
     let (path, query) = split_path_query(parts[1]);
-    let body = String::from_utf8_lossy(
-        &buffer
-            [header_end..header_end + content_length.min(buffer.len().saturating_sub(header_end))],
-    )
-    .to_string();
-    Ok(Request {
+    let request = Request {
         method: parts[0].to_string(),
         path,
         query,
         headers,
-        body,
-    })
+        body: String::new(),
+        upload: Vec::new(),
+    };
+    let body = UnreadBody {
+        buffered: buffer.split_off(header_end),
+        length: content_length,
+    };
+    Ok((request, body))
 }
 
 fn split_path_query(raw: &str) -> (String, HashMap<String, String>) {
@@ -275,6 +315,8 @@ pub(crate) fn status_text(status: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         409 => "Conflict",
+        413 => "Content Too Large",
+        415 => "Unsupported Media Type",
         500 => "Internal Server Error",
         _ => "OK",
     }

@@ -8035,6 +8035,7 @@ function clearSessionList() {
 
 function clearChat() {
   stopWorkerView();
+  leavePatchReview(null);
   currentSessionOrigin = "user";
   currentSessionTitle = "";
   syncMcpServerSessionView();
@@ -11784,6 +11785,7 @@ function openWorkersBoard() {
   workersBoardSignature = "";
   workersBoardAnsweredAt = 0;
   document.body.classList.add("workers-board-open");
+  leavePatchReview(null);
   $("workers-board").hidden = false;
   renderThreadHeader();
   renderProjectList();
@@ -14853,7 +14855,10 @@ function hunkLineClass(tag) {
   return "context";
 }
 
-function renderHunks(file, onToggle, controlsDisabled = false) {
+// `onToggle(hunk)` runs after a tick, so the counts that depend on single
+// hunks can follow (spec 120 requirement 4). `boxes` collects each hunk's
+// checkbox, for a file tick that moves them all without a redraw.
+function renderHunks(file, onToggle, boxes = new Map()) {
   const view = document.createElement("div");
   view.className = "diff-view";
   if (!file.hunks.length) {
@@ -14861,22 +14866,29 @@ function renderHunks(file, onToggle, controlsDisabled = false) {
   }
 
   file.hunks.forEach((hunk) => {
+    // A change left out of an applied file must not look applied.
+    const leftOut = file.state === "applied" && !hunk.selected;
     const group = document.createElement("div");
-    group.className = "diff-hunk";
+    group.className = leftOut ? "diff-hunk left-out" : "diff-hunk";
 
     const hunkHeader = document.createElement("label");
     hunkHeader.className = "diff-hunk-header diff-line hunk";
-    const checkbox = document.createElement("input");
-    checkbox.type = "checkbox";
-    checkbox.checked = hunk.selected;
-    checkbox.disabled = controlsDisabled || file.state !== "pending";
-    checkbox.addEventListener("change", () => {
-      hunk.selected = checkbox.checked;
-      onToggle?.();
-    });
+    if (file.state === "pending") {
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = hunk.selected;
+      checkbox.dataset.reviewKey = `${file.path}\n${hunk.id}`;
+      checkbox.addEventListener("change", () => {
+        hunk.selected = checkbox.checked;
+        onToggle(hunk);
+      });
+      boxes.set(hunk, checkbox);
+      hunkHeader.append(checkbox);
+    }
     const label = document.createElement("span");
-    label.textContent = `@@ -${hunk.oldStart + 1},${hunk.oldLines} +${hunk.newStart + 1},${hunk.newLines} @@`;
-    hunkHeader.append(checkbox, label);
+    const range = `@@ -${hunk.oldStart + 1},${hunk.oldLines} +${hunk.newStart + 1},${hunk.newLines} @@`;
+    label.textContent = leftOut ? `${range}  not applied` : range;
+    hunkHeader.append(label);
     group.append(hunkHeader);
 
     hunk.lines.forEach((line) => {
@@ -16036,7 +16048,9 @@ function createVerificationOfferCard(due) {
   eyebrow.textContent = "Still waiting for you";
   const headline = document.createElement("p");
   headline.className = "recovery-card-headline";
-  headline.textContent = "A verification was due when Damaian stopped";
+  headline.textContent = due.leftSession
+    ? "The checks of the patch you applied have not run"
+    : "A verification was due when Damaian stopped";
   const note = document.createElement("p");
   note.className = "recovery-card-note";
   note.textContent =
@@ -16087,6 +16101,9 @@ function appendProposals(message, payload, repo) {
     suggestion && suggestion.kind === kind && suggestion.cardId === cardId ? suggestion : null;
   let pendingCard = null;
   let pendingMount = null;
+  // The review that opens once its line is in place (spec 120), unless a
+  // worker suggestion is asked first.
+  let reviewToOpen = null;
   // `mount` is what is shown when it is not the card itself: a patch with a
   // worker suggestion is the suggestion card followed by the patch card, and
   // the patch card stays the pending decision's card.
@@ -16102,37 +16119,40 @@ function appendProposals(message, payload, repo) {
     place("commandProposal", createCommandApprovalPreview(payload.commandProposal, repo));
   }
   if (payload.patchProposal) {
-    const patchCard = createPatchPreview(payload.patchProposal, repo, {
-      // A patch is verified once every file of it is settled. The engine
-      // decides whether anything is due, so an unrelated or all-rejected
-      // patch is a no-op rather than a second run.
-      onResolved: () => {
-        settlePendingDecision(patchCard);
-        startVerification(repo);
+    const review = createPatchReview(payload.patchProposal, repo, {
+      // A patch is verified once every file of it is settled, and only when
+      // the engine says a verification is due for it (spec 120 §5.6): asking
+      // after a wholly rejected patch showed a failed request.
+      onResolved: ({ verificationDue }) => {
+        settlePendingDecision(review.line);
+        if (verificationDue) verifyReviewedPatch(review, payload.taskId || "", repo);
       },
     });
     // Spec 108 D7: one decision at a time. The suggestion is its own card,
-    // asked first; the patch card follows after Continue here, or after a
-    // worker started, so the user can reject the patch here.
+    // asked first; the review follows after Continue here, or after a worker
+    // started, so the user can reject the patch here.
     const patchSuggestion = suggestionFor("patch", payload.patchProposal.patchId);
     if (patchSuggestion) {
       const steps = document.createElement("div");
       steps.className = "worker-suggestion-steps";
       const showPatch = () => {
-        patchCard.hidden = false;
+        review.line.hidden = false;
+        presentPatchReview(review);
+        syncComposerStatus();
       };
-      patchCard.hidden = true;
+      review.line.hidden = true;
       const suggestionCard = createWorkerSuggestion(patchSuggestion, {
         parentTaskId: payload.taskId || "",
-        handedNote: "Reject this patch below if the worker makes the change instead.",
+        handedNote: "Reject this patch in its review if the worker makes the change instead.",
         onContinue: showPatch,
         onHanded: showPatch,
       });
       suggestionCard.classList.add("worker-suggestion-card");
-      steps.append(suggestionCard, patchCard);
-      place("patchProposal", patchCard, steps);
+      steps.append(suggestionCard, review.line);
+      place("patchProposal", review.line, steps);
     } else {
-      place("patchProposal", patchCard);
+      place("patchProposal", review.line);
+      reviewToOpen = review;
     }
   }
   if (payload.checkBatch) {
@@ -16170,6 +16190,9 @@ function appendProposals(message, payload, repo) {
   // Every `done` passes through here, so a turn that ended with nothing
   // pending also clears whatever the previous turn was waiting on.
   setPendingDecision(message, pendingCard, decision, pendingMount);
+  // Only the patch the session waits on opens by itself; any other keeps its
+  // line and its Open.
+  if (reviewToOpen && pendingCard === reviewToOpen.line) presentPatchReview(reviewToOpen);
 }
 
 // Spec 107: the decision a paused turn waits on, and the card that answers it.
@@ -16206,6 +16229,8 @@ const PENDING_DECISION_FIELDS = {
 // the pointer, and only while the card is out of view.
 function setPendingDecision(message, card, decision, mount = card) {
   settlePendingDecision();
+  // The patch it shows is no longer what the session waits on.
+  if (openPatchReview?.isWaiting()) hidePatchReview();
   if (!decision) return;
   let frame = null;
   if (card) {
@@ -16255,6 +16280,12 @@ function settlePendingDecision(card = null) {
 function resetPendingDecision() {
   if (pendingDecision?.home) unobserveStatusHome(pendingDecision.home);
   pendingDecision = null;
+  // A waiting review is rebuilt with its line. A settled one still open is
+  // there for its notice (a hook's warning, a stale patch's rework), which a
+  // redraw of its own session must not take away.
+  if (openPatchReview?.isWaiting() || openPatchReview?.sessionId !== currentSessionId) {
+    hidePatchReview();
+  }
   clearWaitingIndicator();
   syncComposerStatus();
 }
@@ -16328,6 +16359,14 @@ async function loadPendingCard(taskId, decision) {
 function focusPendingDecision() {
   const frame = pendingDecision?.frame;
   if (!frame?.isConnected) return;
+  // Spec 120 requirement 15: a patch is answered in the panel, so Show opens
+  // it there and moves the focus, because the user asked for it.
+  const review = pendingPatchReview();
+  if (review) {
+    showPatchReview(review);
+    $("review-panel").focus({ preventScroll: true });
+    return;
+  }
   // The answer controls, not the frame: a long patch card nearest-scrolled as
   // a whole stays where it is while its Apply is off screen.
   (pendingDecision.home || frame).scrollIntoView({ block: "nearest" });
@@ -16412,12 +16451,17 @@ function clipStatusText(text, max = 60) {
 function composerStatusEntry() {
   const now = Date.now();
   const decision = pendingDecisionApplies();
-  if (decision && !statusHomeShown(decision.home)) {
+  // An open panel is the waiting patch's home, wherever its line is.
+  const review = decision ? pendingPatchReview() : null;
+  const reviewShown = Boolean(review) && review === openPatchReview;
+  if (decision && !reviewShown && !statusHomeShown(decision.home)) {
     const question = decision.decision.kind === "question";
     return {
       kind: "needs-you",
       text: question ? "Needs your answer" : decision.decision.label,
-      title: `${decision.decision.label}. The card is at the end of the conversation.`,
+      title: review
+        ? `${decision.decision.label}. Show opens the review beside the conversation.`
+        : `${decision.decision.label}. The card is at the end of the conversation.`,
       elapsedMs: now - decision.since,
       button: decision.frame ? (question ? "Answer" : "Show") : null,
     };
@@ -17598,7 +17642,7 @@ function describeStaleChange(changedBy) {
 // Spec 115 requirement 5: the notice a stale patch's card shows in place of a
 // toast — each stale file, who changed it, and the change itself collapsed.
 // `status` is the line below it that says what became of the rework; the
-// live card fills it and offers Rework now, a reloaded record leaves it empty.
+// live review fills it, a reloaded record leaves it empty.
 function createStaleNotice(staleFiles) {
   const notice = document.createElement("div");
   notice.className = "patch-stale-notice";
@@ -17628,11 +17672,8 @@ function createStaleNotice(staleFiles) {
   const status = document.createElement("p");
   status.className = "patch-stale-status";
   status.hidden = true;
-  const statusActions = document.createElement("div");
-  statusActions.className = "inline-actions";
-  statusActions.hidden = true;
-  notice.append(title, files, status, statusActions);
-  return { notice, status, statusActions };
+  notice.append(title, files, status);
+  return { notice, status };
 }
 
 // A reloaded session's superseded patch (spec 115 requirement 6): a settled
@@ -17682,115 +17723,534 @@ function renderSupersededPatches(records) {
   });
 }
 
-// `onResolved` is called once no file is left pending, for a patch reattached
-// after a crash: the task it belonged to has to be closed out, or the next
-// launch offers the same patch again. See
+// The review panel (spec 120): code changes are reviewed beside the
+// conversation, one patch at a time. The panel shows a review and decides
+// nothing; hiding it, closing it or showing another leaves the patch as it is.
+const reviewPanelWidthStorageKey = "damaian:reviewPanelWidth";
+const reviewPanelMinWidth = 380;
+// Kept for the sidebar (300px) and the conversation (420px).
+const reviewPanelReservedWidth = 720;
+
+let openPatchReview = null;
+// The patch the user hid with ✕. A reload of the same session must not open it
+// again by itself; coming back from elsewhere does (requirement 8).
+let dismissedPatchReview = null;
+// A patch's review by the line that stands for it in the conversation.
+const patchReviewsByLine = new WeakMap();
+
+// The review of the patch the session waits on, or null. A hidden line is one
+// whose worker suggestion is still to be answered: that is the decision then.
+function pendingPatchReview() {
+  const line = pendingDecision?.card;
+  return line && !line.hidden ? patchReviewsByLine.get(line) || null : null;
+}
+
+// Never moves the focus: the user may be typing, and nothing is preselected.
+function showPatchReview(review) {
+  if (openPatchReview === review) return;
+  const hadFocus = hidePatchReview({ refocus: false });
+  openPatchReview = review;
+  dismissedPatchReview = null;
+  $("review-panel-heading").replaceChildren(review.heading);
+  $("review-panel-body").replaceChildren(review.content);
+  $("review-panel-footer").replaceChildren(review.footer);
+  $("review-panel").hidden = false;
+  document.body.classList.add("review-panel-open");
+  $("review-panel-body").scrollTop = review.scrollTop;
+  // One review replaced another while the focus was inside: it stays inside.
+  if (hadFocus) $("review-panel").focus({ preventScroll: true });
+  review.syncLine();
+  syncComposerStatus();
+}
+
+// Returns whether the focus was in the panel.
+function hidePatchReview({ refocus = true } = {}) {
+  const review = openPatchReview;
+  if (!review) return false;
+  const panel = $("review-panel");
+  review.scrollTop = $("review-panel-body").scrollTop;
+  const hadFocus = panel.contains(document.activeElement);
+  openPatchReview = null;
+  panel.hidden = true;
+  document.body.classList.remove("review-panel-open");
+  review.syncLine();
+  // Focus that was inside would fall to the page, so it goes to the line the
+  // panel belongs to. `preventScroll`: nothing else moves.
+  if (hadFocus && refocus) {
+    const line = review.line;
+    const target = line.querySelector("button:not([hidden])") || line.closest(".pending-decision");
+    target?.focus({ preventScroll: true });
+  }
+  syncComposerStatus();
+  return hadFocus;
+}
+
+// A patch starts waiting in the session on screen: its review opens by itself,
+// unless the user hid this one, or the Workers board covers the conversation
+// (leaving the board loads the session, which comes back through here).
+function presentPatchReview(review) {
+  if (workersBoardOpen || review.sessionId !== currentSessionId) return;
+  if (dismissedPatchReview?.patchId === review.patchId) return;
+  showPatchReview(review);
+  // The conversation just became narrower and its text longer. A frame later,
+  // because the turn that raised the patch still adds its usage line now.
+  requestAnimationFrame(() => {
+    if (openPatchReview === review) review.line.scrollIntoView({ block: "nearest" });
+  });
+}
+
+// Hides another session's review when the window goes to `sessionId`, or any
+// when it goes to no conversation (null), before the next one is drawn.
+function leavePatchReview(sessionId) {
+  if (dismissedPatchReview?.sessionId !== sessionId) dismissedPatchReview = null;
+  if (openPatchReview?.sessionId !== sessionId) hidePatchReview();
+}
+
+function setReviewPanelWidth(width, { persist = false } = {}) {
+  const app = document.querySelector(".app");
+  const cap = Math.max(reviewPanelMinWidth, window.innerWidth - reviewPanelReservedWidth);
+  const clamped = Math.round(Math.min(Math.max(width ?? 0, reviewPanelMinWidth), cap));
+  if (width == null) app.style.removeProperty("--review-panel-width");
+  else app.style.setProperty("--review-panel-width", `${clamped}px`);
+  if (!persist) return;
+  try {
+    if (width == null) localStorage.removeItem(reviewPanelWidthStorageKey);
+    else localStorage.setItem(reviewPanelWidthStorageKey, String(clamped));
+  } catch {
+    // Storage is a convenience; the drag still applies for this window.
+  }
+}
+
+function wireReviewPanel() {
+  let stored = Number.NaN;
+  try {
+    stored = Number(localStorage.getItem(reviewPanelWidthStorageKey));
+  } catch {
+    // No stored width: the CSS default applies.
+  }
+  // Not clamped here: the stylesheet clamps what is drawn, so a window that is
+  // small now gets the user's width back when it grows.
+  if (Number.isFinite(stored) && stored >= reviewPanelMinWidth) {
+    document.querySelector(".app").style.setProperty("--review-panel-width", `${stored}px`);
+  }
+
+  $("review-panel-hide").addEventListener("click", () => {
+    const review = openPatchReview;
+    hidePatchReview();
+    if (review) dismissedPatchReview = { sessionId: review.sessionId, patchId: review.patchId };
+  });
+
+  const handle = $("review-panel-resize");
+  const panel = $("review-panel");
+  let drag = null;
+  handle.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    drag = { startX: event.clientX, startWidth: panel.getBoundingClientRect().width };
+    handle.setPointerCapture(event.pointerId);
+    handle.classList.add("dragging");
+    document.body.classList.add("review-panel-resizing");
+  });
+  handle.addEventListener("pointermove", (event) => {
+    if (!drag) return;
+    drag.moved = true;
+    // The handle is on the left edge: dragging left makes the panel wider.
+    setReviewPanelWidth(drag.startWidth + (drag.startX - event.clientX));
+  });
+  const endDrag = (event) => {
+    if (!drag) return;
+    const moved = drag.moved;
+    drag = null;
+    if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+    handle.classList.remove("dragging");
+    document.body.classList.remove("review-panel-resizing");
+    if (moved) setReviewPanelWidth(panel.getBoundingClientRect().width, { persist: true });
+  };
+  handle.addEventListener("pointerup", endDrag);
+  handle.addEventListener("pointercancel", endDrag);
+  handle.addEventListener("dblclick", () => setReviewPanelWidth(null, { persist: true }));
+  handle.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const step = event.shiftKey ? 96 : 24;
+    const current = panel.getBoundingClientRect().width;
+    setReviewPanelWidth(current + (event.key === "ArrowLeft" ? step : -step), { persist: true });
+  });
+}
+
+// The due verification of a settled patch. It runs in the patch's session; one
+// settled after the user left that session is offered there on their return,
+// because a verification stream draws into the conversation on screen.
+function verifyReviewedPatch(review, taskId, patchRepo) {
+  if (review.sessionId === currentSessionId) {
+    startVerification(patchRepo);
+    return;
+  }
+  pendingVerifications.push({
+    sessionId: review.sessionId,
+    taskId,
+    leftSession: true,
+  });
+}
+
+// A patch review inside the conversation, for the sources spec 120 Task 5
+// moves to the panel: a worker's patch, one reattached after a restart and the
+// one-shot route's. It is the panel's own review with its parts placed here,
+// so every check and choice is the same.
+function createPatchPreview(payload, patchRepo, options = {}) {
+  const review = createPatchReview(payload, patchRepo, options);
+  const wrapper = document.createElement("div");
+  wrapper.className = "patch-preview";
+  wrapper.append(review.heading, review.footer, review.content);
+  review.card = wrapper;
+  return wrapper;
+}
+
+// One patch's review: its state, the parts the panel shows (`heading`,
+// `content`, `footer`) and its `line` in the conversation, all drawn from that
+// state. It is built once per patch and outlives the panel being hidden, so
+// the ticks do too.
+//
+// `onResolved` is called once no file is left pending, with whether a
+// verification is due for this patch. A patch reattached after a crash closes
+// its task there, or the next launch offers the same patch again. See
 // docs/specs/45_crash_recovery_prompt.md §5.7.
-function createPatchPreview(payload, patchRepo, { onResolved = null, onSuperseded = null } = {}) {
+function createPatchReview(payload, patchRepo, { onResolved = null, onSuperseded = null } = {}) {
   const state = {
     patchId: payload.patchId,
-    initialFileCount: (payload.files || []).length,
     // Warnings a hook returned on an apply (spec 32 Task 9). They are not a
-    // reason to roll back, so they stay beside the applied files.
+    // reason to roll back, so they are shown beside the applied files.
     hookWarnings: [],
+    // `null`, or the running request: `{ kind, files }`.
+    busy: null,
+    // `null`, or what stopped the last request: `{ title, message }`.
+    error: null,
+    // `null`, or the flagged files and the exact selection they were found in.
+    secrets: null,
+    superseded: null,
     files: (payload.files || []).map((file) => {
       const stats = diffStats(file.diff);
+      // A live turn's payload has no `state`: nothing was decided yet. An
+      // empty `acceptedHunks` means "not recorded", never "none".
+      const fileState = file.state || "pending";
+      const accepted = fileState === "applied" ? file.acceptedHunks || [] : [];
       return {
         path: file.path,
         status: file.status,
         diff: file.diff,
-        hunks: (file.hunks || []).map((hunk) => ({ ...hunk, selected: true })),
+        hunks: (file.hunks || []).map((hunk) => ({
+          ...hunk,
+          selected: !accepted.length || accepted.includes(hunk.id),
+        })),
         additions: stats.additions,
         deletions: stats.deletions,
-        selected: true,
-        state: "pending",
+        selected: fileState === "pending",
+        state: fileState,
       };
     }),
   };
 
-  const wrapper = document.createElement("div");
-  wrapper.className = "patch-preview";
-
-  const header = document.createElement("div");
-  header.className = "patch-preview-header";
-
-  const headerText = document.createElement("div");
-  headerText.className = "patch-preview-heading";
+  const heading = document.createElement("div");
+  heading.className = "review-panel-title";
   const title = document.createElement("strong");
   title.textContent = payload.summary || "Patch preview";
-  const meta = document.createElement("span");
-  headerText.append(title, meta);
+  const meta = document.createElement("p");
+  heading.append(title, meta);
 
-  const actions = document.createElement("div");
-  actions.className = "patch-actions";
-  // Where the composer slot judges this card from: on a long diff the card is
-  // on screen long after Apply and Reject have scrolled away (owner report
-  // 2026-11-27).
-  actions.dataset.decisionControls = "";
-  const applyButton = document.createElement("button");
-  applyButton.type = "button";
-  applyButton.className = "btn-sm btn-primary";
-  const rejectButton = document.createElement("button");
-  rejectButton.type = "button";
-  rejectButton.className = "btn-sm btn-quiet";
-  rejectButton.textContent = "Reject";
-  actions.append(applyButton, rejectButton);
-  header.append(headerText, actions);
-
-  // Label and metadata both track the current selection, so the header states
-  // what will actually happen rather than the indefinite "Selected". The patch
-  // id it used to show is still on `state.patchId`.
-  function updateHeaderCounts() {
-    // Observation 99: once no file is pending (all applied or rejected, or a
-    // patch that arrived with none), the card is a record, not a decision.
-    // "0 files · Apply 0 · Reject" asked the user to decide nothing.
-    const settled = !state.files.some((file) => file.state === "pending");
-    wrapper.classList.toggle("settled", settled);
-    actions.hidden = settled;
-    // Spec 115: a stale patch is a record of what happened, not a decision.
-    if (state.superseded) {
-      meta.textContent = "Changed since — reworked";
-      return;
-    }
-    if (settled) {
-      // Applied files leave `state.files`; rejected ones stay, marked.
-      const rejected = state.files.filter((file) => file.state === "rejected").length;
-      const applied = state.initialFileCount - state.files.length;
-      const parts = [];
-      if (applied) parts.push(`${applied} applied`);
-      if (rejected) parts.push(`${rejected} rejected`);
-      meta.textContent = parts.length ? parts.join(" · ") : "No changes";
-      return;
-    }
-    const selected = state.files.filter((file) => file.selected);
-    const additions = selected.reduce((sum, file) => sum + file.additions, 0);
-    const deletions = selected.reduce((sum, file) => sum + file.deletions, 0);
-    applyButton.textContent = `Apply ${selected.length}`;
-    applyButton.disabled = selected.length === 0;
-    meta.textContent =
-      selected.length === 1
-        ? `1 file · +${additions} −${deletions}`
-        : `${selected.length} files · +${additions} −${deletions}`;
-  }
-
-  updateHeaderCounts();
-
-  // Shown when the secret scanner flags a selected file. The apply is not
-  // refused outright: the user sees what was found and decides.
-  const secretNotice = document.createElement("div");
-  secretNotice.className = "patch-secret-notice";
-  secretNotice.hidden = true;
-
-  // Spec 102 Task 5: the engine owns the repair-scope fact. This card prints
+  // Spec 102 Task 5: the engine owns the repair-scope fact. This review prints
   // its label, explanation, reason groups, paths and actions verbatim and
   // decides nothing about which paths are in scope or whether repair may go on.
   const repairScope = document.createElement("div");
   repairScope.className = "patch-repair-scope";
   repairScope.hidden = true;
-
   const list = document.createElement("div");
   list.className = "diff-list";
-  wrapper.append(header, secretNotice, repairScope, list);
+  const content = document.createElement("div");
+  content.className = "review-panel-content";
+  content.append(repairScope, list);
+
+  const footer = document.createElement("footer");
+  footer.className = "review-panel-footer";
+  footer.tabIndex = -1;
+  const notices = document.createElement("div");
+  notices.className = "review-panel-notices";
+  const actions = document.createElement("div");
+  actions.className = "review-panel-actions";
+  // Where the composer slot judges a review inside the conversation from: on a
+  // long diff it is on screen long after Apply and Reject have scrolled away
+  // (owner report 2026-11-27).
+  actions.dataset.decisionControls = "";
+  const selectionText = document.createElement("span");
+  selectionText.className = "review-panel-selection";
+  selectionText.setAttribute("role", "status");
+  const applyButton = footerButton("", "btn-sm btn-primary", applySelected);
+  const rejectButton = footerButton("Reject", "btn-sm btn-quiet", rejectSelected);
+  footer.append(notices, actions);
+
+  const line = document.createElement("div");
+  line.className = "review-line";
+  line.dataset.patchId = state.patchId || "";
+  const lineMark = document.createElement("span");
+  lineMark.className = "review-line-mark";
+  lineMark.setAttribute("aria-hidden", "true");
+  const lineText = document.createElement("span");
+  lineText.className = "review-line-text";
+  const openButton = footerButton("Open", "btn-sm btn-quiet", () => {
+    // The button goes once the panel is open. When it held the keyboard focus,
+    // the panel takes it rather than the page.
+    const hadFocus = document.activeElement === openButton;
+    showPatchReview(review);
+    if (hadFocus) $("review-panel").focus({ preventScroll: true });
+  });
+  line.append(lineMark, lineText, openButton);
+
+  const review = {
+    patchId: state.patchId,
+    // The review is only ever built for the conversation on screen.
+    sessionId: currentSessionId,
+    heading,
+    content,
+    footer,
+    line,
+    // The element the pending decision knows this review by.
+    card: line,
+    scrollTop: 0,
+    isWaiting: () => !isSettled(),
+    syncLine,
+  };
+  patchReviewsByLine.set(line, review);
+
+  function footerButton(text, className, onClick) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = className;
+    button.textContent = text;
+    button.addEventListener("click", onClick);
+    return button;
+  }
+
+  // Observation 99: once no file is pending (all applied or rejected, or a
+  // patch that arrived with none), this is a record, not a decision.
+  function isSettled() {
+    return !state.files.some((file) => file.state === "pending");
+  }
+
+  function pendingFiles() {
+    return state.files.filter((file) => file.state === "pending");
+  }
+
+  // The lines a file's ticked hunks change; all of them with `everyHunk`. A
+  // file with no hunks to choose from is one change.
+  function fileStats(file, everyHunk = false) {
+    if (!file.hunks.length) {
+      return everyHunk || file.selected || file.state !== "pending"
+        ? { additions: file.additions, deletions: file.deletions }
+        : { additions: 0, deletions: 0 };
+    }
+    const stats = { additions: 0, deletions: 0 };
+    file.hunks.forEach((hunk) => {
+      if (!everyHunk && !hunk.selected) return;
+      hunk.lines.forEach((entry) => {
+        if (entry.tag === "insert") stats.additions += 1;
+        if (entry.tag === "delete") stats.deletions += 1;
+      });
+    });
+    return stats;
+  }
+
+  function statsText(files, everyHunk = false) {
+    const total = { additions: 0, deletions: 0 };
+    files.forEach((file) => {
+      const stats = fileStats(file, everyHunk);
+      total.additions += stats.additions;
+      total.deletions += stats.deletions;
+    });
+    return `+${total.additions} −${total.deletions}`;
+  }
+
+  function decidedText() {
+    const count = (name) => state.files.filter((file) => file.state === name).length;
+    const applied = count("applied");
+    const rejected = count("rejected");
+    const parts = [];
+    if (applied) parts.push(`${applied} applied`);
+    if (rejected) parts.push(`${rejected} rejected`);
+    return parts.length ? parts.join(" · ") : "No changes";
+  }
+
+  // The line and the panel's heading, from the same state.
+  function syncLine() {
+    const waiting = pendingFiles();
+    let name = "waiting";
+    if (state.superseded) {
+      name = "stale";
+      meta.textContent = "Changed since — reworked";
+      lineText.textContent = "Files changed since this patch";
+    } else if (isSettled()) {
+      name = state.files.some((file) => file.state === "applied") ? "applied" : "rejected";
+      meta.textContent = decidedText();
+      lineText.textContent = `Patch decided · ${decidedText()}`;
+    } else {
+      const files = plural(waiting.length, "file", "files");
+      meta.textContent = `${files} · ${statsText(waiting)}`;
+      lineText.textContent = `Review the patch · ${files} · ${statsText(waiting, true)}`;
+    }
+    line.dataset.state = name;
+    lineMark.textContent = { waiting: "●", stale: "!", applied: "✓", rejected: "✕" }[name];
+    // A settled review can be opened again only while it still says something
+    // the line does not: a stale patch's rework, a hook's warning.
+    openButton.hidden =
+      openPatchReview === review ||
+      (isSettled() && !state.superseded && !state.hookWarnings.length);
+  }
+
+  function notice(titleText) {
+    const element = document.createElement("div");
+    element.className = "review-panel-notice";
+    element.setAttribute("role", "alert");
+    const strong = document.createElement("strong");
+    strong.textContent = titleText;
+    element.append(strong);
+    return element;
+  }
+
+  function paragraph(text) {
+    const element = document.createElement("p");
+    element.textContent = text;
+    return element;
+  }
+
+  // The apply is not refused outright: the user sees what was found and
+  // decides.
+  function secretNotice({ warnings }) {
+    const element = notice(
+      warnings.length === 1
+        ? "1 file may contain a hardcoded secret"
+        : `${warnings.length} files may contain a hardcoded secret`,
+    );
+    const findings = document.createElement("ul");
+    warnings.forEach((warning) => {
+      const item = document.createElement("li");
+      const path = document.createElement("code");
+      path.textContent = warning.path;
+      const categories = (warning.categories || []).join(", ");
+      const matches = plural(warning.count, "match", "matches");
+      item.append(path, ` — ${matches}${categories ? ` (${categories})` : ""}`);
+      findings.append(item);
+    });
+    element.append(
+      findings,
+      paragraph(
+        "Nothing was written. Setup instructions and placeholder values can look like " +
+          "credentials. Check the diff, then choose.",
+      ),
+    );
+    return element;
+  }
+
+  function hookNotice() {
+    const element = notice(
+      state.hookWarnings.length === 1
+        ? "A hook reported on this apply"
+        : "Hooks reported on this apply",
+    );
+    element.append(...state.hookWarnings.map(paragraph));
+    return element;
+  }
+
+  // Only the panel can be hidden; a review inside the conversation has no ✕.
+  function hideButton() {
+    return review.card === line
+      ? [footerButton("Hide", "btn-sm", () => $("review-panel-hide").click())]
+      : [];
+  }
+
+  // The footer owns the action (requirement 4). What stopped an apply is said
+  // above the buttons (requirement 5), never at the end of a long diff.
+  function renderFooter() {
+    const hadFocus = footer.contains(document.activeElement);
+    const shown = [];
+    if (state.hookWarnings.length) shown.push(hookNotice());
+    if (state.secrets) shown.push(secretNotice(state.secrets));
+    if (state.error) {
+      const element = notice(state.error.title);
+      element.append(paragraph(state.error.message));
+      shown.push(element);
+    }
+    if (stale) shown.push(stale.notice);
+    notices.replaceChildren(...shown);
+    notices.hidden = !shown.length;
+
+    if (state.superseded) {
+      selectionText.textContent = reworking ? "Reworking…" : "";
+      actions.replaceChildren(selectionText, ...hideButton(), ...(retryOffered ? [retry] : []));
+    } else if (isSettled()) {
+      selectionText.textContent = decidedText();
+      actions.replaceChildren(selectionText, ...hideButton());
+    } else if (state.secrets) {
+      // Neither is filled: neither choice is the safe default.
+      actions.replaceChildren(
+        selectionText,
+        footerButton("Cancel", "btn-sm btn-quiet", () => {
+          state.secrets = null;
+          renderFooter();
+        }),
+        footerButton("Apply anyway", "btn-sm", () => {
+          // Exactly the selection that was flagged, now carrying the user's
+          // explicit consent. The override is per apply and not remembered.
+          const { selection } = state.secrets;
+          state.secrets = null;
+          runApply({ ...selection, allowSecrets: true });
+        }),
+      );
+      updateCounts();
+    } else {
+      actions.replaceChildren(selectionText, rejectButton, applyButton);
+      updateCounts();
+    }
+    footer.hidden = isSettled() && !shown.length;
+    // A control that was just used is gone or disabled. The footer keeps the
+    // keyboard's place without preselecting an answer.
+    if (hadFocus && !footer.contains(document.activeElement)) {
+      (footer.hidden ? $("review-panel") : footer).focus({ preventScroll: true });
+    }
+  }
+
+  // The label and the counts say what is ticked now, down to a single hunk.
+  function updateCounts() {
+    const waiting = pendingFiles();
+    const ticked = waiting.filter((file) => file.selected);
+    const changes = (file) => file.hunks.length || 1;
+    const tickedChanges = (file) =>
+      file.hunks.length ? file.hunks.filter((hunk) => hunk.selected).length : Number(file.selected);
+    const sum = (count) => waiting.reduce((total, file) => total + count(file), 0);
+    const files = plural(ticked.length, "file", "files");
+    const busy = state.busy?.kind;
+    applyButton.textContent = busy === "apply" ? "Applying…" : `Apply ${files}`;
+    rejectButton.textContent = busy === "reject" ? "Rejecting…" : "Reject";
+    applyButton.disabled = Boolean(busy) || !ticked.length;
+    rejectButton.disabled = Boolean(busy) || !ticked.length;
+    if (busy) {
+      const sent = plural(state.busy.files, "file", "files");
+      selectionText.textContent = `${busy === "apply" ? "Writing" : "Rejecting"} ${sent}…`;
+    } else {
+      selectionText.textContent = `${files} · ${sum(tickedChanges)} of ${plural(sum(changes), "change", "changes")}`;
+    }
+  }
+
+  // After a tick: no redraw, which would discard the focus mid-selection. A
+  // notice was about the selection as it stood, so it goes with it; "Apply
+  // anyway" must never send something other than what is ticked.
+  function selectionChanged() {
+    if (state.secrets || state.error) {
+      state.secrets = null;
+      state.error = null;
+      renderFooter();
+    } else {
+      updateCounts();
+    }
+    syncLine();
+  }
 
   function renderRepairScope() {
     repairScope.innerHTML = "";
@@ -17835,70 +18295,6 @@ function createPatchPreview(payload, patchRepo, { onResolved = null, onSupersede
 
   renderRepairScope();
 
-  function clearSecretNotice() {
-    secretNotice.hidden = true;
-    secretNotice.innerHTML = "";
-  }
-
-  function showSecretNotice(warnings, selection) {
-    secretNotice.innerHTML = "";
-
-    const title = document.createElement("strong");
-    title.textContent =
-      warnings.length === 1
-        ? "1 file may contain a hardcoded secret"
-        : `${warnings.length} files may contain a hardcoded secret`;
-
-    const explanation = document.createElement("p");
-    explanation.textContent =
-      "Detection is not perfect — setup instructions and placeholder values can look like credentials. Review the diff below, then choose.";
-
-    const findings = document.createElement("ul");
-    warnings.forEach((warning) => {
-      const item = document.createElement("li");
-      const path = document.createElement("code");
-      path.textContent = warning.path;
-      const detail = document.createElement("span");
-      const categories = (warning.categories || []).join(", ");
-      detail.textContent = ` — ${warning.count} match${warning.count === 1 ? "" : "es"}${
-        categories ? ` (${categories})` : ""
-      }`;
-      item.append(path, detail);
-      findings.append(item);
-    });
-
-    const noticeActions = document.createElement("div");
-    noticeActions.className = "inline-actions";
-    const acceptButton = document.createElement("button");
-    acceptButton.type = "button";
-    acceptButton.className = "patch-secret-accept";
-    acceptButton.textContent = "Apply Anyway";
-    const cancelButton = document.createElement("button");
-    cancelButton.type = "button";
-    cancelButton.textContent = "Cancel";
-    noticeActions.append(acceptButton, cancelButton);
-
-    acceptButton.addEventListener("click", () => {
-      clearSecretNotice();
-      // Re-apply exactly the same selection, now carrying the user's explicit
-      // consent. The override is per-apply and is not remembered.
-      runApply({ ...selection, allowSecrets: true });
-    });
-    cancelButton.addEventListener("click", () => {
-      clearSecretNotice();
-      render();
-    });
-
-    secretNotice.append(title, explanation, findings, noticeActions);
-    secretNotice.hidden = false;
-  }
-
-  function selectedPendingPaths() {
-    return state.files
-      .filter((file) => file.state === "pending" && file.selected)
-      .map((file) => file.path);
-  }
-
   // The apply click's exact diff selection, including per-hunk choices and
   // the per-apply secret override. A baseline pause retries this snapshot
   // rather than recomputing it from controls the user can still move.
@@ -17914,153 +18310,140 @@ function createPatchPreview(payload, patchRepo, { onResolved = null, onSupersede
     return { paths, hunkSelection, allowSecrets };
   }
 
-  // Every file answered, one way or the other.
-  async function reportResolvedIfSettled() {
-    if (!onResolved) return;
-    if (state.files.some((file) => file.state === "pending")) return;
-    await onResolved();
+  function selectedPendingPaths() {
+    return pendingFiles()
+      .filter((file) => file.selected)
+      .map((file) => file.path);
   }
 
-  function markFiles(paths, nextState) {
-    if (nextState === "applied") {
-      const appliedPaths = new Set(paths);
-      state.files = state.files.filter((file) => !appliedPaths.has(file.path));
-      render();
-      return;
+  // Every file answered, one way or the other. The panel closes, except on a
+  // hook's warning, which would close with it (requirement 7).
+  async function reportResolvedIfSettled(verificationDue) {
+    if (!isSettled()) return;
+    if (openPatchReview === review && !state.hookWarnings.length) hidePatchReview();
+    await onResolved?.({ verificationDue: verificationDue === true });
+  }
+
+  // A decided file stays, marked, with its diff. An applied one shows the
+  // hunks that were sent, whatever was ticked while the request ran.
+  function markFiles(paths, nextState, hunkSelection = {}) {
+    state.files.forEach((file) => {
+      if (!paths.includes(file.path)) return;
+      file.state = nextState;
+      file.selected = false;
+      const sent = hunkSelection[file.path];
+      file.hunks.forEach((hunk) => {
+        hunk.selected = !sent || sent.includes(hunk.id);
+      });
+    });
+  }
+
+  function renderFile(file) {
+    const card = document.createElement("article");
+    card.className = `diff-card ${file.state}`;
+    const cardHeader = document.createElement("div");
+    cardHeader.className = "diff-card-header";
+    const label = document.createElement("label");
+    label.className = "diff-file-select";
+    const stats = document.createElement("span");
+    stats.className = "diff-stats";
+    const syncStats = () => {
+      stats.textContent = statsText([file]);
+    };
+
+    const hunkBoxes = new Map();
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = file.selected;
+    checkbox.dataset.reviewKey = file.path;
+    // A file and its hunks move together: ticking the file ticks them all, and
+    // a file with no ticked hunk has nothing to apply.
+    checkbox.addEventListener("change", () => {
+      file.selected = checkbox.checked;
+      file.hunks.forEach((hunk) => {
+        hunk.selected = checkbox.checked;
+        hunkBoxes.get(hunk).checked = checkbox.checked;
+      });
+      syncStats();
+      selectionChanged();
+    });
+    const onHunk = () => {
+      file.selected = file.hunks.some((hunk) => hunk.selected);
+      checkbox.checked = file.selected;
+      syncStats();
+      selectionChanged();
+    };
+    if (file.state === "pending") label.append(checkbox);
+    const name = document.createElement("span");
+    name.textContent = file.path;
+    label.append(name);
+    // Each file header names its root when it is not the repository root,
+    // so a patch that spans two roots shows both (`context.md` §13).
+    const fileRoot = rootForPath(file.path);
+    if (fileRoot) {
+      const rootLabel = document.createElement("span");
+      rootLabel.className = "diff-root";
+      rootLabel.textContent = fileRoot;
+      label.append(rootLabel);
     }
 
-    state.files.forEach((file) => {
-      if (paths.includes(file.path)) {
-        file.state = nextState;
-        file.selected = false;
-      }
-    });
-    render();
+    const fileState = document.createElement("span");
+    fileState.className = "diff-state";
+    fileState.textContent =
+      file.state === "pending" ? file.status : file.state.replaceAll("_", " ");
+    const fileMeta = document.createElement("div");
+    fileMeta.className = "diff-meta";
+    syncStats();
+    fileMeta.append(stats, fileState);
+
+    cardHeader.append(label, fileMeta);
+    card.append(cardHeader, renderHunks(file, onHunk, hunkBoxes));
+    return card;
   }
 
+  // Rebuilds the diffs after a decision. The reader's place and the focus stay
+  // where they were, and the conversation is not scrolled.
   function render() {
-    updateHeaderCounts();
-    list.innerHTML = "";
-    if (!state.files.length) {
+    const scroller = openPatchReview === review ? $("review-panel-body") : null;
+    const scrollTop = scroller?.scrollTop;
+    const focused = list.contains(document.activeElement)
+      ? document.activeElement.dataset.reviewKey
+      : null;
+    if (state.files.length) {
+      list.replaceChildren(...state.files.map(renderFile));
+    } else {
       const empty = document.createElement("p");
       empty.className = "empty-state";
-      empty.textContent = state.initialFileCount
-        ? "Every file of this patch is decided."
-        : "This patch changes nothing.";
-      list.append(empty);
+      empty.textContent = "This patch changes nothing.";
+      list.replaceChildren(empty);
     }
-
-    state.files.forEach((file) => {
-      const card = document.createElement("article");
-      card.className = `diff-card ${file.state}`;
-
-      const cardHeader = document.createElement("div");
-      cardHeader.className = "diff-card-header";
-
-      const label = document.createElement("label");
-      label.className = "diff-file-select";
-      const checkbox = document.createElement("input");
-      checkbox.type = "checkbox";
-      checkbox.checked = file.selected;
-      checkbox.disabled = file.state !== "pending";
-      checkbox.addEventListener("change", () => {
-        file.selected = checkbox.checked;
-        // Not `render()`: this handler deliberately does not rebuild the list,
-        // which would discard focus mid-selection. Only the header counts
-        // depend on which files are ticked.
-        updateHeaderCounts();
-      });
-      const name = document.createElement("span");
-      name.textContent = file.path;
-      label.append(checkbox, name);
-      // Each file header names its root when it is not the repository root,
-      // so a patch that spans two roots shows both (`context.md` §13).
-      const fileRoot = rootForPath(file.path);
-      if (fileRoot) {
-        const rootLabel = document.createElement("span");
-        rootLabel.className = "diff-root";
-        rootLabel.textContent = fileRoot;
-        label.append(rootLabel);
-      }
-
-      const fileState = document.createElement("span");
-      fileState.className = "diff-state";
-      fileState.textContent = file.state === "pending" ? file.status : file.state;
-
-      const stats = document.createElement("span");
-      stats.className = "diff-stats";
-      stats.textContent = `+${file.additions} -${file.deletions}`;
-
-      const meta = document.createElement("div");
-      meta.className = "diff-meta";
-      meta.append(stats, fileState);
-
-      if (file.state === "applied") {
-        const rollbackButton = document.createElement("button");
-        rollbackButton.type = "button";
-        rollbackButton.className = "diff-rollback";
-        rollbackButton.textContent = "Rollback";
-        rollbackButton.addEventListener("click", async () => {
-          try {
-            rollbackButton.disabled = true;
-            const result = await api(
-              "/api/rollback-patch",
-              form({ repo: patchRepo, patch_id: state.patchId, paths: file.path }),
-            );
-            (result.warnings || []).forEach((warning) => {
-              toast(warning);
-            });
-            if (result.restoredFiles?.includes(file.path)) {
-              file.state = "rolled_back";
-              toast(`Restored ${file.path}`);
-            } else if (result.deletedFiles?.includes(file.path)) {
-              file.state = "rolled_back";
-              toast(`Deleted ${file.path}`);
-            } else {
-              toast(`Nothing to roll back for ${file.path}`);
-            }
-            render();
-            await appendGitStatusAfterChange(patchRepo).catch((error) => {
-              toast(`Status unavailable: ${error.message}`);
-            });
-          } catch (error) {
-            rollbackButton.disabled = false;
-            toast(error.message);
-          }
-        });
-        meta.append(rollbackButton);
-      }
-
-      cardHeader.append(label, meta);
-      card.append(cardHeader, renderHunks(file, null, false));
-      list.append(card);
-    });
-
-    const hasPending = state.files.some((file) => file.state === "pending");
-    if (state.hookWarnings.length) {
-      const notice = document.createElement("div");
-      notice.className = "patch-hook-warnings";
-      const heading = document.createElement("strong");
-      heading.textContent =
-        state.hookWarnings.length === 1
-          ? "A hook reported on this apply"
-          : "Hooks reported on this apply";
-      notice.append(heading);
-      state.hookWarnings.forEach((warning) => {
-        const line = document.createElement("p");
-        line.textContent = warning;
-        notice.append(line);
-      });
-      list.append(notice);
+    if (scroller) scroller.scrollTop = scrollTop;
+    if (focused) {
+      const box = [...list.querySelectorAll("input")].find(
+        (input) => input.dataset.reviewKey === focused,
+      );
+      (box || footer).focus({ preventScroll: true });
     }
-    applyButton.disabled = !hasPending;
-    rejectButton.disabled = !hasPending;
-    $("chat-log").scrollTop = $("chat-log").scrollHeight;
+    renderFooter();
+    syncLine();
+  }
+
+  // One request at a time, whichever button started it.
+  function beginRequest(kind, files) {
+    state.busy = { kind, files };
+    state.error = null;
+    state.secrets = null;
+    renderFooter();
+  }
+
+  function showError(titleText, message) {
+    state.error = { title: titleText, message };
   }
 
   async function runApply(selection) {
+    if (state.busy) return;
+    beginRequest("apply", selection.paths.length);
     try {
-      applyButton.disabled = true;
       const fields = {
         repo: patchRepo,
         patch_id: state.patchId,
@@ -18069,19 +18452,23 @@ function createPatchPreview(payload, patchRepo, { onResolved = null, onSupersede
       };
       if (selection.allowSecrets) fields.allow_secrets = "1";
       const result = await api("/api/apply-patch", form(fields));
+      state.busy = null;
 
       // Nothing was written; the server is asking whether to go ahead.
       const blocked = result.blockedBySecrets || [];
       if (blocked.length) {
-        showSecretNotice(blocked, selection);
-        applyButton.disabled = false;
+        state.secrets = { warnings: blocked, selection };
+        // The warning is about what was sent, so that is what stays ticked.
+        restoreSelection(selection);
+        render();
         return;
       }
 
       state.hookWarnings = Array.isArray(result.hookWarnings) ? result.hookWarnings : [];
       const applied = result.appliedFiles || [];
-      markFiles(applied, "applied");
-      await reportResolvedIfSettled();
+      markFiles(applied, "applied", selection.hunkSelection);
+      render();
+      await reportResolvedIfSettled(result.verificationDue);
       toast(
         selection.allowSecrets
           ? `Applied ${applied.length} file(s) despite secret warning`
@@ -18093,74 +18480,74 @@ function createPatchPreview(payload, patchRepo, { onResolved = null, onSupersede
         });
       }
     } catch (error) {
+      state.busy = null;
       // Spec 115: the files changed after this preview. Nothing was written
-      // and nothing is approved; the card says what changed and Damaian
-      // reworks the patch, instead of a toast and an Apply that refuses again.
+      // and nothing is approved; the footer says what changed and Damaian
+      // reworks the patch, instead of an error and an Apply that refuses again.
       if (error.status === 409 && error.payload?.code === "patch_stale") {
         showStale(error.payload.staleFiles || []);
         return;
       }
-      toast(error.message);
-      render();
+      showError("The patch could not be applied", error.message);
+      renderFooter();
     }
   }
 
-  // The engine has marked the patch superseded. The card becomes a settled
-  // record (Apply and Reject removed), the session stops waiting on it, and the
+  function restoreSelection({ paths, hunkSelection }) {
+    pendingFiles().forEach((file) => {
+      file.selected = paths.includes(file.path);
+      const sent = hunkSelection[file.path] || [];
+      file.hunks.forEach((hunk) => {
+        hunk.selected = sent.includes(hunk.id);
+      });
+    });
+  }
+
+  // The engine has marked the patch superseded. The review becomes a settled
+  // record (no Apply, no Reject), the session stops waiting on it, and the
   // rework starts once — this click's only consequence.
   function showStale(staleFiles) {
-    clearSecretNotice();
     state.superseded = staleFiles;
-    state.files.forEach((file) => {
-      if (file.state === "pending") {
-        file.state = "superseded";
-        file.selected = false;
-      }
+    pendingFiles().forEach((file) => {
+      file.state = "superseded";
+      file.selected = false;
     });
-    wrapper.classList.add("superseded");
+    stale = createStaleNotice(staleFiles);
+    stale.notice.classList.add("review-panel-notice");
+    stale.notice.setAttribute("role", "alert");
     render();
-    const { notice, status, statusActions } = createStaleNotice(staleFiles);
-    staleStatus = status;
-    staleActions = statusActions;
-    wrapper.insertBefore(notice, list);
-    settlePendingDecision(wrapper);
-    actions.remove();
+    settlePendingDecision(review.card);
     // A reattached card closes its turn out first: that route takes the
     // session's lane too, and run alongside the rework it made the rework's
     // request answer "already working".
     void Promise.resolve(onSuperseded?.()).then(requestRework);
   }
 
-  let staleStatus = null;
-  let staleActions = null;
+  // The stale notice and its status line, once there is one.
+  let stale = null;
   // Covers the rework request and its turn, so one click starts at most one
   // rework (requirement 10).
   let reworking = false;
+  let retryOffered = false;
+  const retry = footerButton("Rework now", "btn-sm btn-primary", () => void requestRework());
 
   function setReworkStatus(text, offerRetry) {
-    staleStatus.textContent = text;
-    staleStatus.hidden = false;
-    staleActions.innerHTML = "";
-    staleActions.hidden = !offerRetry;
-    if (!offerRetry) return;
-    const retry = document.createElement("button");
-    retry.type = "button";
-    retry.className = "btn-sm btn-primary";
-    retry.textContent = "Rework now";
-    retry.addEventListener("click", () => {
-      retry.disabled = true;
-      void requestRework();
-    });
-    staleActions.append(retry);
+    stale.status.textContent = text;
+    stale.status.hidden = false;
+    retryOffered = offerRetry;
+    renderFooter();
   }
 
   // Spec 115 requirements 7 and 9: the shell builds the rework in the patch's
   // own session lane; the turn is shown as Damaian's notice, not as text the
-  // user typed. Whatever stops it, the card says why and offers Rework now.
+  // user typed. Whatever stops it, the footer says why and offers Rework now.
   async function requestRework() {
     if (reworking) return;
     reworking = true;
-    setReworkStatus("Damaian is reworking the change against the current files.", false);
+    setReworkStatus(
+      "Nothing was written. Damaian is reworking the change against the current files.",
+      false,
+    );
     try {
       const result = await api(
         "/api/patch-rework",
@@ -18170,7 +18557,7 @@ function createPatchPreview(payload, patchRepo, { onResolved = null, onSupersede
         setReworkStatus(result.reason || "The rework could not start.", true);
         return;
       }
-      // The card is drawn in the session on screen; one the user has since
+      // The review was built in the session on screen; one the user has since
       // left must not get this turn.
       if (result.sessionId && result.sessionId !== currentSessionId) {
         setReworkStatus("Open this patch's session to rework it.", true);
@@ -18183,7 +18570,7 @@ function createPatchPreview(payload, patchRepo, { onResolved = null, onSupersede
         notice: result.notice,
       });
       if (sent) {
-        setReworkStatus("Reworked below. The new patch needs its own Apply.", false);
+        setReworkStatus("Reworked. The new patch needs its own Apply.", false);
       } else {
         setReworkStatus("The rework did not finish.", true);
       }
@@ -18193,40 +18580,39 @@ function createPatchPreview(payload, patchRepo, { onResolved = null, onSupersede
       setReworkStatus(error.message || "The rework could not start.", true);
     } finally {
       reworking = false;
+      renderFooter();
     }
   }
 
-  applyButton.addEventListener("click", () => {
-    clearSecretNotice();
+  function applySelected() {
     const paths = selectedPendingPaths();
-    if (!paths.length) {
-      toast("No pending patch files selected");
-      return;
-    }
-    runApply(snapshotSelection(paths));
-  });
+    if (paths.length) void runApply(snapshotSelection(paths));
+  }
 
-  rejectButton.addEventListener("click", async () => {
+  async function rejectSelected() {
+    const paths = selectedPendingPaths();
+    if (!paths.length || state.busy) return;
+    beginRequest("reject", paths.length);
     try {
-      const paths = selectedPendingPaths();
-      if (!paths.length) throw new Error("No pending patch files selected");
-      rejectButton.disabled = true;
       const result = await api(
         "/api/reject-patch-files",
         form({ repo: patchRepo, patch_id: state.patchId, paths: paths.join("\n") }),
       );
+      state.busy = null;
       const rejected = result.rejectedFiles || [];
       markFiles(rejected, "rejected");
-      toast(`Rejected ${rejected.length} file(s)`);
-      await reportResolvedIfSettled();
-    } catch (error) {
-      toast(error.message);
       render();
+      toast(`Rejected ${rejected.length} file(s)`);
+      await reportResolvedIfSettled(result.verificationDue);
+    } catch (error) {
+      state.busy = null;
+      showError("The files could not be rejected", error.message);
+      renderFooter();
     }
-  });
+  }
 
   render();
-  return wrapper;
+  return review;
 }
 
 // `detached` is for a proposal reattached after a crash: the same card, but
@@ -18732,6 +19118,7 @@ async function loadSession(sessionId) {
   const current = () => generation === sessionLoadGeneration;
   // Opening a conversation leaves the Workers board.
   hideWorkersBoard();
+  leavePatchReview(sessionId);
   if (!sessionId) {
     swapComposerDraft("");
     currentSessionId = "";
@@ -19573,6 +19960,7 @@ $("symbol-search-input").addEventListener("keydown", (event) => {
 });
 
 wireTerminalResize();
+wireReviewPanel();
 
 $("terminal-close-btn").addEventListener("click", () => {
   setTerminalOpen(false);

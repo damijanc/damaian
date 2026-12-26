@@ -175,8 +175,8 @@ pub use delivery::{
 };
 pub use diff::{DiffLine, Hunk, create_unified_diff, diff_file, reconstruct_content};
 pub use edit::{
-    EditOrchestrator, EditProposalResult, GeneratedEdit, PatchStore, parse_generated_edit,
-    patch_diff_text, patch_hunk_summary,
+    EditOrchestrator, EditProposalResult, GeneratedEdit, PatchStore, SessionPatch,
+    SessionPatchFile, parse_generated_edit, patch_diff_text, patch_hunk_summary,
 };
 pub use effective_policy::{
     EffectivePolicy, PolicyEntry, PolicyRule, PolicySource, RefusedBy, RefusedRequest, SourceKind,
@@ -331,10 +331,11 @@ pub use session::{
     ARCHIVE_RUNNING_WORKER_REFUSAL, ActionMarker, ArchivedFilter, CallModel, ChatMessage,
     CommandSessionApproval, ConsumedWorkerReturn, ContextPin, ContinuedTask, DanglingAction,
     ExportFormat, HandedPlan, MAX_STORED_THINKING_CHARS, MCP_SERVER_ORIGIN, MessageThinking,
-    OriginFilter, PatchFileDecision, PatchSuperseded, PendingApprovalRef, PlanApproval,
-    SearchOptions, Session, SessionSearchHit, SessionSearchResult, SessionStore, Task, TaskModel,
-    TaskStatus, TaskTerminalSettlement, TaskUsage, TurnNotes, TurnNotice, USER_ORIGIN,
-    WorkerRecord, WorkerReturn, validate_plan_approval,
+    OriginFilter, PatchEvents, PatchFileDecision, PatchFileReview, PatchFileState, PatchRolledBack,
+    PatchSuperseded, PendingApprovalRef, PlanApproval, SearchOptions, Session, SessionSearchHit,
+    SessionSearchResult, SessionStore, Task, TaskModel, TaskStatus, TaskTerminalSettlement,
+    TaskUsage, TurnNotes, TurnNotice, USER_ORIGIN, WorkerRecord, WorkerReturn,
+    validate_plan_approval,
 };
 pub use skills::{
     ALLOWED_TOOLS_NOTE, DeclaredNeedNotice, DeclaredNeeds, InvalidSkill, MemoryNeed, NetworkNeed,

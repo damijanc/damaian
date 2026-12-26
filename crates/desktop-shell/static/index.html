@@ -483,6 +483,37 @@
           </div>
         </section>
       </main>
+
+      <section
+        id="review-panel"
+        class="review-panel"
+        aria-label="Review the patch"
+        tabindex="-1"
+        hidden
+      >
+        <div
+          id="review-panel-resize"
+          class="review-panel-resize"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize review panel"
+          tabindex="0"
+        ></div>
+        <header class="review-panel-header">
+          <div id="review-panel-heading" class="review-panel-heading"></div>
+          <button
+            id="review-panel-hide"
+            class="icon-btn"
+            type="button"
+            aria-label="Hide review"
+            title="Hide review"
+          >
+            ✕
+          </button>
+        </header>
+        <div id="review-panel-body" class="review-panel-body"></div>
+        <div id="review-panel-footer"></div>
+      </section>
     </div>
     <section id="settings-shell" class="settings-shell" aria-label="Settings" hidden>
       <aside class="settings-sidebar">

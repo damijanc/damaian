@@ -92,7 +92,7 @@ pub(crate) fn handle_apply_patch(stream: &mut dyn Write, request: &Request) -> R
                 200,
                 "application/json",
                 &format!(
-                    "{{\"patchId\":\"{}\",\"appliedFiles\":[],\"warningCount\":{},\"blockedBySecrets\":[{}]}}",
+                    "{{\"patchId\":\"{}\",\"appliedFiles\":[],\"warningCount\":{},\"blockedBySecrets\":[{}],\"verificationDue\":false}}",
                     escape_json(&patch_id),
                     flagged.len(),
                     generated_secret_warnings_json(&flagged)
@@ -118,13 +118,25 @@ pub(crate) fn handle_apply_patch(stream: &mut dyn Write, request: &Request) -> R
         200,
         "application/json",
         &format!(
-            "{{\"patchId\":\"{}\",\"appliedFiles\":[{}],\"warningCount\":{},\"hookWarnings\":[{}]}}",
+            "{{\"patchId\":\"{}\",\"appliedFiles\":[{}],\"warningCount\":{},\"hookWarnings\":[{}],\"verificationDue\":{}}}",
             escape_json(&result.patch_id),
             json_string_array(&result.applied_files),
             result.warnings.len(),
-            json_string_array(&result.hook_warnings)
+            json_string_array(&result.hook_warnings),
+            verification_due(&engine, &patch_id)
         ),
     )
+}
+
+/// Whether the window should start this patch's verification now (spec 120
+/// §5.6). The decision is already recorded, so a log that cannot be read does
+/// not turn it into a failed request: nothing is started, and a due
+/// verification is offered again by the next launch's sweep.
+fn verification_due(engine: &WorkspaceEngine, patch_id: &str) -> bool {
+    engine
+        .edit_orchestrator
+        .verification_due_for_patch(patch_id)
+        .unwrap_or(false)
 }
 
 /// A failed apply. A stale patch (spec 115 requirement 4) is a 409 the card
@@ -166,6 +178,42 @@ pub(crate) fn handle_patch_rework(stream: &mut dyn Write, request: &Request) -> 
     session_in_repository(&engine, &repo, &rework.session_id)?;
     let body = serde_json::to_string(&rework).map_err(|error| error.to_string())?;
     write_response(stream, request, 200, "application/json", &body)
+}
+
+/// `GET /api/patch-review?repo=…&patch_id=…` (spec 120 §5.4): a stored patch
+/// with its diff, each file's state and, for a stale one, the changes recorded
+/// when it was refused. Changes nothing.
+pub(crate) fn handle_patch_review(stream: &mut dyn Write, request: &Request) -> Result<(), String> {
+    let repo = required_param(request, "repo")?;
+    let patch_id = required_param(request, "patch_id")?;
+    // The id becomes a file name in the patch store.
+    if !is_plain_id(&patch_id) {
+        return Err(format!("Invalid patch id: {patch_id}"));
+    }
+    let engine = engine_for_repo(&repo)?;
+    let patch = engine
+        .patch_store
+        .load(&patch_id)
+        .map_err(|error| format!("Patch {patch_id} can no longer be read: {error}"))?;
+    // As for `/api/patch-rework`: the patch store is shared by every
+    // repository, and the conversation a patch was asked from is its session.
+    let session_id = if patch.origin_session_id.is_empty() {
+        &patch.session_id
+    } else {
+        &patch.origin_session_id
+    };
+    session_in_repository(&engine, &repo, session_id)?;
+    let mut body = patch_payload_with_states(&engine, &patch, &patch.session_id)?;
+    let stale_files = engine
+        .session_store
+        .read_patch_superseded(&patch.session_id)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .rfind(|event| event.patch_id == patch.id)
+        .map(|event| event.files)
+        .unwrap_or_default();
+    body["staleFiles"] = serde_json::json!(stale_files);
+    write_response(stream, request, 200, "application/json", &body.to_string())
 }
 
 pub(crate) fn handle_rollback_patch(
@@ -218,10 +266,11 @@ pub(crate) fn handle_reject_patch_files(
         200,
         "application/json",
         &format!(
-            "{{\"patchId\":\"{}\",\"rejectedFiles\":[{}],\"path\":\"{}\"}}",
+            "{{\"patchId\":\"{}\",\"rejectedFiles\":[{}],\"path\":\"{}\",\"verificationDue\":{}}}",
             escape_json(&patch_id),
             json_string_array(&paths),
-            escape_json(&path.to_string_lossy())
+            escape_json(&path.to_string_lossy()),
+            verification_due(&engine, &patch_id)
         ),
     )
 }

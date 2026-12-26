@@ -1,0 +1,294 @@
+//! Spec 120 Task 2 (`docs/specs/120_patch_review_panel/proposal.md`
+//! requirements 1-9 and 15): the review panel. As for the other assertions
+//! about `app.js`, these read its source; the behaviour itself was driven on
+//! the inspection harness (the task's progress row).
+
+use super::tests::app_js_function;
+use std::fs;
+use std::path::Path;
+use workspace_engine::{
+    CancelToken, Config, MockModelAdapter, ModelAdapter, ModelRequest, ModelRun, ToolCall,
+};
+
+/// The model name that selects [`InspectionModel`] on the inspection harness.
+pub(super) const INSPECTION_MODEL: &str = "patch-review-inspection";
+
+/// Answers a chat turn whose prompt names a scenario ("scenario: long") with
+/// that patch, or with a command to approve ("scenario: command"), so the
+/// harness can raise a live one: a decision waiting when the server starts is
+/// reattached as a recovery card instead.
+struct InspectionModel;
+
+/// `chat_model_adapter`'s test hook.
+pub(super) fn inspection_adapter_for(config: &Config) -> Option<Box<dyn ModelAdapter>> {
+    (config.model_name == INSPECTION_MODEL).then(|| Box::new(InspectionModel) as _)
+}
+
+fn numbered(lines: usize, edit: impl Fn(usize) -> Option<String>) -> String {
+    (1..=lines)
+        .map(|n| edit(n).unwrap_or_else(|| format!("// line {n}")) + "\n")
+        .collect()
+}
+
+/// The files the scenarios change.
+pub(super) fn write_inspection_files(repo: &Path) {
+    fs::create_dir_all(repo.join("panel")).unwrap();
+    for name in ["client.rs", "server.rs", "config.rs"] {
+        fs::write(repo.join("panel").join(name), numbered(300, |_| None)).unwrap();
+    }
+}
+
+fn scenario_files(prompt: &str) -> Vec<(&'static str, String)> {
+    let changed = |n: usize| {
+        n.is_multiple_of(3)
+            .then(|| format!("fn changed_{n}() {{}}"))
+    };
+    // Three separate hunks.
+    let hunks = |n: usize| {
+        [10, 100, 200]
+            .contains(&n)
+            .then(|| format!("fn changed_{n}() {{}}"))
+    };
+    if prompt.starts_with("scenario: long") {
+        vec![
+            ("panel/client.rs", numbered(300, hunks)),
+            ("panel/server.rs", numbered(300, changed)),
+            ("panel/config.rs", numbered(300, changed)),
+        ]
+    } else if prompt.starts_with("scenario: secret") {
+        // Assembled here so this file holds nothing that looks like a key.
+        let key = format!("const KEY: &str = \"{}{}\";", "AKIA", "QWERTYUIOPASDFGH");
+        vec![(
+            "panel/config.rs",
+            numbered(300, |n| (n == 5).then(|| key.clone())),
+        )]
+    } else if prompt.starts_with("scenario: two") {
+        vec![
+            ("panel/client.rs", numbered(300, hunks)),
+            (
+                "panel/server.rs",
+                numbered(300, |n| (n == 50).then(|| "fn served() {}".to_string())),
+            ),
+        ]
+    } else {
+        Vec::new()
+    }
+}
+
+impl ModelAdapter for InspectionModel {
+    fn stream_response(
+        &mut self,
+        request: &ModelRequest,
+        cancel: &CancelToken,
+        on_token: &mut dyn FnMut(&str),
+        on_wait: &mut dyn FnMut(u64),
+    ) -> workspace_engine::Result<ModelRun> {
+        let prompt = request
+            .messages
+            .last()
+            .filter(|message| message.role != "tool")
+            .and_then(|_| request.messages.iter().rfind(|m| m.role == "user"))
+            .and_then(|message| {
+                message
+                    .content
+                    .rfind("scenario: ")
+                    .map(|at| &message.content[at..])
+            })
+            // The last one named: a prompt also carries the turns before it.
+            .unwrap_or_default();
+        let files = scenario_files(prompt);
+        let (answer, calls) = if prompt.starts_with("scenario: command") {
+            let call = ToolCall {
+                id: "call_inspection".to_string(),
+                name: "run_command".to_string(),
+                arguments_json: r#"{"command":"touch panel/made.txt","reason":"Write a marker."}"#
+                    .to_string(),
+            };
+            (String::new(), vec![call])
+        } else if files.is_empty() {
+            ("Done.".to_string(), Vec::new())
+        } else {
+            let files: Vec<_> = files
+                .into_iter()
+                .map(|(path, content)| serde_json::json!({ "path": path, "content": content }))
+                .collect();
+            let arguments = serde_json::json!({
+                "summary": "Retry uploads on 503 and make the limit a setting",
+                "files": files,
+            });
+            let call = ToolCall {
+                id: "call_inspection".to_string(),
+                name: "propose_patch".to_string(),
+                arguments_json: arguments.to_string(),
+            };
+            (String::new(), vec![call])
+        };
+        MockModelAdapter::new_sequence_with_tool_calls(vec![answer], vec![calls])
+            .stream_response(request, cancel, on_token, on_wait)
+    }
+}
+
+/// `name`'s body inside `outer`, for the functions a review closes over.
+fn inner<'a>(outer: &'a str, name: &str) -> &'a str {
+    let start = outer
+        .find(&format!("function {name}("))
+        .unwrap_or_else(|| panic!("no inner function {name}"));
+    let rest = &outer[start..];
+    &rest[..rest.find("\n  }\n").expect("the function ends")]
+}
+
+/// Requirement 6: opening the panel moves no focus and selects nothing. Only
+/// the user's own Show and Open may, and a panel that replaces another keeps
+/// the focus that was already inside.
+#[test]
+fn opening_the_panel_by_itself_never_moves_the_focus() {
+    let present = app_js_function("presentPatchReview");
+    assert!(!present.contains("focus("), "{present}");
+    let show = app_js_function("showPatchReview");
+    assert_eq!(show.matches("focus(").count(), 1, "{show}");
+    assert!(show.contains("if (hadFocus) $(\"review-panel\").focus("));
+    let append = app_js_function("appendProposals");
+    assert!(
+        append.contains("pendingCard === reviewToOpen.line) presentPatchReview(reviewToOpen);"),
+        "only the patch the session waits on opens by itself: {append}"
+    );
+}
+
+/// Global constraint: hiding, closing or replacing the panel decides nothing.
+#[test]
+fn hiding_the_panel_decides_nothing() {
+    for name in [
+        "hidePatchReview",
+        "showPatchReview",
+        "leavePatchReview",
+        "wireReviewPanel",
+    ] {
+        let body = app_js_function(name);
+        for forbidden in ["api(", "settlePendingDecision", "onResolved"] {
+            assert!(!body.contains(forbidden), "{name} has {forbidden}: {body}");
+        }
+    }
+}
+
+/// Requirement 8: the panel never shows one session's patch in another, and
+/// the Workers board hides it.
+#[test]
+fn the_panel_belongs_to_its_session() {
+    let load = app_js_function("loadSession");
+    let leave = load
+        .find("leavePatchReview(sessionId);")
+        .expect("loading a session leaves the other's review");
+    assert!(leave < load.find("await ").unwrap(), "before any wait");
+    assert!(app_js_function("clearChat").contains("leavePatchReview(null);"));
+    assert!(app_js_function("openWorkersBoard").contains("leavePatchReview(null);"));
+    let present = app_js_function("presentPatchReview");
+    assert!(
+        present.contains("workersBoardOpen || review.sessionId !== currentSessionId"),
+        "{present}"
+    );
+}
+
+/// Requirement 4: a single hunk's tick reaches the footer, and an apply sends
+/// the selection as it was at the click.
+#[test]
+fn the_counts_follow_single_hunks_and_an_apply_sends_the_ticks() {
+    assert!(app_js_function("renderHunks").contains("onToggle(hunk);"));
+    let review = app_js_function("createPatchReview");
+    assert!(inner(review, "renderFile").contains("renderHunks(file, onHunk, hunkBoxes)"));
+    assert!(inner(review, "selectionChanged").contains("updateCounts();"));
+    assert!(inner(review, "applySelected").contains("runApply(snapshotSelection(paths))"));
+    // A tick after a secret warning withdraws it: "Apply anyway" must not send
+    // a selection that is no longer the one shown.
+    assert!(inner(review, "selectionChanged").contains("state.secrets = null;"));
+}
+
+/// §5.2: an applied file stays in the review, with the hunks that were sent.
+#[test]
+fn an_applied_file_stays_in_the_review() {
+    let review = app_js_function("createPatchReview");
+    let mark = inner(review, "markFiles");
+    assert!(mark.contains("file.state = nextState;"), "{mark}");
+    assert!(mark.contains("sent.includes(hunk.id)"), "{mark}");
+    assert!(!review.contains("state.files = "), "{review}");
+    // A redraw leaves the conversation where the user scrolled it.
+    assert!(!review.contains("chat-log"), "{review}");
+}
+
+/// Requirement 5 and design O4: after a secret warning no button is filled.
+#[test]
+fn a_secret_warning_leaves_no_filled_button() {
+    let review = app_js_function("createPatchReview");
+    let footer = inner(review, "renderFooter");
+    let branch = &footer[footer.find("} else if (state.secrets) {").unwrap()..];
+    let branch = &branch[..branch.find("} else {").unwrap()];
+    assert!(
+        branch.contains("\"Cancel\", \"btn-sm btn-quiet\""),
+        "{branch}"
+    );
+    assert!(branch.contains("\"Apply anyway\", \"btn-sm\""), "{branch}");
+    assert!(!branch.contains("btn-primary"), "{branch}");
+    assert!(branch.contains("allowSecrets: true"), "{branch}");
+}
+
+/// §5.6: a verification starts only when the engine says one is due, and the
+/// one-shot source never starts one.
+#[test]
+fn a_verification_starts_only_when_it_is_due() {
+    let append = app_js_function("appendProposals");
+    assert!(
+        append.contains("if (verificationDue) verifyReviewedPatch("),
+        "{append}"
+    );
+    let review = app_js_function("createPatchReview");
+    assert_eq!(
+        review
+            .matches("reportResolvedIfSettled(result.verificationDue)")
+            .count(),
+        2,
+        "apply and reject both pass the engine's answer on"
+    );
+    let one_shot = app_js_function("proposePatchFromChat");
+    assert!(
+        !one_shot.contains("startVerification") && !one_shot.contains("verifyReviewedPatch"),
+        "{one_shot}"
+    );
+}
+
+/// Requirement 15: the open panel is the waiting patch's home, and Show opens
+/// it and takes the focus.
+#[test]
+fn the_composer_slot_points_to_the_panel() {
+    let entry = app_js_function("composerStatusEntry");
+    assert!(entry.contains("decision && !reviewShown &&"), "{entry}");
+    let focus = app_js_function("focusPendingDecision");
+    let show = focus.find("showPatchReview(review);").expect("Show opens");
+    let take = focus.find("$(\"review-panel\").focus(").expect("focuses");
+    assert!(show < take, "{focus}");
+}
+
+/// Requirement 9 and §5.1: the width is the user's, the conversation keeps
+/// 420px, and every rule that sets `display` has its `[hidden]` rule.
+#[test]
+fn the_panel_has_a_width_a_narrow_form_and_hides() {
+    let css = super::STYLE_CSS;
+    assert!(css.contains("clamp(380px, var(--review-panel-width, 540px)"));
+    for rule in [
+        ".review-panel[hidden]",
+        ".review-panel-footer[hidden]",
+        ".review-line[hidden]",
+    ] {
+        assert!(css.contains(rule), "{rule}");
+    }
+    let narrow = &css[css.find("@media (max-width: 1100px)").unwrap()..];
+    let narrow = &narrow[..narrow.find("@media (max-width: 760px)").unwrap()];
+    assert!(narrow.contains("width: min(620px, 100%);"), "{narrow}");
+    let wire = app_js_function("wireReviewPanel");
+    for needle in [
+        "localStorage.getItem(reviewPanelWidthStorageKey)",
+        "setPointerCapture(event.pointerId)",
+        "\"ArrowLeft\"",
+        "\"dblclick\"",
+    ] {
+        assert!(wire.contains(needle), "wireReviewPanel lacks {needle}");
+    }
+}

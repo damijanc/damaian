@@ -316,7 +316,7 @@ paste one that a text message would have had cleaned.
 | **Never** | An image fetched from a URL, including one named by a fetched page ([spec 51](../51_external_reference_retrieval/proposal.md) §5.3 constraint 5 forbids sub-resource loading, and an image is a sub-resource) |
 | Size | An input byte cap, a long-edge cap, an encoded byte cap and a per-message count cap (O2). A larger image is downscaled once, with the original and new dimensions shown; one that cannot be brought under the caps is refused |
 | Storage | Written to `<data>/images/<sha256>.<ext>` after normalising, so the transcript is stable if the user moves or deletes the original, and the same image attached twice is stored once |
-| Provenance | Recorded as user-attached or agent-captured, and shown as such in [spec 27](../27_context_inspector/proposal.md) |
+| Provenance | Recorded as user-attached or agent-captured, and shown as such in [spec 27](../27_context_inspector/proposal.md). The bytes cannot say it, so an empty `<sha256>.captured` file marks an image Damaian captured. The same pixels attached by the user as well stay "captured": that is the safe mistake |
 
 Normalising — decode, take a GIF's first frame, downscale, re-encode — happens
 once, in the engine, for every source (O1). The hash is of the stored, sent
@@ -353,7 +353,9 @@ than coordinating a change to it. Each screenshot is a `WebDiagnosticArtifact`
 `web-diagnostics/`. Including one copies it through the same validation and
 normalisation as any other image (§5.4), resolving its path with the same
 containment rule; the include route takes the session, the diagnostic and the
-artifact, not a path. Spec 12 sends the model text only, so nothing there has
+artifact's index, not a path. It does not require the kind `screenshot`: a
+server that lists bare paths gives no kind and the card shows its images all the
+same, so the content decides. Spec 12 sends the model text only, so nothing there has
 to be undone.
 
 ### 5.6 Cost
@@ -411,6 +413,20 @@ malformed references. A turn that is already recorded and resumes on another
 model (after a context review or another pause, or through an approved provider
 fallback) is checked again; it ends `Failed`, with the reason as its last
 message.
+
+**A provider fallback is offered only where it can work.** While the turn's
+messages carry images, a provider whose model does not accept them is passed
+over and the next qualifying one is offered; the rule is asked about the model
+the fallback would answer with. If none is left, the turn ends as it does with
+no fallback configured, with the provider's error
+([spec 56](../56_provider_fallback_consent/proposal.md) §5.2, §5.5). The check
+at resume stays, because settings can change while the offer waits. Without
+images the choice is unchanged.
+
+**A turn names its images by hash.** The shell's `/api/ask` and
+`/api/ask-stream` take `images`, one hash per line, and rebuild each reference
+from the store, so the client cannot misstate an image's size or origin; a hash
+that is not stored fails the request before a session exists.
 
 **In the manifest** the images are their own rows (`images`: reference, estimated
 tokens, `estimated: true`), beside the conversation and system-prompt figures.
