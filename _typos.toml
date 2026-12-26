@@ -7,6 +7,9 @@ extend-exclude = [
   # Specifies the typo fixes that motivated the release gate, so it has to
   # quote the misspellings it removes. typos has no inline-ignore directive.
   "docs/specs/09_release_quality_gate.md",
+  # Somebody else's text, imported by scripts/import-web-guides.mjs. A fix here
+  # would be lost with the next version.
+  "crates/workspace-engine/popular_skills/web-guidance/guides/",
 ]
 
 [default.extend-identifiers]

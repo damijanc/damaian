@@ -36,10 +36,12 @@ model (Superpowers 7.0.2, Modern Web Guidance 1.0.1), and by reading the texts:
   need subagents. `systematic-debugging` refers to two other Superpowers skills
   and holds a shell script and a TypeScript example.
 - **Modern Web Guidance**
-  (https://developer.chrome.com/docs/modern-web-guidance) is Apache-2.0. Its
+  (https://developer.chrome.com/docs/modern-web-guidance) has two licences: its
+  README puts the guides under CC BY 4.0 and the code under Apache-2.0
+  (corrected in Task 3; this spec first said Apache-2.0 for all of it). Its
   `SKILL.md` works through `npx -y modern-web-guidance@latest`: it needs Node.js,
   runs whatever is published that day, and reports usage by default. But the
-  package also holds the guides themselves: 210 Markdown files, about 2 MB,
+  package also holds the guides themselves: 210 Markdown files (1.0.1), about 2 MB,
   without scripts. They refer to each other through `npx` 208 times in 67 files.
   Three are longer than one read. A list of all their names is under 7 KB, so it
   fits in `SKILL.md`.

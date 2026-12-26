@@ -13,7 +13,7 @@ use workspace_engine::{
     ProjectIdentity, SecretScanner, SelectedBy, SessionMode, SkillReviewDecision, SkillSource,
     SkillState, ToolCall, TurnProgress, TurnSink, UserConfirmation, WorkspaceEngine,
     add_popular_skill, add_user_skill, list_popular_skills, list_skills, load_package,
-    read_popular_skill, review_skill, select_skill, set_skill_enabled,
+    read_popular_skill, read_selected_skill_file, review_skill, select_skill, set_skill_enabled,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -429,4 +429,55 @@ fn a_drafted_skill_is_applied_as_a_patch_and_then_waits_for_review() {
     assert_eq!(fixture.state("release-notes"), SkillState::PendingReview);
     fixture.approve("release-notes");
     assert_eq!(fixture.state("release-notes"), SkillState::Active);
+}
+
+/// Spec 121 Task 3. What a model gets from `web-guidance` is the guide itself:
+/// all of it, in parts, and with nothing in it taken for a secret.
+#[test]
+fn every_web_guide_can_be_read_to_the_end_as_it_was_written() {
+    let fixture = Fixture::new("web-guides");
+    let config = fixture.config();
+    let name = "web-guidance";
+    let shown = read_popular_skill(name).expect("it ships");
+    let copy = add_popular_skill(&config, name, &shown.hash).expect("it can be added");
+    set_skill_enabled(&config, &fixture.root, name, true).expect("and enabled");
+    let config = fixture.config();
+    let selected = select_skill(
+        &config,
+        &fixture.root,
+        SessionMode::Code,
+        name,
+        SelectedBy::User,
+    )
+    .unwrap_or_else(|refusal| panic!("{refusal}"));
+
+    let scanner = SecretScanner::new(config.secret_patterns.clone());
+    let mut read_in_parts = 0;
+    let mut redacted = Vec::new();
+    for file in shown
+        .files
+        .iter()
+        .filter(|file| file.starts_with("guides/"))
+    {
+        let written = fs::read_to_string(copy.join(file)).unwrap();
+        let mut read = String::new();
+        let mut offset = None;
+        loop {
+            let part = read_selected_skill_file(&selected, file, offset).expect("it can be read");
+            read.push_str(&part.content);
+            if part.next_offset.is_none() {
+                break;
+            }
+            if offset.is_none() {
+                read_in_parts += 1;
+            }
+            offset = part.next_offset;
+        }
+        assert_eq!(read, written, "{file}");
+        if scanner.redact(&written).text != written {
+            redacted.push(file.clone());
+        }
+    }
+    assert!(read_in_parts > 0, "no guide needs a second read any more");
+    assert!(redacted.is_empty(), "redacted: {redacted:?}");
 }

@@ -72,6 +72,14 @@ const ORIGINS: &[PopularSkillOrigin] = &[
         adapted: true,
     },
     PopularSkillOrigin {
+        name: "web-guidance",
+        summary: "Current practice for HTML, CSS and browser JavaScript",
+        source: "Modern Web Guidance",
+        source_url: Some("https://github.com/GoogleChrome/modern-web-guidance"),
+        license: "CC-BY-4.0, code Apache-2.0",
+        adapted: true,
+    },
+    PopularSkillOrigin {
         name: "write-a-skill",
         summary: "Turn your way of working into a skill",
         source: "Damaian",
@@ -648,6 +656,7 @@ mod tests {
                 }
                 for foreign in [
                     "npx -y modern-web-guidance",
+                    "modern-web-guidance@",
                     "superpowers:",
                     "human partner",
                     "subagent",
@@ -659,9 +668,54 @@ mod tests {
             // A reference file nothing points to is never read.
             let skill_md = shipped().read(name).unwrap().skill_md;
             for (path, _) in &skill.files {
+                // Listed by topic; the next test reads that list.
+                if path.starts_with("guides/") {
+                    continue;
+                }
                 assert!(
                     ["SKILL.md", "LICENSE", "SOURCE.md"].contains(path) || skill_md.contains(path),
                     "{name}: SKILL.md does not mention {path}"
+                );
+            }
+        }
+    }
+
+    /// Acceptance 7: the list in `SKILL.md` and the files are the same set, and
+    /// a guide only points to guides that ship.
+    #[test]
+    fn web_guidance_lists_every_guide_once_and_every_reference_leads_somewhere() {
+        let skill = shipped().find("web-guidance").unwrap();
+        let guides: Vec<&str> = skill
+            .files
+            .iter()
+            .map(|(path, _)| *path)
+            .filter(|path| path.starts_with("guides/"))
+            .collect();
+        let skill_md = shipped().read("web-guidance").unwrap().skill_md;
+        let (_, list) = skill_md.split_once("<!-- guide list -->").unwrap();
+        let (list, _) = list.split_once("<!-- end of guide list -->").unwrap();
+        let mut listed = Vec::new();
+        for line in list.trim().lines() {
+            let (topic, names) = line
+                .strip_prefix("- **")
+                .and_then(|line| line.split_once("**: "))
+                .unwrap_or_else(|| panic!("not a topic: {line}"));
+            listed.extend(
+                names
+                    .split(", ")
+                    .map(|name| format!("guides/{topic}/{name}.md")),
+            );
+        }
+        listed.sort();
+        assert_eq!(listed, guides);
+
+        for (path, bytes) in &skill.files {
+            let text = std::str::from_utf8(bytes).unwrap();
+            for reference in text.split("`guides/").skip(1) {
+                let target = format!("guides/{}", reference.split('`').next().unwrap());
+                assert!(
+                    target.contains('<') || guides.contains(&target.as_str()),
+                    "{path} points to {target}"
                 );
             }
         }

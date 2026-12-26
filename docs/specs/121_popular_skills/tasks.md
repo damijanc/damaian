@@ -33,10 +33,14 @@ decisions (O1–O4, D1–D11) are in [`context.md`](context.md).
 | Task | State | Durable result |
 |---|---|---|
 | 1 · Shipped packages in the engine (req 3–8, 11, 12) | Done 2026-12-24 | `popular_skills.rs`, with `code-review` as the first package. `build.rs` packs every file under `popular_skills/`, hidden ones left out, so Tasks 2 and 3 add a folder and one entry in `ORIGINS`; a test fails if either is missing. `add_user_skill` and `add_popular_skill` publish through `publish_user_skill`. For Task 4: `add_popular_skill` leaves the copy off, so the route follows it with `enable_shown_user_skill` and the same hash; `newer_popular_version` gives the dialog its file lists, `edited` and both hashes. Shipped packages are checked and hashed once per process. Deviation: `replace_with_popular_skill` also refuses a copy without a record. Local checks: clippy for `workspace-engine` clean, 113 skill tests in three crates pass; three deliberate faults (enablement not renewed, `.DS_Store` counted, late edit not checked) were each caught. Workspace clippy and tests are left to CI |
-| 2 · The two Superpowers skills and `write-a-skill` (req 13–15) | Done 2026-12-26 | Adapted from Superpowers 7.1.0, which the owner had downloaded for this; it differs from 7.0.2 only in a few lines of `systematic-debugging`. Both keep their method and gain a section "Working in Damaian": the test and the code are two patches, because the user reviews each; "delete it" never means the user's code; diagnostic output is a temporary patch. All three work in Code mode only, because the other modes refuse the edits they need. `write-a-skill` was tested through a turn: its own example is proposed with `propose_patch`, applied, listed as needing review and approved. The acceptance 7 test covers every shipped package, so Task 3 is checked by it as soon as it adds one; it also wants each reference file named in `SKILL.md`. Local checks: clippy for `workspace-engine` clean, 92 engine skill tests pass. No skill was tried with a live model yet (Task 5) |
-| 3 · `web-guidance` (req 13–15) | Not started | |
+| 2 · The two Superpowers skills and `write-a-skill` (req 13–15) | Done 2026-12-26 | Adapted from Superpowers 7.1.0, downloaded for this with the owner's OK; it differs from 7.0.2 only in a few lines of `systematic-debugging`. Both keep their method and gain a section "Working in Damaian": the test and the code are two patches, because the user reviews each; "delete it" never means the user's code; diagnostic output is a temporary patch. All three work in Code mode only, because the other modes refuse the edits they need. `write-a-skill` was tested through a turn: its own example is proposed with `propose_patch`, applied, listed as needing review and approved. The acceptance 7 test covers every shipped package, so Task 3 is checked by it as soon as it adds one; it also wants each reference file named in `SKILL.md`. Local checks: clippy for `workspace-engine` clean, 92 engine skill tests pass. No skill was tried with a live model yet (Task 5) |
+| 3 · `web-guidance` (req 13–15) | Done 2026-12-26 | 209 guides of Modern Web Guidance 1.0.5, downloaded with the owner's OK, imported by `scripts/import-web-guides.mjs`; 76 of them are changed and say so. The script writes nothing if a reference is unknown, leads to a left-out topic or has a new form (tried with all three). **The licence differs from what this spec said:** the guides are CC BY 4.0, only the project's code is Apache-2.0, so `LICENSE` states both and the table says `CC-BY-4.0, code Apache-2.0`. A test reads every guide to the end in parts and compares it with the file. It found that the secret filter would hide two sample tokens in `js`; the script renames them and the filter is unchanged. `SKILL.md` is 8 KB, about 2,000 tokens. The package is 2,129,234 bytes, the other four together about 51 KB. **For Task 4:** the size of the programs is measured there, because the linker drops the packages until the shell and the command line use them. Local checks: clippy for `workspace-engine` clean, 94 engine skill tests pass. Not tried with a live model yet (Task 5) |
 | 4 · Settings, dialog, routes and command line (req 1, 2, 5–12, 16) | Not started | |
 | 5 · Live runs, documentation and close-out | Not started | |
+
+**CI (2026-12-26):** the full seven-check gate passed in CI for the `main` push that
+contains Tasks 1 to 3 (Quality run 51937899637). Rows above that leave the workspace
+checks to CI were written before that run.
 
 ## Task 1 · Shipped packages in the engine (req 3–8, 11, 12)
 
@@ -89,21 +93,22 @@ Checks: `cargo nextest run -p workspace-engine skill`.
 Files: `scripts/import-web-guides.mjs`,
 `workspace-engine/popular_skills/web-guidance/`, the table, `_typos.toml`.
 
-- [ ] The import script: takes the folder of an unpacked release, leaves out the
+- [x] The import script: takes the folder of an unpacked release, leaves out the
       two topics, rewrites the `npx … retrieve` references to files in the
       package, puts the "changed by Damaian" notice in each changed file, and
       prints the guide list by topic. A reference it cannot resolve is an error,
       except to a topic that was left out, whose sentence it reports for a person
       to fix.
-- [ ] `SKILL.md`, written by hand: when to use it, the guide list, how to read a
+- [x] `SKILL.md`, written by hand: when to use it, the guide list, how to read a
       long guide in parts, how to treat browser support, and what to say about the
       guides that were used. Under 4,000 tokens.
-- [ ] `LICENSE` and `SOURCE.md`; ask the owner about the source as in
+- [x] `LICENSE` and `SOURCE.md`; ask the owner about the source as in
       Task 2 (the copy on their Mac is 1.0.1).
-- [ ] Exclude the guides from `typos`, with the reason. They are somebody else's
+- [x] Exclude the guides from `typos`, with the reason. They are somebody else's
       text.
 - [ ] Record what the package adds to `damaian` and `damaian-desktop-shell`.
-- [ ] Tests: acceptance 7 for this package, and reading its longest guide to the
+      Moved to Task 4: neither program contains the packages until it uses them.
+- [x] Tests: acceptance 7 for this package, and reading its longest guide to the
       end in parts.
 
 Checks: `cargo nextest run -p workspace-engine skill`; `npm run lint:web`.
@@ -126,6 +131,8 @@ Files: `desktop-shell/src/{skill_api,routes,lib,skill_route_tests}.rs`,
       its own port (`DAMAIAN_UI_INSPECTION_PORT`, never 4765) and its own data
       directory, stopped by PID: both themes, a narrow window, keyboard only, the
       long file list of `web-guidance`.
+- [ ] Record what the packages add to `damaian` and `damaian-desktop-shell`
+      (acceptance 10): before, release builds of 17,964,672 and 24,083,056 bytes.
 
 Checks: `cargo nextest run -p desktop-shell skill`;
 `cargo nextest run -p damaian-cli skill`.
@@ -142,4 +149,4 @@ Checks: `cargo nextest run -p desktop-shell skill`;
       no longer loads. `SECURITY.md` "Skills": what ships and that it is off.
 - [ ] `CHANGELOG.md`: remove the Unreleased item.
 - [ ] Status line, README row, "What to build next", header dates and this table.
-- [ ] Record the CI result when there is one.
+- [ ] Record the CI result for Tasks 4 and 5 when there is one.

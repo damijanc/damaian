@@ -1,6 +1,6 @@
 # Feature Spec: Skills
 
-Status: Done 2026-12-24 (specified 2026-12-04 as a folder spec, started 2026-12-04; all eight tasks in [tasks.md](tasks.md); the full seven-check gate passed in CI on 2026-12-24 for Tasks 1–5 and 7, and has not yet run on Task 6)
+Status: Done 2026-12-24 (specified 2026-12-04 as a folder spec, started 2026-12-04; all eight tasks in [tasks.md](tasks.md); the full seven-check gate passed in CI on 2026-12-24 for Tasks 1–5 and 7, and on 2026-12-26 with Task 6)
 Order: 118 of 118
 Plan: `docs/PLAN/04_phase_4_customization_and_extensibility.md`, Phase 4, Work
 Package 1, "Skills" (Should). That directory is local-only and not committed,

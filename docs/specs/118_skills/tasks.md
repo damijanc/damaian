@@ -69,7 +69,8 @@ accepted as recommended on 2026-12-04) are in [`context.md`](context.md).
 **CI (2026-12-24):** the full seven-check gate passed in CI on 2026-12-24 for the
 `main` push that contains Tasks 1 to 5 and 7 (Quality run 51564105303). Rows above that
 leave the workspace checks to CI were written before that run. It did not
-cover Task 6, which was merged afterwards.
+cover Task 6, which was merged afterwards; the gate passed with it on 2026-12-26
+(Quality run 51937899637).
 
 ## Task 1 · Package format, validation and hash (req 2, 3, 4; D1, D4, D10)
 

@@ -1,6 +1,6 @@
 # Feature Spec: Popular Skills
 
-Status: In progress (specified and started 2026-12-24 as a folder spec; Tasks 1 and 2 of five in [tasks.md](tasks.md) are Done)
+Status: In progress (specified and started 2026-12-24 as a folder spec; Tasks 1–3 of five in [tasks.md](tasks.md) are Done)
 Order: 121 of 121
 Plan: `docs/PLAN/04_phase_4_customization_and_extensibility.md`, Phase 4, Work
 Package 7, "Predefined Skills" (Should). That directory is local-only and not
@@ -84,8 +84,8 @@ to change from then on. One of them helps the user write a new skill.
     subagent Damaian does not have. None contains a script. Each is within
     spec 118's limits.
 15. **Adapted work is credited.** An adapted package holds its `LICENSE` and a
-    `SOURCE.md` with the address, version and what was changed. Files changed
-    from Apache-2.0 work say so in the file.
+    `SOURCE.md` with the address, version and what was changed. A changed guide
+    of `web-guidance` says so in the file, as its licence asks.
 
 ### Command line
 
@@ -113,7 +113,7 @@ to change from then on. One of them helps the user write a new skill.
 | `code-review` | Review your changes and list what is wrong | Damaian | MIT |
 | `test-driven-development` | Write a failing test first, then the code | Superpowers | MIT |
 | `systematic-debugging` | Find the cause before changing anything | Superpowers | MIT |
-| `web-guidance` | Current practice for HTML, CSS and browser JavaScript | Modern Web Guidance | Apache-2.0 |
+| `web-guidance` | Current practice for HTML, CSS and browser JavaScript | Modern Web Guidance | CC-BY-4.0, code Apache-2.0 |
 | `write-a-skill` | Turn your way of working into a skill | Damaian | MIT |
 
 - **`code-review`** moves here from `examples/skills/`, unchanged.
