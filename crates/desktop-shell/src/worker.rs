@@ -27,6 +27,7 @@ use crate::host::{
     refuse_terminal_stdin, tokens_match, watch_lifeline,
 };
 use serde_json::{Map, Value, json};
+use workspace_engine::session::message_kind;
 use workspace_engine::worker_progress::{ProgressKind, ProgressWriter};
 use workspace_engine::{
     AgentPlanProposal, CancelToken, ChatTurnOptions, ChatTurnResult, Config, ModelAdapter,
@@ -1256,7 +1257,14 @@ impl TurnDriver {
             .into_iter()
             .rev()
             .find(|message| {
-                message.role == "assistant" && message.task_id.as_deref() == Some(task.id.as_str())
+                // A skill's status row is the engine's line, not the worker's
+                // answer (spec 118 §5.8).
+                message.role == "assistant"
+                    && message.task_id.as_deref() == Some(task.id.as_str())
+                    && !matches!(
+                        message.kind.as_deref(),
+                        Some(message_kind::SKILL_SELECTED | message_kind::SKILL_REFUSED)
+                    )
             })
             .map(|message| message.content)
             .filter(|content| !content.trim().is_empty())
@@ -1561,9 +1569,11 @@ impl ProgressSink<'_> {
             }
             // The session is the worker's own, and diagnostics are in the
             // session log; neither is a board column.
+            // A status row is in the session log too.
             TurnProgress::Session(_)
             | TurnProgress::WebDiagnostic(_)
-            | TurnProgress::Context(_) => {}
+            | TurnProgress::Context(_)
+            | TurnProgress::StatusRow { .. } => {}
         }
     }
 }

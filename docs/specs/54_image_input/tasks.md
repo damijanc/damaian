@@ -75,6 +75,10 @@ all accepted as recommended on 2026-12-11) are in [`context.md`](context.md).
 | 8 · Documentation of the limitation and the keys (req 5, 7) | Not started | |
 | 9 · Live run, calibration and close-out (req 3, 4; O5) | Not started | |
 
+**CI (2026-12-24):** the full seven-check gate passed in CI on 2026-12-24 for the
+`main` push that contains Tasks 1 to 6 (Quality run 51564105303). Rows above that
+leave the workspace checks to CI were written before that run.
+
 ## Task 1 · Image store and normalisation (req 8; D4; O1, O2)
 
 - [x] Dependencies per O1. With (a): `image` with `default-features = false`

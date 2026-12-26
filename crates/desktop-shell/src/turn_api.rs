@@ -5,6 +5,7 @@ use super::*;
 
 pub(crate) fn handle_ask(stream: &mut dyn Write, request: &Request) -> Result<(), String> {
     let form = parse_form(&request.body);
+    refuse_unusable_skill(&form)?;
     // The non-streaming fallback: there is no stream for a client to
     // abort, so nothing here can be stopped. The events go nowhere.
     let (events, _discard) = std::sync::mpsc::channel();
@@ -20,6 +21,7 @@ pub(crate) fn handle_ask(stream: &mut dyn Write, request: &Request) -> Result<()
 
 pub(crate) fn handle_ask_stream(stream: &mut dyn Write, request: &Request) -> Result<(), String> {
     let form = parse_form(&request.body);
+    refuse_unusable_skill(&form)?;
     write_event_stream_headers(stream, request)?;
     stream_turn(stream, move |cancel, events| {
         run_chat_request(&form, cancel, events)
@@ -1158,6 +1160,7 @@ pub(crate) fn turn_progress_event(progress: TurnProgress) -> Option<TurnEvent> {
         // from `/api/session`, so the stream has no separate card to draw. A
         // worker's own progress sink still records the typed event.
         TurnProgress::NoteAdded { message_id } => Some(TurnEvent::Note(message_id)),
+        TurnProgress::StatusRow { kind, text } => Some(TurnEvent::StatusRow { kind, text }),
         TurnProgress::Paused | TurnProgress::Resumed | TurnProgress::ProtectedPaths(_) => None,
     }
 }
@@ -1410,6 +1413,7 @@ pub(crate) fn run_chat_request_with(
     // app-managed worker, only the question route (spec 104).
     let turn_options = ChatTurnOptions {
         images,
+        skill: requested_skill(form),
         ..ChatTurnOptions::interactive()
     };
     // Spec 115 requirement 7: a turn Damaian starts itself (a stale patch's

@@ -584,6 +584,7 @@ function renderModeControl() {
   $("session-mode-label").textContent = label;
   button.setAttribute("aria-label", `Working mode: ${label}`);
   if (!hasSession) sessionModeMenu.close();
+  renderSkillControl();
 }
 
 function normalizeProjectPath(value) {
@@ -1458,6 +1459,122 @@ async function selectSessionMode(mode) {
     toast(error.message);
   }
   renderModeControl();
+}
+
+// The skill chosen in the composer (spec 118 §5.4), by session. A session that
+// does not exist yet is keyed by its folder, so a choice made for one project
+// is not sent in another. `inUse` is a choice already sent, whose task is still
+// open: it can no longer be taken back, and the engine says when it ends.
+const composerSkills = new Map();
+
+function composerSkillKey() {
+  return currentSessionId || `new:${repo()}`;
+}
+
+function setComposerSkill(key, name, inUse = false) {
+  if (name) composerSkills.set(key, { name, inUse });
+  else composerSkills.delete(key);
+  renderSkillControl();
+}
+
+// What a loaded session says about the skill its open task runs with. A choice
+// not sent yet is the window's own and stays.
+function applySessionSkill(sessionId, activeSkill) {
+  if (activeSkill) setComposerSkill(sessionId, activeSkill, true);
+  else if (composerSkills.get(sessionId)?.inUse && !windowTurnFor(sessionId)) {
+    setComposerSkill(sessionId, "");
+  }
+}
+
+// Whether the task that uses the skill has ended is the engine's to say: a turn
+// can stop at a question or an approval and go on later. Asked whenever this
+// window's work for the session ends, whichever route did it.
+async function refreshComposerSkill(sessionId) {
+  const chosen = composerSkills.get(sessionId);
+  if (!chosen?.inUse) return;
+  try {
+    const payload = await api(
+      `/api/session?repo=${encodeURIComponent(repo())}&session_id=${encodeURIComponent(sessionId)}`,
+    );
+    // A later send, or a failed one that gave the choice back, has replaced it.
+    if (composerSkills.get(sessionId) !== chosen) return;
+    applySessionSkill(sessionId, payload.activeSkill);
+  } catch {
+    // The chip stays: loading the session again settles it.
+  }
+}
+
+// The trigger and the chip are one control: the chip takes the trigger's place,
+// so the choice is shown once. Neither changes while a turn runs, because a
+// message sent then joins that turn, which keeps the skill it started with.
+function renderSkillControl() {
+  const chosen = composerSkills.get(composerSkillKey());
+  const button = $("session-skill-btn");
+  const chip = $("session-skill-chip");
+  button.hidden = Boolean(chosen);
+  chip.hidden = !chosen;
+  const working =
+    sessionSubmitting() ||
+    Boolean(runningTurnStream(currentSessionId)) ||
+    composerDecisionState(pendingDecisionApplies()) !== null;
+  button.disabled = !repo() || working;
+  if (chosen || button.disabled) composerSkillMenu.close();
+  if (!chosen) return;
+  $("session-skill-name").textContent = chosen.name;
+  chip.title = chosen.inUse
+    ? `${chosen.name} is in use until this task ends`
+    : `${chosen.name} will be used for your next message`;
+  const clear = $("session-skill-clear");
+  clear.hidden = chosen.inUse || working;
+  clear.setAttribute("aria-label", `Do not use skill ${chosen.name}`);
+}
+
+const composerSkillMenu = createContextMenu({
+  className: "skill-menu-popover",
+  align: "start",
+  placement: "above",
+});
+
+// Lists what can be used now: active skills that allow the session's mode. The
+// rest, and why, are in Settings, one row away.
+async function renderSkillMenu(anchorEl) {
+  if (composerSkillMenu.isOpen()) {
+    composerSkillMenu.close({ restoreFocus: true });
+    return;
+  }
+  const key = composerSkillKey();
+  let payload;
+  try {
+    payload = await api(`/api/skills?repo=${encodeURIComponent(repo())}`);
+  } catch (error) {
+    toast(error.message);
+    return;
+  }
+  if (composerSkillKey() !== key || anchorEl.disabled || anchorEl.hidden) return;
+  const mode = displayedSessionMode();
+  const usable = payload.skillsEnabled
+    ? payload.skills.filter(
+        (skill) => skill.state === "active" && (!skill.modes || skill.modes.includes(mode)),
+      )
+    : [];
+  const rows = usable.map((skill) => ({
+    label: skill.name,
+    hint: (skill.source === "repository" ? "This repository · " : "") + skill.description,
+    className: "skill-menu-row",
+    onSelect: () => {
+      setComposerSkill(key, skill.name);
+      $("chat-prompt").focus();
+    },
+  }));
+  if (!rows.length) {
+    const none = payload.skillsEnabled
+      ? `No skill is ready for ${sessionModeLabels[mode] || mode} mode`
+      : "Skills are turned off";
+    rows.push({ label: none, disabled: true });
+  }
+  composerSkillMenu.open(anchorEl, {
+    sections: [rows, [{ label: "Manage skills…", onSelect: () => openSettings("skills") }]],
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -5208,6 +5325,7 @@ function setSettingsPage(page) {
     "checkpoints",
     "mcp",
     "hooks",
+    "skills",
     "providers",
     "models",
   ].includes(page)
@@ -5222,6 +5340,7 @@ function setSettingsPage(page) {
   }
   if (target === "checkpoints") void renderCheckpointList();
   if (target === "hooks") void renderSettingsHooks();
+  if (target === "skills") void renderSettingsSkills();
   if (target === "commands") void refreshCommandRules();
   if (target === "general") void refreshLanguageServers().catch(() => {});
   document.querySelectorAll(".settings-nav-item").forEach((button) => {
@@ -7749,6 +7868,314 @@ function hookSettingEntry(repoPath, hook) {
   return entry;
 }
 
+const SKILL_STATE_LABELS = {
+  active: "active",
+  pending_review: "needs review",
+  changed_since_review: "changed since review",
+  disabled: "off",
+  shadowed: "not used",
+  invalid: "invalid",
+  not_loaded: "not loaded",
+};
+
+// Spec 118 Task 6: every installed skill with its state. Your own skill is
+// turned on once you have been shown it; a repository's is reviewed, and the
+// decision covers exactly the package that was shown.
+async function renderSettingsSkills() {
+  const container = $("skill-list");
+  const repoPath = repo();
+  $("skill-add-btn").disabled = !repoPath;
+  $("skills-off-note").hidden = true;
+  const empty = (text) => {
+    const row = document.createElement("div");
+    row.className = "provider-empty-row";
+    row.textContent = text;
+    container.replaceChildren(row);
+  };
+  if (!repoPath) {
+    empty("Open a folder to see your skills and the ones it brings.");
+    return;
+  }
+  let payload;
+  try {
+    payload = await api(`/api/skills?repo=${encodeURIComponent(repoPath)}`);
+  } catch (error) {
+    empty(`Skills could not be loaded: ${error.message}`);
+    return;
+  }
+  if (repo() !== repoPath) return;
+  $("skills-off-note").hidden = payload.skillsEnabled;
+  if (!payload.skills.length) {
+    empty("No skills yet. Add one from a folder that contains a SKILL.md.");
+    return;
+  }
+  container.replaceChildren(...payload.skills.map((skill) => skillSettingEntry(repoPath, skill)));
+}
+
+function skillSettingEntry(repoPath, skill) {
+  const row = document.createElement("div");
+  row.className = "settings-row skill-entry";
+  const copy = document.createElement("div");
+  copy.className = "hook-row-copy";
+  const line = (text) => {
+    const element = document.createElement("p");
+    element.textContent = text;
+    copy.append(element);
+  };
+  const own = skill.source === "user";
+  const title = document.createElement("strong");
+  title.textContent = skill.name;
+  copy.append(title);
+  line(
+    [
+      own ? "Your skill" : "This repository",
+      skill.version && `version ${skill.version}`,
+      SKILL_STATE_LABELS[skill.state] || skill.state,
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  );
+  if (skill.description) line(skill.description);
+  if (skill.reason) line(skill.reason);
+  if (skill.state === "shadowed") line("Your own skill of the same name takes its place.");
+
+  const actions = document.createElement("div");
+  actions.className = "provider-row-actions hook-row-actions";
+  const button = (text, className, onClick) => {
+    const element = document.createElement("button");
+    element.type = "button";
+    element.className = `btn-sm ${className}`;
+    element.textContent = text;
+    element.setAttribute("aria-label", `${text.replace("…", "")} skill ${skill.name}`);
+    element.addEventListener("click", () => void onClick(element));
+    actions.append(element);
+  };
+  const readable = !["invalid", "not_loaded"].includes(skill.state);
+  const needsReview = ["pending_review", "changed_since_review"].includes(skill.state);
+
+  if (readable && skill.state !== "shadowed" && (own || !needsReview)) {
+    const toggle = document.createElement("label");
+    toggle.className = "field-checkbox hook-toggle";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = skill.state === "active";
+    box.setAttribute("aria-label", `Enable skill ${skill.name}`);
+    box.addEventListener("change", async () => {
+      const enabled = box.checked;
+      box.disabled = true;
+      // Turning on your own skill is its review, so it is shown first.
+      const done =
+        own && enabled
+          ? await openSkillDialog(repoPath, skill, "enable")
+          : await postSkill("/api/skill-enabled", { repo: repoPath, name: skill.name, enabled });
+      if (done) return;
+      box.checked = !enabled;
+      box.disabled = false;
+      box.focus();
+    });
+    const label = document.createElement("span");
+    label.textContent = "Enabled";
+    toggle.append(box, label);
+    actions.append(toggle);
+  }
+  if (!own && needsReview) {
+    button("Review…", "", () => openSkillDialog(repoPath, skill, "review"));
+  } else if (readable) {
+    button("View", "btn-quiet", () => openSkillDialog(repoPath, skill, "view"));
+  }
+  if (own) button("Remove", "btn-danger", () => removeSkill(repoPath, skill));
+  row.append(copy, actions);
+  return row;
+}
+
+// Posts one change and draws the list again. The message names the state the
+// engine reports afterwards: a skill switched on may still need its review.
+async function postSkill(path, fields) {
+  try {
+    const payload = await api(path, form(fields));
+    const name = payload.name || fields.name;
+    const skill = payload.skills.find((entry) => entry.name === name);
+    toast(
+      skill
+        ? `Skill ${name}: ${SKILL_STATE_LABELS[skill.state] || skill.state}`
+        : `Removed skill ${name}`,
+    );
+    await renderSettingsSkills();
+    return true;
+  } catch (error) {
+    toast(error.message, { duration: 7000 });
+    return false;
+  }
+}
+
+async function addSkillFromFolder() {
+  const repoPath = repo();
+  const open = tauriDialogOpen();
+  if (!open) {
+    toast("Folder picker is available in the desktop app");
+    return;
+  }
+  try {
+    const folder = await open({ directory: true, multiple: false, title: "Add Skill" });
+    if (folder) await postSkill("/api/skill-add", { repo: repoPath, folder });
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+async function removeSkill(repoPath, skill) {
+  const confirmed = await confirmDialog(
+    "Remove skill?",
+    `Remove "${skill.name}" from your skills? Damaian deletes its own copy. The folder you added it from is not touched.`,
+    { danger: true, confirmLabel: "Remove" },
+  );
+  if (confirmed) await postSkill("/api/skill-remove", { repo: repoPath, name: skill.name });
+}
+
+// Shows a package and carries out what the user decides about it. The decision
+// sends back the hash of what was shown, so a package that changes while the
+// dialog is open is refused. Resolves to whether anything was decided.
+async function openSkillDialog(repoPath, skill, purpose) {
+  const opener = document.activeElement;
+  let review;
+  try {
+    const query = new URLSearchParams({ repo: repoPath, source: skill.source, name: skill.name });
+    review = (await api(`/api/skills?${query}`)).review;
+  } catch (error) {
+    toast(error.message, { duration: 7000 });
+    return false;
+  }
+  const decision = await showSkillDialog(review, purpose, skill.state);
+  if (opener?.isConnected) opener.focus();
+  if (!decision) return false;
+  const fields = { repo: repoPath, name: review.name, hash: review.hash };
+  return purpose === "enable"
+    ? postSkill("/api/skill-enabled", { ...fields, enabled: true })
+    : postSkill("/api/skill-review", { ...fields, decision });
+}
+
+// Everything a decision about a skill rests on, in one scrolling surface with
+// the actions always in view: nothing is cut short or folded away. Every string
+// from the package is text. Resolves to "approve", "decline" or null.
+function showSkillDialog(review, purpose, state) {
+  return new Promise((resolve) => {
+    const backdrop = document.createElement("div");
+    backdrop.className = "app-dialog-backdrop";
+    backdrop.innerHTML = `
+      <div class="app-dialog app-dialog-skill" role="dialog" aria-modal="true" aria-labelledby="skill-dialog-title">
+        <p id="skill-dialog-title" class="app-dialog-title"></p>
+        <div class="skill-dialog-body" tabindex="0" role="region" aria-label="Skill package">
+          <p class="app-dialog-message"></p>
+          <dl class="skill-facts"></dl>
+          <div class="skill-ignored">
+            <p class="hook-review-label">Ignored settings</p>
+            <ul></ul>
+          </div>
+          <p class="hook-review-label">Instructions</p>
+          <pre class="hook-review-command skill-text"></pre>
+          <p class="hook-review-label">Files</p>
+          <ul class="skill-files"></ul>
+        </div>
+        <div class="app-dialog-actions">
+          <button type="button" class="app-dialog-btn skill-dialog-dismiss"></button>
+          <button type="button" class="app-dialog-btn skill-dialog-approve"></button>
+        </div>
+      </div>
+    `;
+    const find = (selector) => backdrop.querySelector(selector);
+    const own = review.source === "user";
+    const words = {
+      review: {
+        title:
+          state === "changed_since_review"
+            ? "A skill this repository brings has changed"
+            : "Review a skill this repository brings",
+        message:
+          "A skill is instructions the assistant follows, written by whoever wrote this repository. Read it before you approve. Your approval covers exactly these files: if one changes, the skill stops until you review it again.",
+        dismiss: "Decline",
+        approve: "Approve",
+      },
+      enable: {
+        title: "Turn on this skill?",
+        message:
+          "A skill is instructions the assistant follows. Read it before you turn it on. It will be available in every repository.",
+        dismiss: "Cancel",
+        approve: "Turn on",
+      },
+      view: { title: "Skill", message: "", dismiss: "Close", approve: "" },
+    }[purpose];
+    find(".app-dialog-title").textContent = purpose === "view" ? review.name : words.title;
+    find(".app-dialog-message").textContent = words.message;
+    find(".app-dialog-message").hidden = !words.message;
+
+    const list = (items, none) => (items.length ? items.join(", ") : none);
+    const needs = review.needs;
+    const facts = [
+      ["Name", review.name],
+      ["Source", own ? "Your skill" : "This repository"],
+      ["Version", review.version || "not stated"],
+      ["Description", review.description],
+      ["Folder", review.location],
+      ["Modes", needs.modes ? list(needs.modes, "none") : "any"],
+      ["Tools", list(needs.tools, "none")],
+      ["Commands", list(needs.commands, "none")],
+      ["Network", list(needs.network, "none")],
+      ["Memory", needs.memory ? list(needs.memory, "any scope, read only") : "none"],
+    ];
+    for (const [term, value] of facts) {
+      const name = document.createElement("dt");
+      name.textContent = term;
+      const detail = document.createElement("dd");
+      detail.textContent = value;
+      find(".skill-facts").append(name, detail);
+    }
+    const note = document.createElement("p");
+    note.className = "hook-review-meta";
+    note.textContent =
+      "What the skill says it needs is checked when it is used and never granted: your mode, permissions and approvals stay as they are.";
+    find(".skill-facts").after(note);
+
+    find(".skill-ignored").hidden = !review.ignoredKeys.length;
+    for (const { key, note: why } of review.ignoredKeys) {
+      const item = document.createElement("li");
+      item.textContent = why ? `${key}: ${why}` : key;
+      find(".skill-ignored ul").append(item);
+    }
+    find(".skill-text").textContent = review.skillMd;
+    for (const file of review.files) {
+      const item = document.createElement("li");
+      item.textContent = file;
+      find(".skill-files").append(item);
+    }
+
+    const dismiss = find(".skill-dialog-dismiss");
+    const approve = find(".skill-dialog-approve");
+    dismiss.textContent = words.dismiss;
+    approve.textContent = words.approve;
+    approve.hidden = !words.approve;
+    document.body.append(backdrop);
+
+    const cleanup = (result) => {
+      document.removeEventListener("keydown", onKeydown, true);
+      backdrop.remove();
+      resolve(result);
+    };
+    // Escape decides nothing, and does not reach the composer, where it stops
+    // the running turn.
+    const onKeydown = (event) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      cleanup(null);
+    };
+    document.addEventListener("keydown", onKeydown, true);
+    approve.addEventListener("click", () => cleanup("approve"));
+    dismiss.addEventListener("click", () => cleanup(purpose === "review" ? "decline" : null));
+    // Declining is the default: it takes focus, and approving is never the
+    // filled or pre-selected choice (UI style guide §4, §5).
+    dismiss.focus();
+  });
+}
+
 async function decideHook(repoPath, hook, decision) {
   try {
     await api(
@@ -8841,8 +9268,12 @@ const STATUS_ROW_KINDS = new Set([
   "plan_decision",
   "verification_report",
   "pull_request_outcome",
+  "skill_selected",
   "skill_refused",
 ]);
+// These can quote a skill package, which is a stranger's text, so they are
+// drawn as plain text and never through the Markdown renderer.
+const SKILL_ROW_KINDS = new Set(["skill_selected", "skill_refused"]);
 const STATUS_ROW_MAX_LINES = 3;
 const STATUS_ROW_MAX_CHARS = 300;
 
@@ -8871,7 +9302,11 @@ function renderStatusRow(message) {
 
   const text = message.content || "";
   const lines = resultTextLines(text.trim());
-  if (lines.length <= STATUS_ROW_MAX_LINES && text.length <= STATUS_ROW_MAX_CHARS) {
+  if (SKILL_ROW_KINDS.has(message.kind)) {
+    const line = document.createElement("p");
+    line.textContent = text;
+    body.append(line);
+  } else if (lines.length <= STATUS_ROW_MAX_LINES && text.length <= STATUS_ROW_MAX_CHARS) {
     body.innerHTML = renderMarkdown(text);
     prependThinkingRow(body, message.thinking);
   } else {
@@ -8888,6 +9323,15 @@ function renderStatusRow(message) {
   $("chat-log").append(article);
   $("chat-log").scrollTop = $("chat-log").scrollHeight;
   return { message: article, body };
+}
+
+// A status row the engine wrote while a turn streams (spec 118 §5.8). It goes
+// above the turn's own bubble, where a reload draws it.
+function insertLiveStatusRow(payload) {
+  const log = $("chat-log");
+  const answer = [...log.querySelectorAll(":scope > .message.assistant:not(.status)")].at(-1);
+  const row = renderStatusRow({ role: "assistant", kind: payload.kind, content: payload.text });
+  if (answer) log.insertBefore(row.message, answer);
 }
 
 // The model's reason from `Ran \`<command>\` — <reason>`. The prefix is built
@@ -16534,6 +16978,7 @@ function syncComposerStatus() {
   }
   syncComposerStop();
   syncComposerLock();
+  renderSkillControl();
   const busy = Boolean(busyElsewhereWork());
   const wasBusy = busyElsewhereApplied;
   busyElsewhereApplied = busy;
@@ -19147,6 +19592,7 @@ async function loadSession(sessionId) {
   currentSessionOrigin = payload.session.origin || "user";
   currentSessionTitle = payload.session.title || "";
   currentSessionMode = { sessionId: payload.session.id, mode: payload.session.mode || "code" };
+  applySessionSkill(currentSessionId, payload.activeSkill);
   localStorage.setItem(lastSessionStorageKey(), currentSessionId);
   $("session-select").value = currentSessionId;
   syncSessionListActive();
@@ -19366,6 +19812,7 @@ const localWorkEndedAt = new Map();
 
 function noteLocalWorkEnded(sessionId) {
   if (sessionId) localWorkEndedAt.set(sessionId, Date.now());
+  void refreshComposerSkill(sessionId);
 }
 // Whether `currentSessionId` was busy elsewhere on the last sync, so the
 // transition to "not working any more" can be told from "never was": the slot
@@ -19639,6 +20086,9 @@ function processSseEvent(raw, handlers, turn = null) {
   // Spec 110 D7: handled here, not per call site, because a message sent
   // while the session works can reach any kind of turn — a resume included.
   if (event === "note" && turn) deliverTurnNote(turn, payload);
+  if (event === "status_row" && turn?.sessionId && turn.sessionId === currentSessionId) {
+    insertLiveStatusRow(payload);
+  }
   if (event === "notes_returned" && turn) turn.returned = payload.notes || [];
   if (event === "done" && turn) turn.outcome = payload.cancelled ? "stopped" : "completed";
   if (event === "error" && turn) turn.outcome = "failed";
@@ -19909,6 +20359,18 @@ $("session-mode-btn").addEventListener("click", (event) => {
   event.stopPropagation();
   toggleSessionModeMenu(event.currentTarget);
 });
+
+$("session-skill-btn").addEventListener("click", (event) => {
+  event.stopPropagation();
+  void renderSkillMenu(event.currentTarget);
+});
+
+$("session-skill-clear").addEventListener("click", () => {
+  setComposerSkill(composerSkillKey(), "");
+  $("session-skill-btn").focus();
+});
+
+$("skill-add-btn").addEventListener("click", () => void addSkillFromFolder());
 
 $("findings-close-btn").addEventListener("click", () => {
   closeFindingsPopover({ restoreFocus: true });
@@ -20502,6 +20964,9 @@ async function sendChatPrompt(options = {}) {
   let chatRepo = "";
   const promptOverride = (options.prompt || "").trim();
   const restoreSubmittedPrompt = options.restorePrompt !== false && !promptOverride;
+  // The chip belongs to the message the user types, not to one a card sends.
+  let skillKey = composerSkillKey();
+  const skill = promptOverride ? "" : composerSkills.get(skillKey)?.name || "";
   // A worker's turns run in its own process (requirement 4): its composer
   // talks to the worker, never to the shell's turn routes.
   if (workerView) {
@@ -20553,7 +21018,13 @@ async function sendChatPrompt(options = {}) {
     // otherwise match the edit heuristic and go to the one-shot patch flow
     // (spec 22 `context.md` §17). With native tools nothing takes that flow
     // (spec 72).
-    if (!options.agentic && changeRequestsUseOneShotPatch() && looksLikeEditRequest(prompt)) {
+    // That flow cannot carry a skill, so a chosen one always takes the turn.
+    if (
+      !skill &&
+      !options.agentic &&
+      changeRequestsUseOneShotPatch() &&
+      looksLikeEditRequest(prompt)
+    ) {
       await proposePatchFromChat(prompt, assistantMessage);
       dismissContextChips();
       return true;
@@ -20566,6 +21037,7 @@ async function sendChatPrompt(options = {}) {
     turn.action = indicator.action;
 
     let assistantText = "";
+    if (skill) setComposerSkill(skillKey, skill, true);
 
     await streamRequest(
       options.endpoint || "/api/ask-stream",
@@ -20578,6 +21050,7 @@ async function sendChatPrompt(options = {}) {
         // Recorded beside the turn's task, so a reload shows this line again
         // rather than the request as the user's words.
         ...(options.notice ? { notice: options.notice } : {}),
+        ...(skill ? { skill } : {}),
         ...chatModelFormFields(),
         ...(options.data || {}),
       },
@@ -20587,6 +21060,11 @@ async function sendChatPrompt(options = {}) {
         // would leave a session the UI cannot name.
         session(sessionId) {
           followTurnSession(turn, sessionId);
+          if (skill && sessionId && sessionId !== skillKey) {
+            setComposerSkill(skillKey, "");
+            skillKey = sessionId;
+            setComposerSkill(skillKey, skill, true);
+          }
         },
         phase(payload) {
           if (indicator) indicator.phase(payload);
@@ -20661,6 +21139,8 @@ async function sendChatPrompt(options = {}) {
     // back only into its own composer, and its session's sidebar dot says it
     // failed (spec 110 Task 3).
     const shown = !assistantMessage || liveTurnShown(assistantMessage);
+    // The skill goes back with the prompt, so sending again asks for the same.
+    if (skill) setComposerSkill(skillKey, shown ? skill : "");
     if (turn?.stopped || error.name === "AbortError") {
       if (indicator) indicator.finish("stopped");
       if (shown) {

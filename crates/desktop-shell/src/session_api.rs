@@ -202,13 +202,28 @@ pub(crate) fn handle_session(stream: &mut dyn Write, request: &Request) -> Resul
         .session_store
         .read_turn_notices(&session_id)
         .map_err(|error| error.to_string())?;
+    // The skill the user chose for a task that is still open, for the composer's
+    // chip (spec 118 §5.4). One the model loaded was nobody's choice.
+    let open_task = task_control
+        .as_ref()
+        .filter(|control| !control.ended)
+        .and_then(|control| control.task_id.as_deref());
+    let active_skill = match open_task {
+        Some(task_id) => engine
+            .session_store
+            .selected_skill_for_task_chain(&session_id, task_id)
+            .map_err(|error| error.to_string())?
+            .filter(|skill| skill.selected_by == workspace_engine::SelectedBy::User)
+            .map(|skill| skill.name),
+        None => None,
+    };
     write_response(
         stream,
         request,
         200,
         "application/json",
         &format!(
-            "{{\"session\":{},\"messages\":[{}],\"tasks\":[{}],\"conversationView\":{},\"contextState\":{{\"pins\":{},\"restrictedPaths\":{}}},\"verification\":{},\"taskControl\":{},\"workerReturns\":{},\"supersededPatches\":{},\"patches\":{},\"turnNotices\":{}}}",
+            "{{\"session\":{},\"messages\":[{}],\"tasks\":[{}],\"conversationView\":{},\"contextState\":{{\"pins\":{},\"restrictedPaths\":{}}},\"verification\":{},\"taskControl\":{},\"workerReturns\":{},\"supersededPatches\":{},\"patches\":{},\"turnNotices\":{},\"activeSkill\":{}}}",
             session_json(&session, engine.session_store.session_mode(&session.id)),
             messages_json(&messages, &question_states),
             task_states_json_with_outcomes(
@@ -231,7 +246,8 @@ pub(crate) fn handle_session(stream: &mut dyn Write, request: &Request) -> Resul
             worker_returns_json(&engine, &worker_returns),
             serde_json::to_string(&superseded_patches).unwrap_or_else(|_| "[]".to_string()),
             serde_json::to_string(&patches).unwrap_or_else(|_| "[]".to_string()),
-            serde_json::to_string(&turn_notices).unwrap_or_else(|_| "[]".to_string())
+            serde_json::to_string(&turn_notices).unwrap_or_else(|_| "[]".to_string()),
+            serde_json::json!(active_skill)
         ),
     )
 }

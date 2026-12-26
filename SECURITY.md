@@ -165,6 +165,10 @@ kinds distinguished; widening attempts, depth overruns and refused requested
 commands have their own event types, and reviews are recorded as
 `hook_reviewed`.
 
+## Skills
+
+A skill ([user guide](docs/USER_GUIDE.md#skills)) is a folder of instructions for the model, and one inside a repository is **untrusted repository content**. It is text, not authority: no setting in a skill maps to a working mode, a permission profile, an approval, a command rule or an allow-list entry, and `allowed-tools` from other tools' formats is ignored. Discovering, reviewing, enabling or selecting a skill never executes a file in it; a bundled script runs only through the ordinary command policy and approval. A repository's skill is inactive until you review it, and the approval is a hash over every file, scripts included, so any change makes it inactive again. Your own skill must be shown to you before it is turned on. Reviews and enablement live only in user config; a repository may turn skills off and never on, and cannot take the name of a skill of yours. Packages that contain a symbolic link are refused, and bundled files are read only from inside the package. Skill text is scanned for credentials before it is sent, and is shown for review as plain text with invisible and direction-changing characters spelled out. Selections, refusals, reviews and changes are audited by name and hash, never with the text. What remains is what any instruction can do: a skill you approve can still steer the model badly within what you allow, so read it before you approve it.
+
 ## File Access
 
 Reads and writes go through one path policy:
@@ -188,7 +192,7 @@ A task can also carry protected paths you established, from a direct `do not tou
 
 ## Audit Log
 
-Security-relevant actions — commands run or refused, patches applied or rejected, approvals, hook invocations and reviews, rejected repository config keys, page fetches (`web_fetch`), redirects (`web_fetch_redirect`), host decisions (`web_fetch_approval_decision`), worker spawns and terminations — are appended to `<data_dir>/audit/events.jsonl` (by default under `~/Library/Application Support/DamaianClient/`). Fields are redacted before they are written, and attacker-controlled values such as a rejected repository key's value are never recorded. Files older than `audit_retention_days` are pruned. The log stays on your machine; nothing sends it anywhere.
+Security-relevant actions — commands run or refused, patches applied or rejected, approvals, hook invocations and reviews, skill selections and reviews, rejected repository config keys, page fetches (`web_fetch`), redirects (`web_fetch_redirect`), host decisions (`web_fetch_approval_decision`), worker spawns and terminations — are appended to `<data_dir>/audit/events.jsonl` (by default under `~/Library/Application Support/DamaianClient/`). Fields are redacted before they are written, and attacker-controlled values such as a rejected repository key's value are never recorded. Files older than `audit_retention_days` are pruned. The log stays on your machine; nothing sends it anywhere.
 
 ## Data That Leaves Your Machine
 

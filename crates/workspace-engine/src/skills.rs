@@ -24,10 +24,12 @@ use crate::hash::{create_id, repository_id_for_root, sha256};
 use crate::memory::MemoryCategory;
 use crate::mode::{Permission, SessionMode, permits};
 use crate::path_policy::PathPolicy;
+use crate::popular_skills::{CopyRecord, set_copy_record};
 use crate::secret_scanner::SecretScanner;
+use crate::visible_text::visible_line;
 use crate::web_diagnostics::{WebDiagnosticCall, WebDiagnosticKind};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{Display, Formatter};
 use std::fs::{self, Metadata};
 use std::os::unix::fs::MetadataExt;
@@ -152,6 +154,25 @@ impl SelectedSkill {
         format!("skill:{}@{}", self.name, short_hash(&self.hash))
     }
 
+    /// The conversation's line for this selection (proposal §5.8). Whose skill
+    /// it is comes first: a repository's instructions are not the user's own.
+    pub fn status_line(&self) -> String {
+        let action = match self.selected_by {
+            SelectedBy::User => "Using",
+            SelectedBy::Model => "Damaian loaded",
+        };
+        let owner = match self.source {
+            SkillSource::User => "your skill",
+            SkillSource::Repository => "this repository's skill",
+        };
+        let version = self
+            .version
+            .as_deref()
+            .map(|version| format!(", version {version}"))
+            .unwrap_or_default();
+        format!("{action} skill `{}` ({owner}{version}).", self.name)
+    }
+
     /// The durable record for the session log and the task chain.
     pub fn selection(&self, task_id: &str) -> SkillSelection {
         SkillSelection {
@@ -266,6 +287,13 @@ pub struct SkillRefusalRecord {
     pub version: Option<String>,
     pub hash: String,
     pub reason: String,
+}
+
+impl SkillRefusal {
+    /// The conversation's line for this refusal (proposal §5.8).
+    pub fn status_line(&self) -> String {
+        format!("{}.", self.to_string().trim_end_matches('.'))
+    }
 }
 
 impl Display for SkillRefusal {
@@ -554,7 +582,7 @@ pub struct InvalidSkill {
 }
 
 impl InvalidSkill {
-    fn new(reason: impl Into<String>) -> Self {
+    pub(crate) fn new(reason: impl Into<String>) -> Self {
         Self {
             reason: reason.into(),
         }
@@ -1125,6 +1153,13 @@ fn check_declared_needs(
 
     // `MemoryNeed` is read-only scopes today; memory writes stay proposals
     // under spec 29 and there is no declared write scope to refuse (D6).
+
+    // A notice quotes the package's own words, and it is read by a person
+    // deciding what to allow: nothing in it may hide or reorder text.
+    for notice in &mut notices {
+        notice.need = visible_line(&notice.need);
+        notice.message = visible_line(&notice.message);
+    }
     notices
 }
 
@@ -1477,6 +1512,52 @@ pub fn list_skills(config: &Config, repository_root: impl AsRef<Path>) -> Vec<Sk
     listings
 }
 
+/// One package as a person reviews it: everything a decision rests on, and the
+/// hash that decision must send back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillPackageReview {
+    pub package: SkillPackage,
+    /// The whole `SKILL.md`, exactly as written. It is a stranger's text:
+    /// show it through [`crate::visible_text()`].
+    pub skill_md: String,
+    pub hash: String,
+}
+
+/// Reads a package for review. The hash is taken before the text, so a file
+/// changed in between leaves a hash the approval no longer matches, never an
+/// approval of text nobody saw.
+pub fn read_package_for_review(
+    folder: impl AsRef<Path>,
+) -> std::result::Result<SkillPackageReview, InvalidSkill> {
+    let package = load_package(folder.as_ref())?;
+    let hash = rehash(&package)?;
+    let skill_md = fs::read_to_string(package.root.join("SKILL.md"))
+        .map_err(|error| InvalidSkill::new(format!("Could not read SKILL.md: {error}")))?;
+    Ok(SkillPackageReview {
+        package,
+        skill_md,
+        hash,
+    })
+}
+
+/// [`read_package_for_review`] for an installed skill. The source is named by
+/// the caller because a repository skill and the user's own may share a name.
+pub fn read_skill_for_review(
+    config: &Config,
+    repository_root: impl AsRef<Path>,
+    source: SkillSource,
+    name: &str,
+) -> EngineResult<SkillPackageReview> {
+    ensure_valid_skill_name(name)?;
+    let location = match source {
+        SkillSource::User => user_skills_root(config),
+        SkillSource::Repository => repository_skills_root(repository_root.as_ref()),
+    };
+    let folder = real_package_dir(&location, name)
+        .ok_or_else(|| ClientError::InvalidInput(format!("Skill `{name}` is not installed")))?;
+    read_package_for_review(folder).map_err(invalid_input_error)
+}
+
 /// The user's decision about one repository skill, written to **user**
 /// config, never to the repository's own (D3). An approval carries the hash
 /// the user saw; it is recomputed here and must still match, so a package
@@ -1502,12 +1583,7 @@ pub fn review_skill(
         SkillReviewDecision::Approve { hash } => {
             let package = load_package(&package_dir).map_err(invalid_input_error)?;
             let current = rehash(&package).map_err(invalid_input_error)?;
-            if current != hash {
-                return Err(ClientError::InvalidInput(format!(
-                    "Skill `{name}` changed since it was shown to you; review its current \
-                     package, then approve it again"
-                )));
-            }
+            ensure_shown_hash(name, &hash, &current)?;
             Some(current)
         }
     };
@@ -1529,6 +1605,29 @@ pub fn review_skill(
     }
     audit_log(config).record("skill_reviewed", &fields)?;
     Ok(path)
+}
+
+pub(crate) fn ensure_shown_hash(name: &str, shown: &str, current: &str) -> EngineResult<()> {
+    if shown == current {
+        return Ok(());
+    }
+    Err(ClientError::InvalidInput(format!(
+        "Skill `{name}` changed since it was shown to you; review its current package, then \
+         approve it again"
+    )))
+}
+
+/// Turns on a user skill the user has just been shown, and refuses when the
+/// package is no longer the one behind `shown_hash`.
+pub fn enable_shown_user_skill(
+    config: &Config,
+    repository_root: impl AsRef<Path>,
+    name: &str,
+    shown_hash: &str,
+) -> EngineResult<PathBuf> {
+    let shown = read_skill_for_review(config, repository_root.as_ref(), SkillSource::User, name)?;
+    ensure_shown_hash(name, shown_hash, &shown.hash)?;
+    set_skill_enabled(config, repository_root, name, true)
 }
 
 /// Turns one skill on or off (O2, O7).
@@ -1598,9 +1697,27 @@ pub fn set_skill_enabled(
 /// place, so a half-written skill is never discovered.
 pub fn add_user_skill(config: &Config, folder: impl AsRef<Path>) -> EngineResult<PathBuf> {
     let package = load_package(folder.as_ref()).map_err(invalid_input_error)?;
-    let name = package.manifest.name.clone();
-    ensure_valid_skill_name(&name)?;
+    publish_user_skill(
+        config,
+        &package.manifest.name,
+        &package.hash,
+        None,
+        |temporary| copy_package_contents(&package.root, temporary),
+    )
+}
 
+/// Puts a new package among the user's skills, off. `fill` writes its files
+/// into a temporary folder that discovery skips. `popular` is the record of a
+/// copy made from a skill that ships with Damaian (spec 121 §5.3); any other
+/// package clears a record left under its name.
+pub(crate) fn publish_user_skill(
+    config: &Config,
+    name: &str,
+    hash: &str,
+    popular: Option<CopyRecord>,
+    fill: impl FnOnce(&Path) -> EngineResult<()>,
+) -> EngineResult<PathBuf> {
+    ensure_valid_skill_name(name)?;
     let root = user_skills_root(config);
     if fs::symlink_metadata(&root).is_ok() && !is_real_directory(&root) {
         return Err(ClientError::InvalidInput(format!(
@@ -1615,52 +1732,50 @@ pub fn add_user_skill(config: &Config, folder: impl AsRef<Path>) -> EngineResult
             root.display()
         )));
     }
-    let target = root.join(&name);
+    let target = root.join(name);
+    let already_exists =
+        || ClientError::InvalidInput(format!("A user skill named `{name}` already exists"));
     if fs::symlink_metadata(&target).is_ok() {
-        return Err(ClientError::InvalidInput(format!(
-            "A user skill named `{name}` already exists"
-        )));
+        return Err(already_exists());
     }
 
+    let from_popular = popular.is_some();
     let temporary = root.join(format!(".adding-{name}-{}", create_id("skill")));
     fs::create_dir(&temporary)?;
-    if let Err(error) = copy_package_contents(&package.root, &temporary) {
+    let published = (|| {
+        fill(&temporary)?;
+        // Check again after copying: a package with this name may have appeared
+        // while the copy was running.
+        if fs::symlink_metadata(&target).is_ok() {
+            return Err(already_exists());
+        }
+        // The enablement is keyed by name and declared needs, so one left by a
+        // skill that was removed or deleted by hand would switch this package on
+        // before the user has seen it (requirement 5). Cleared before the package
+        // becomes visible.
+        clear_user_enablement(config, name)?;
+        // Also before: a record without a skill offers nothing, while a skill
+        // under another package's record would offer a wrong new version.
+        set_copy_record(config, name, popular)?;
+        Ok(fs::rename(&temporary, &target)?)
+    })();
+    if let Err(error) = published {
         let _ = fs::remove_dir_all(&temporary);
         return Err(error);
-    }
-    // Check again after copying: a package with this name may have appeared
-    // while the copy was running.
-    if fs::symlink_metadata(&target).is_ok() {
-        let _ = fs::remove_dir_all(&temporary);
-        return Err(ClientError::InvalidInput(format!(
-            "A user skill named `{name}` already exists"
-        )));
-    }
-    // The enablement is keyed by name and declared needs, so one left by a
-    // skill that was removed or deleted by hand would switch this package on
-    // before the user has seen it (requirement 5). Cleared before the package
-    // becomes visible.
-    if let Err(error) = clear_user_enablement(config, &name) {
-        let _ = fs::remove_dir_all(&temporary);
-        return Err(error);
-    }
-    if let Err(error) = fs::rename(&temporary, &target) {
-        let _ = fs::remove_dir_all(&temporary);
-        return Err(error.into());
     }
 
-    audit_log(config).record(
-        "skill_added",
-        &[
-            ("skillName", name),
-            ("source", SkillSource::User.as_str().to_string()),
-            ("hash", package.hash),
-        ],
-    )?;
+    let mut fields = vec![
+        ("skillName", name.to_string()),
+        ("source", SkillSource::User.as_str().to_string()),
+        ("hash", hash.to_string()),
+    ];
+    if from_popular {
+        fields.push(("origin", "popular".to_string()));
+    }
+    audit_log(config).record("skill_added", &fields)?;
     Ok(target)
 }
 
-/// Turns off a stored user-wide enablement for `name`, if there is one.
 fn clear_user_enablement(config: &Config, name: &str) -> EngineResult<()> {
     let path = config.user_config_path();
     let mut overlay = ConfigOverlay::load_or_default(&path)?;
@@ -1692,6 +1807,7 @@ pub fn remove_user_skill(
         )));
     };
 
+    set_copy_record(config, name, None)?;
     fs::remove_dir_all(&user_dir)?;
     audit_log(config).record(
         "skill_removed",
@@ -1745,7 +1861,7 @@ fn canonical_list(items: &[String]) -> String {
     items.join("\u{1f}")
 }
 
-fn user_skills_root(config: &Config) -> PathBuf {
+pub(crate) fn user_skills_root(config: &Config) -> PathBuf {
     config.data_dir.join("skills")
 }
 
@@ -1760,7 +1876,7 @@ fn is_real_directory(path: &Path) -> bool {
 
 /// A package directory under a real location. A symlinked location is not one
 /// of the two the spec names, so it is refused rather than followed (O4).
-fn real_package_dir(location: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn real_package_dir(location: &Path, name: &str) -> Option<PathBuf> {
     if !is_real_directory(location) {
         return None;
     }
@@ -1768,7 +1884,7 @@ fn real_package_dir(location: &Path, name: &str) -> Option<PathBuf> {
     is_real_directory(&path).then_some(path)
 }
 
-fn ensure_valid_skill_name(name: &str) -> EngineResult<()> {
+pub(crate) fn ensure_valid_skill_name(name: &str) -> EngineResult<()> {
     if is_valid_skill_name(name) {
         Ok(())
     } else {
@@ -1779,11 +1895,11 @@ fn ensure_valid_skill_name(name: &str) -> EngineResult<()> {
     }
 }
 
-fn invalid_input_error(error: InvalidSkill) -> ClientError {
+pub(crate) fn invalid_input_error(error: InvalidSkill) -> ClientError {
     ClientError::InvalidInput(error.reason)
 }
 
-fn audit_log(config: &Config) -> AuditLog {
+pub(crate) fn audit_log(config: &Config) -> AuditLog {
     AuditLog::with_retention(
         &config.data_dir,
         config.audit_enabled,
@@ -2176,6 +2292,65 @@ fn walk_package(dir: &Path) -> Result<WalkedPackage, InvalidSkill> {
     Ok(WalkedPackage { root, files })
 }
 
+/// One file's share of the package hash. Folders and the packages compiled into
+/// the app go through this, so an unedited copy has the shipped hash.
+fn append_hash_material(material: &mut Vec<u8>, relative: &str, contents: &[u8]) {
+    // Length-prefix the content so no path or content byte can make two
+    // different packages produce the same stream.
+    material.extend_from_slice(relative.as_bytes());
+    material.push(0);
+    material.extend_from_slice(&(contents.len() as u64).to_be_bytes());
+    material.extend_from_slice(contents);
+}
+
+/// Validates a package held in memory under the rules a folder is held to, and
+/// returns its manifest and package hash. `files` is sorted by path.
+pub(crate) fn parse_package_files(
+    name: &str,
+    files: &[(&str, &[u8])],
+) -> Result<(SkillManifest, String), InvalidSkill> {
+    let Some((_, skill_md)) = files.iter().find(|(path, _)| *path == "SKILL.md") else {
+        return Err(InvalidSkill::new("SKILL.md is missing"));
+    };
+    if skill_md.len() as u64 > SKILL_MD_MAX_BYTES {
+        return Err(InvalidSkill::new("SKILL.md is larger than 64 KiB"));
+    }
+    if files.len() > SKILL_PACKAGE_MAX_FILES {
+        return Err(InvalidSkill::new(format!(
+            "package has more than {SKILL_PACKAGE_MAX_FILES} files"
+        )));
+    }
+    let total: u64 = files.iter().map(|(_, bytes)| bytes.len() as u64).sum();
+    if total > SKILL_PACKAGE_MAX_BYTES {
+        return Err(InvalidSkill::new("package is larger than 16 MiB"));
+    }
+    let text = std::str::from_utf8(skill_md)
+        .map_err(|_| InvalidSkill::new("SKILL.md is not valid UTF-8"))?;
+    let (manifest, _) = parse_skill_md(text, name)?;
+    let mut material = Vec::new();
+    for (path, bytes) in files {
+        append_hash_material(&mut material, path, bytes);
+    }
+    Ok((manifest, sha256(material)))
+}
+
+/// The hash of each file of a package folder, by relative path.
+pub(crate) fn package_file_hashes(dir: &Path) -> Result<BTreeMap<String, String>, InvalidSkill> {
+    walk_package(dir)?
+        .files
+        .into_iter()
+        .map(|file| {
+            let contents = fs::read(&file.absolute).map_err(|error| {
+                InvalidSkill::new(format!(
+                    "cannot read package file {}: {error}",
+                    file.relative
+                ))
+            })?;
+            Ok((file.relative, sha256(contents)))
+        })
+        .collect()
+}
+
 fn compute_package_hash(files: &[PackageFile]) -> Result<String, InvalidSkill> {
     let mut material = Vec::new();
     for file in files {
@@ -2185,12 +2360,7 @@ fn compute_package_hash(files: &[PackageFile]) -> Result<String, InvalidSkill> {
                 file.relative
             ))
         })?;
-        // Length-prefix the content so no path or content byte can make two
-        // different packages produce the same stream.
-        material.extend_from_slice(file.relative.as_bytes());
-        material.push(0);
-        material.extend_from_slice(&(contents.len() as u64).to_be_bytes());
-        material.extend_from_slice(&contents);
+        append_hash_material(&mut material, &file.relative, &contents);
     }
     Ok(sha256(material))
 }

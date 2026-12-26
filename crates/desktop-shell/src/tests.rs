@@ -1184,8 +1184,8 @@ fn the_resume_plan_route_refuses_changes_with_an_approval() {
 fn status_rows_are_chosen_by_the_engines_kinds_and_never_by_text() {
     // Spec 116 req. 12–13, 16: the client's list is exactly the engine's
     // kinds, and the status row decides by `kind` alone. Spec 37 Task 7 added
-    // the ninth, a pull-request card's outcome, and spec 118 Task 4 the tenth,
-    // a skill's refused need.
+    // the ninth, a pull-request card's outcome, and spec 118 the last two, a
+    // selected skill and a refused one.
     use workspace_engine::session::message_kind;
     let app = include_str!("../static/app.js");
     let list = app
@@ -1210,6 +1210,7 @@ fn status_rows_are_chosen_by_the_engines_kinds_and_never_by_text() {
             message_kind::PLAN_DECISION,
             message_kind::VERIFICATION_REPORT,
             message_kind::PULL_REQUEST_OUTCOME,
+            message_kind::SKILL_SELECTED,
             message_kind::SKILL_REFUSED,
         ]
     );
@@ -1228,6 +1229,53 @@ fn status_rows_are_chosen_by_the_engines_kinds_and_never_by_text() {
     ] {
         assert!(!row.contains(engine_words), "{engine_words}");
     }
+}
+
+/// A skill's text is a stranger's (spec 118 Task 6): every place that shows it
+/// writes text, never Markdown or HTML.
+#[test]
+fn skill_text_is_never_rendered_as_markdown_or_html() {
+    let row = app_js_function("renderStatusRow");
+    let skill_branch = row
+        .split("SKILL_ROW_KINDS.has(message.kind)")
+        .nth(1)
+        .and_then(|rest| rest.split("} else ").next())
+        .expect("the skill rows have a branch of their own");
+    assert!(
+        skill_branch.contains(".textContent = text") && !skill_branch.contains("renderMarkdown"),
+        "{skill_branch}"
+    );
+    for name in ["skillSettingEntry", "renderSkillMenu", "showSkillDialog"] {
+        let function = app_js_function(name);
+        for html in ["insertAdjacentHTML", "renderMarkdown", "outerHTML"] {
+            assert!(!function.contains(html), "{name} uses {html}");
+        }
+        // At most one fixed skeleton, with nothing written into it.
+        for skeleton in function.split("innerHTML = `").skip(1) {
+            let skeleton = skeleton.split('`').next().unwrap();
+            assert!(!skeleton.contains("${"), "{name} builds HTML from data");
+        }
+        assert_eq!(
+            function.matches("innerHTML").count(),
+            function.matches("innerHTML = `").count(),
+            "{name}"
+        );
+    }
+    assert!(app_js_function("showSkillDialog").contains(".textContent = review.skillMd"));
+}
+
+/// The two rules of the composer's choice: a request carries `skill` only when
+/// one is chosen, and a choice is never dropped on the way to another path.
+#[test]
+fn the_composer_sends_a_skill_only_when_one_is_chosen() {
+    let send = app_js_function("sendChatPrompt");
+    assert!(send.contains("...(skill ? { skill } : {})"));
+    let patch = send.find("proposePatchFromChat(").expect("the patch path");
+    let guard = &send[..patch];
+    assert!(
+        guard[guard.len() - 300..].contains("!skill"),
+        "a chosen skill does not take the one-shot patch path, which cannot carry it"
+    );
 }
 
 #[test]
@@ -7301,7 +7349,7 @@ fn post_form_for_test(port: u16, token: &str, path: &str, body: &str) -> String 
     )
 }
 
-fn json_of(response: &str) -> serde_json::Value {
+pub(super) fn json_of(response: &str) -> serde_json::Value {
     let body = response.split("\r\n\r\n").nth(1).expect("a body");
     serde_json::from_str(body).expect("JSON body")
 }

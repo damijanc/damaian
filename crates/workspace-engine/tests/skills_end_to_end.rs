@@ -1,5 +1,6 @@
 //! Spec 118 Task 7: the claims that only hold when discovery, review, loading
-//! and the turn work together, and the example skills in `examples/skills/`.
+//! and the turn work together, the example skills in `examples/skills/`, and
+//! the skills that ship with Damaian (spec 121).
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -11,7 +12,8 @@ use workspace_engine::{
     AuditLog, CancelToken, ChatTurnOptions, ChatTurnResult, Config, MockModelAdapter,
     ProjectIdentity, SecretScanner, SelectedBy, SessionMode, SkillReviewDecision, SkillSource,
     SkillState, ToolCall, TurnProgress, TurnSink, UserConfirmation, WorkspaceEngine,
-    add_user_skill, list_skills, load_package, review_skill, select_skill, set_skill_enabled,
+    add_popular_skill, add_user_skill, list_popular_skills, list_skills, load_package,
+    read_popular_skill, review_skill, select_skill, set_skill_enabled,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -289,7 +291,34 @@ fn a_skill_changed_after_its_review_is_never_loaded() {
     assert_eq!(fixture.audited("skill_refused"), 3);
 }
 
-/// Requirement 17 and proposal §5.10. The examples are what a user copies
+/// Loads an installed skill in every mode it names, the way a user would.
+/// Nothing it says it needs may be refused, except where `refused_in` says so.
+fn assert_loads(fixture: &Fixture, name: &str, refused_in: Option<SessionMode>) {
+    set_skill_enabled(&fixture.config(), &fixture.root, name, true).expect("it can be enabled");
+    let config = fixture.config();
+    let package = load_package(fixture.data_dir.join("skills").join(name)).expect("it is valid");
+    let manifest = &package.manifest;
+    assert!(manifest.version.is_some(), "{name} has a version");
+    assert!(manifest.completion.is_some(), "{name} says when it is done");
+    assert!(!manifest.declared.tools.is_empty(), "{name} declares tools");
+    assert!(manifest.ignored_keys.is_empty(), "{name}: unknown key");
+    let modes = manifest.declared.modes.clone().expect("a mode list");
+    assert!(!modes.is_empty(), "{name} names a mode");
+    for mode in modes {
+        let selected = select_skill(&config, &fixture.root, mode, name, SelectedBy::User)
+            .unwrap_or_else(|refusal| panic!("{refusal}"));
+        let refused = selected.need_notices.iter().any(|notice| notice.refused);
+        assert_eq!(
+            refused,
+            refused_in == Some(mode),
+            "{name} in {}: {:?}",
+            mode.as_str(),
+            selected.need_notices
+        );
+    }
+}
+
+/// Spec 118 requirement 17 and §5.10. The examples are what a user copies
 /// first, so each is added, enabled and loaded the way a user would.
 #[test]
 fn every_example_skill_shows_the_whole_contract_and_loads() {
@@ -301,19 +330,11 @@ fn every_example_skill_shows_the_whole_contract_and_loads() {
         .map(|entry| entry.file_name().into_string().unwrap())
         .collect();
     names.sort();
-    assert_eq!(
-        names,
-        ["code-review", "dependency-upgrade", "security-review"]
-    );
+    assert_eq!(names, ["dependency-upgrade", "security-review"]);
 
     let fixture = Fixture::new("examples");
     for name in &names {
         let package = load_package(examples.join(name)).expect("the example is valid");
-        let manifest = &package.manifest;
-        assert!(manifest.version.is_some(), "{name} has a version");
-        assert!(manifest.completion.is_some(), "{name} says when it is done");
-        assert!(!manifest.declared.tools.is_empty(), "{name} declares tools");
-        assert!(manifest.ignored_keys.is_empty(), "{name}: unknown key");
         let references: Vec<&String> = package
             .files
             .iter()
@@ -324,26 +345,46 @@ fn every_example_skill_shows_the_whole_contract_and_loads() {
             package.instructions.contains(references[0].as_str()),
             "{name} tells the model about its reference file"
         );
+        add_user_skill(&fixture.config(), examples.join(name)).expect("the example can be added");
+        // Plan mode refuses the writes `dependency-upgrade` needs later, which
+        // the user should see.
+        let refused_in = (name == "dependency-upgrade").then_some(SessionMode::Plan);
+        assert_loads(&fixture, name, refused_in);
+    }
+}
 
+/// Spec 121 acceptance 1–3: what ships is listed, has no effect until it is
+/// turned on, and is then a skill like any other.
+#[test]
+fn every_popular_skill_is_off_until_added_and_then_loads() {
+    let fixture = Fixture::new("popular");
+    let popular = list_popular_skills(&fixture.config());
+    assert!(!popular.is_empty());
+    assert!(popular.iter().all(|skill| !skill.in_use));
+    assert!(list_skills(&fixture.config(), &fixture.root).is_empty());
+    assert!(!fixture.data_dir.join("skills").exists());
+
+    let mut adapter = MockModelAdapter::new("Done.");
+    fixture.ask(None, &mut adapter);
+    let sent = format!("{:?}", adapter.requests);
+    for skill in &popular {
+        let name = skill.origin.name;
+        assert!(!sent.contains(name), "{name} reached the model");
         let config = fixture.config();
-        add_user_skill(&config, examples.join(name)).expect("the example can be added");
-        set_skill_enabled(&config, &fixture.root, name, true).expect("and enabled");
-        let config = fixture.config();
-        let modes = manifest.declared.modes.clone().expect("a mode list");
-        assert!(!modes.is_empty(), "{name} names a mode");
-        for mode in modes {
-            let selected = select_skill(&config, &fixture.root, mode, name, SelectedBy::User)
-                .unwrap_or_else(|refusal| panic!("{refusal}"));
-            // Plan mode refuses the writes `dependency-upgrade` needs later,
-            // which the user should see. Nothing else may be refused.
-            let refused = selected.need_notices.iter().any(|notice| notice.refused);
-            assert_eq!(
-                refused,
-                name == "dependency-upgrade" && mode == SessionMode::Plan,
-                "{name} in {}: {:?}",
-                mode.as_str(),
-                selected.need_notices
-            );
-        }
+        let refused = select_skill(
+            &config,
+            &fixture.root,
+            SessionMode::Code,
+            name,
+            SelectedBy::User,
+        );
+        assert!(refused.is_err(), "{name} could be selected");
+
+        let shown = read_popular_skill(name).expect("it can be shown");
+        let copy = add_popular_skill(&config, name, &shown.hash).expect("it can be added");
+        assert_eq!(load_package(copy).unwrap().hash, shown.hash, "{name}");
+        assert_eq!(fixture.state(name), SkillState::Disabled);
+        assert_loads(&fixture, name, None);
+        assert_eq!(fixture.state(name), SkillState::Active);
     }
 }

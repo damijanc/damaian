@@ -6,10 +6,8 @@ use std::env;
 use workspace_engine::{
     Capability, ClientError, Config, CurlModelTransport, ModelCapabilityProfile, Observation,
     ProbeOptions, ProcessRegistry, Result, WorkspaceEngine, normalize_model_provider,
-    ollama_truncation_warning, run_provider_test, store_provider_test, url_host,
+    ollama_truncation_warning, run_provider_test, store_provider_test, url_host, visible_line,
 };
-
-use crate::skills::one_line;
 
 const HELP: &str = "Usage:
   damaian provider-check [--provider <id>] [--model <name>] [--image] [--key-env <variable>]
@@ -64,9 +62,9 @@ pub fn run(args: &[String]) -> Result<()> {
         });
     println!(
         "Testing {} / {} at {}",
-        one_line(&provider),
-        one_line(&model),
-        one_line(url_host(&base_url).unwrap_or("an address without a host"))
+        visible_line(&provider),
+        visible_line(&model),
+        visible_line(url_host(&base_url).unwrap_or("an address without a host"))
     );
 
     let mut transport = CurlModelTransport::new(
@@ -103,7 +101,7 @@ pub fn run(args: &[String]) -> Result<()> {
     .into_iter()
     .flatten()
     {
-        println!("Warning: {}", one_line(&warning));
+        println!("Warning: {}", visible_line(&warning));
     }
     Ok(())
 }
@@ -210,7 +208,7 @@ fn table(profile: &ModelCapabilityProfile) -> String {
         output.push_str(&format!("  {:<20}  {state}", label(capability)));
         // Written by the provider, so shown the way untrusted text is.
         if let Some(reason) = observation.reason() {
-            output.push_str(&format!(": {}", one_line(reason)));
+            output.push_str(&format!(": {}", visible_line(reason)));
         }
         output.push('\n');
     }

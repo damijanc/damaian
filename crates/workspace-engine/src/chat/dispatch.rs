@@ -211,6 +211,13 @@ impl ChatOrchestrator {
                 self.session_store
                     .record_skill_refused(&cx.session.id, &cx.task.id, &refusal)?;
                 crate::skills::audit_skill_refused(&self.audit_log, &refusal, &cx.task.id)?;
+                self.write_skill_row(
+                    &cx.session.id,
+                    &cx.task.id,
+                    message_kind::SKILL_REFUSED,
+                    &refusal.status_line(),
+                    cx.sink,
+                )?;
                 let mut result = String::new();
                 if let Some(source) = refusal.source {
                     let location = crate::skills::skill_location(
@@ -239,7 +246,14 @@ impl ChatOrchestrator {
             self.session_store
                 .record_skill_selected(&cx.session.id, &selection)?;
             crate::skills::audit_skill_selected(&self.audit_log, &selection)?;
-            self.record_declared_need_notices(&cx.session.id, &cx.task.id, &selected)?;
+            self.write_skill_row(
+                &cx.session.id,
+                &cx.task.id,
+                message_kind::SKILL_SELECTED,
+                &selected.status_line(),
+                cx.sink,
+            )?;
+            self.record_declared_need_notices(&cx.session.id, &cx.task.id, &selected, cx.sink)?;
         }
 
         let mut result = format!("Package location: {}\n", selected.location);
@@ -287,16 +301,43 @@ impl ChatOrchestrator {
         session_id: &str,
         task_id: &str,
         selected: &crate::skills::SelectedSkill,
+        sink: &mut TurnSink<'_>,
     ) -> Result<()> {
         for notice in &selected.need_notices {
-            self.session_store.append_message_with_kind(
+            self.write_skill_row(
                 session_id,
-                Some(task_id),
-                "assistant",
+                task_id,
+                message_kind::SKILL_REFUSED,
                 &notice.message,
-                Some(message_kind::SKILL_REFUSED),
+                sink,
             )?;
         }
+        Ok(())
+    }
+
+    /// One skill status row, in the log and in the open conversation. The text
+    /// can quote the package (a declared command, why its front matter is
+    /// invalid), so secrets are removed and hidden characters spelled out.
+    pub(super) fn write_skill_row(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        kind: &str,
+        text: &str,
+        sink: &mut TurnSink<'_>,
+    ) -> Result<()> {
+        let text = crate::visible_text::visible_line(&self.scanner.redact(text).text);
+        self.session_store.append_message_with_kind(
+            session_id,
+            Some(task_id),
+            "assistant",
+            &text,
+            Some(kind),
+        )?;
+        sink.progress(TurnProgress::StatusRow {
+            kind: kind.to_string(),
+            text,
+        });
         Ok(())
     }
 

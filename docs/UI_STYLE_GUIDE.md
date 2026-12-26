@@ -215,7 +215,8 @@ Every overflow and folder menu is an instance of one factory in `app.js`,
 `createContextMenu({ className, align, placement, onAction })`
 ([spec 58](specs/58_header_repo_bar_and_menus/proposal.md) §3.1). The project
 row, session row, thread header and repo-bar folder menus use it, as do the
-approval and crash-recovery overflows and the composer's mode pill. Build the
+approval and crash-recovery overflows and the composer's mode and skill
+triggers. Build the
 menu once at module level and call `menu.toggle(trigger, { sections, key,
 context })` from the trigger's click handler, stopping propagation.
 
@@ -298,6 +299,20 @@ group. Two rules matter:
 - **A `.btn-trigger` names its setting.** A `.trigger-key` (muted, weight 500)
   precedes the value — *Mode Code*, *Effort Default* — so a bare value is never
   ambiguous. The model trigger is exempt: its id is self-evident.
+
+**The skill control** (`.skill-control`, spec 118) follows the mode trigger and
+carries the left group's `margin-right: auto`.
+
+- **Nothing chosen:** a `.btn-trigger` reading *Skill None*. Its menu lists only
+  the skills that are active and allowed in the current mode, each with its
+  description, then *Manage skills…*. An empty menu says why it is empty.
+- **Chosen:** the trigger is replaced by `.skill-chip`, *Skill* and the name,
+  with a clear button that names the skill it clears.
+- **In use:** the clear button is hidden until the task ends, because a skill
+  cannot be taken back from a request that is already running.
+- **A refused request gives everything back.** The prompt and the chip return
+  to the composer and the reason is shown. Damaian never sends without the
+  skill the user named.
 - **The action anchors the right edge and does not move.** Settings grow
   leftward as their values lengthen, so the button the user aims at is always
   in the same place — including when it changes into Stop mid-turn.
@@ -535,6 +550,25 @@ the exact definition, so this is a consent surface rather than a setting:
   through `textContent`, never as markup.
 - An approval is taken at the definition's hash: if the definition changes, the
   hook stops until it is reviewed again, and the prompt says so.
+
+### Skill review
+
+Spec 118's `.app-dialog-skill` follows the hook review rules: Decline (or
+Cancel) takes focus, Approve is never `.btn-primary`, and Escape records no
+decision. It is 720px wide because the user has to read the instructions, and
+only `.skill-dialog-body` scrolls, so the buttons stay in view.
+
+- **Everything the approval covers is there:** source, folder, declared needs,
+  ignored settings, the whole `SKILL.md` in `.skill-text`, and every file.
+- **The declared needs are requests, not grants**, and a line says so.
+- **Skill text is a stranger's text.** It enters the DOM through `textContent`,
+  never as HTML or rendered Markdown, in the dialog, the list, the menu and the
+  status rows. The server has already made direction overrides and invisible
+  characters visible, as in `\u{202e}`; do not decode them.
+- **The approval sends back the hash of the package that was shown.** If the
+  package changed meanwhile the engine refuses it, and the reason is shown.
+- The same dialog confirms turning on one of the user's own skills, and serves
+  *View* with a single Close button.
 
 ### Question surface
 

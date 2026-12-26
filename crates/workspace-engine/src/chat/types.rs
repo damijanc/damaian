@@ -262,6 +262,13 @@ pub enum TurnProgress {
     /// record from the session payload, so the shell's SSE relay does not need a
     /// second rendering route.
     ProtectedPaths(TaskProtectedPaths),
+    /// A status row the engine just wrote into the conversation (spec 118
+    /// §5.8), so an open conversation shows it now rather than on the next
+    /// load. `kind` is one of [`crate::session::message_kind`].
+    StatusRow {
+        kind: String,
+        text: String,
+    },
 }
 
 /// The per-turn side channel: where answer tokens go, where progress goes, and

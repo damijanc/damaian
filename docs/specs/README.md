@@ -247,6 +247,13 @@ gate that proves the sequence works as one system (Done, 2026-11-09).
   defects, both fixed on 2026-12-09 (an approved command proposal could be
   run twice; `read_git_log` in the main checkout reported "No commits."),
   and a set of usability problems for a follow-up (proposal §7).
+- **Done:** [#118](118_skills/proposal.md) skills (specified 2026-12-04 as an
+  eight-task folder spec, started the same day) finished on 2026-12-24: reviewed
+  instruction packages, chosen in the composer or with `ask --skill`, or loaded
+  by the model with `use_skill`. The full gate passed in CI on 2026-12-24 for
+  Tasks 1–5 and 7, and has not yet run on Task 6. No spec's `Depends on:` names
+  it, so it promotes nothing. It no longer holds `app.js`, `style.css` or
+  `chat/`.
 - **In progress:** [#117](117_provider_capability_validation/proposal.md)
   provider capability validation (Phase 1 WP3), specified on 2026-12-04 as an
   eight-task folder spec and started on 2026-12-04. Tasks 1–5 are Done: the
@@ -256,20 +263,8 @@ gate that proves the sequence works as one system (Done, 2026-11-09).
   levels offered, and adapter usage seeding (with no profile every request
   body stays byte-identical), and `damaian provider-check` with its audit
   event. All its dependencies (#18, #19, #26) are built.
-  Task 5 edits the CLI's `main.rs`, Task 6 `app.js` and `style.css`, so its
-  order rule keeps those apart from #118's tasks on the same files (#37 and
-  #52 are Done). The owner decided all its open questions on 2026-12-04
-  (context.md O1–O6).
-- **In progress:** [#118](118_skills/proposal.md) was specified on 2026-12-04
-  as an eight-task folder spec and started on 2026-12-04 (Tasks 1–5: the
-  package format, its discovery and review state, loading a skill into a turn,
-  the `use_skill` tool with declared needs, and the CLI commands; and Task 7:
-  the example skills, the eval scenario and the end-to-end tests). All its dependencies (#11, #20, #26, #29,
-  #31, #32) are built. The owner accepted its decisions O1–O7 as recommended
-  on 2026-12-04 (context.md). Task 1 touched only a new engine module; Task 2
-  edits `config.rs`, Tasks 3–4 `context_manager.rs` and `chat/`, Task 5 the
-  CLI's `main.rs`, Task 6 `app.js` and `style.css`, so its order rule keeps
-  those apart from #117's tasks on the same files (#37 and #52 are Done).
+  Its Task 6 edits `app.js` and `style.css`. The owner decided all its open
+  questions on 2026-12-04 (context.md O1–O6).
 - **In progress:** [#54](54_image_input/proposal.md), started on 2026-12-21, needed only
   [#117](117_provider_capability_validation/proposal.md)'s Tasks 1 and 2 (the
   per-model capability slot, the probe's step list and the declared-or-observed
@@ -278,21 +273,27 @@ gate that proves the sequence works as one system (Done, 2026-11-09).
   declaration-only design, and the owner accepted its decisions O1–O6 as
   recommended the same day ([context.md](54_image_input/context.md)). Its
   Tasks 1 and 2 may run together. Its Task 2 (`config.rs`), Task 4
-  (`model.rs`) and Task 5 (`chat/`) never run beside #117 Task 4 or #118
-  Task 4, and its Task 7 (`app.js`) never beside #117 or #118 Task 6.
+  (`model.rs`) and Task 5 (`chat/`) are Done, and its
+  Task 7 (`app.js`) never runs beside #117 Task 6.
 - **Ready, but waits for `app.js`:**
   [#119](119_guided_pull_request_dialog/proposal.md) (a guided pull request
   dialog, recovery cards that close once their check is answered, and three MCP
   settings fixes), specified on 2026-12-24 as a five-task folder spec from the
   usability problems of #37's rehearsal. Its dependencies (#33, #37) are Done.
-  Every one of its tasks edits `app.js`, so none runs beside #54 Task 7, #117
-  Task 6 or #118 Task 6.
+  Every one of its tasks edits `app.js`, so none runs beside #54 Task 7 or
+  #117 Task 6.
 - **In progress:** [#120](120_patch_review_panel/proposal.md) (code changes are
   reviewed in a side panel, and the conversation keeps one line per patch),
   specified on 2026-12-24 as a six-task folder spec at the owner's request and
   started the same day. Its dependencies (#112, #113, #115) are Done. Task 1 (engine
   and routes) and Task 2 (the panel) are Done. Tasks 3–6 edit `app.js`, so none runs beside
-  #54 Task 7, #117 Task 6, #118 Task 6 or any task of #119.
+  #54 Task 7, #117 Task 6 or any task of #119.
+- **In progress:** [#121](121_popular_skills/proposal.md) (a few skills ship with
+  Damaian, listed like popular providers and off until turned on), specified and
+  started on 2026-12-24 as a five-task folder spec at the owner's request. Its
+  dependency (#118) is Done. Task 1 (engine) is Done. Tasks 2 and 3 (the skill
+  texts) can start now and hold none of the shared files. Task 4 edits `app.js`, so it never runs beside #54
+  Task 7, #117 Task 6 or any task of #119 or #120.
 - **Retired:** specification numbers #38–#40 were deleted on 2026-11-01. Their
   in-process, model-directed multi-agent design was superseded by user-started
   worktree workers and is no longer planned.
@@ -1084,9 +1085,10 @@ is ready.
 | 115 | [115_rework_a_stale_patch/](115_rework_a_stale_patch/proposal.md) | **Done 2026-11-30** (specified and started 2026-11-28; all four tasks in [tasks.md](115_rework_a_stale_patch/tasks.md); acceptance 7 driven in the real UI on the inspection harness; the full seven-check gate passed in CI on 2026-11-30, Quality run 46448647670). From the owner's use on 2026-11-28: two sessions' pending patches both edited `main.js`; after one was applied, Apply on the other refused with a raw "Target file changed after patch generation" toast on every click and the composer stayed locked. The hash check stays; the refusal becomes typed (409 `patch_stale` listing every stale file, the change since and who made it), the patch is `superseded` (not rejected), and the same click starts a rework turn in the patch's session whose new patch needs its own Apply. |
 | 116 | [116_quiet_conversation_and_thinking/](116_quiet_conversation_and_thinking/proposal.md) | **Done 2026-12-03** (specified and started 2026-12-02; all six tasks in [tasks.md](116_quiet_conversation_and_thinking/tasks.md); the full seven-check gate passed in CI on 2026-12-03, Quality run 46925905463). The rest of OBSERVATIONS 53, decided by the owner on 2026-12-02, plus the clutter a reload of two real sessions found. (1) Each model round's reasoning is stored and shown as a collapsed Thinking row. It is secret-scanned and capped at 32,000 characters, and it is never sent back to a model, never searched, but exported. (2) Tool results show a 10-line preview (plus the last 3 lines of a command stream) with **Show all N lines**, in place of a scroll box inside the Activity's scroll. (3) Eight engine status lines that reload as full answer bubbles ("patch prepared", "checks need your approval", the baseline offer, "I need an answer", approval requests, the plan text, the plan decision and verification report text) are tagged with `kind` and drawn as quiet status rows. The model's view is unchanged. |
 | 117 | [117_provider_capability_validation/](117_provider_capability_validation/proposal.md) | **In progress** (specified 2026-12-04 as a folder spec, started 2026-12-04; Tasks 1–5 of eight done in [tasks.md](117_provider_capability_validation/tasks.md); survey, decisions D1–D10 and the owner's decisions O1–O6 (taken 2026-12-04) in [context.md](117_provider_capability_validation/context.md)). Roadmap Phase 1 WP3. Turns `config.rs`'s declared provider capabilities into observed ones: a probe of up to seven fixed synthetic requests (no repository content, no credentials stored) records native tool calls, tool-result replay, parallel calls, usage, reasoning effort and reasoning content per provider, model and base URL, plus the limits a provider publishes; a model that fails native tool calls gets a warning in the provider editor and the composer, never a switch of tool mode (owner, 2026-12-04), a rejected effort field is dropped per model, and an observation never widens a user's own setting. Run from the provider editor, `damaian provider-check` and the eval harness, whose live tier gains a `profile` capability mode. Per-model token configuration is left to a separate spec (§5.7). It is #54's only unbuilt dependency. |
-| 118 | [118_skills/](118_skills/proposal.md) | **In progress** (specified 2026-12-04 as a folder spec, started 2026-12-04; Tasks 1–5 and 7 of eight done in [tasks.md](118_skills/tasks.md); survey, decisions D1–D15 and the owner's decisions O1–O7, accepted as recommended on 2026-12-04, in [context.md](118_skills/context.md)). Roadmap Phase 4 WP1 (Should). Named, versioned instructions that load only when used: a `SKILL.md` package in `<data_dir>/skills/` or a repository's `.damaian/skills/`, selected by the user (composer picker, `damaian ask --skill`) or loaded by the model with a `use_skill` tool. A skill grants nothing: no front matter key reaches a mode, profile, approval, command rule or allow-list; declared tools, commands, network and memory are shown at review and checked at use, with refusals visible. Repository skills copy #32's hook review gate (inactive until reviewed, inactive again on any file change, scripts included), a repository cannot shadow a user skill, discovery executes nothing, and skill text is redacted and charged to the `Instructions` budget. Workflow entry points (Phase 4 WP5) stay unspecified. |
+| 118 | [118_skills/](118_skills/proposal.md) | **Done 2026-12-24** (specified 2026-12-04 as a folder spec, started 2026-12-04; all eight tasks in [tasks.md](118_skills/tasks.md); the full seven-check gate passed in CI on 2026-12-24 for Tasks 1–5 and 7, and has not yet run on Task 6; survey, decisions D1–D15 and the owner's decisions O1–O7, accepted as recommended on 2026-12-04, in [context.md](118_skills/context.md)). Roadmap Phase 4 WP1 (Should). Named, versioned instructions that load only when used: a `SKILL.md` package in `<data_dir>/skills/` or a repository's `.damaian/skills/`, selected by the user (composer picker, `damaian ask --skill`) or loaded by the model with a `use_skill` tool. A skill grants nothing: no front matter key reaches a mode, profile, approval, command rule or allow-list; declared tools, commands, network and memory are shown at review and checked at use, with refusals visible. Repository skills copy #32's hook review gate (inactive until reviewed, inactive again on any file change, scripts included), a repository cannot shadow a user skill, discovery executes nothing, and skill text is redacted and charged to the `Instructions` budget. Workflow entry points (Phase 4 WP5) stay unspecified. |
 | 119 | [119_guided_pull_request_dialog/](119_guided_pull_request_dialog/proposal.md) | **Not started** (specified 2026-12-24 as a folder spec; five tasks in [tasks.md](119_guided_pull_request_dialog/tasks.md); causes and decisions in [context.md](119_guided_pull_request_dialog/context.md)). From the usability problems #37's rehearsal found. The Create PR dialog shows one step at a time with a fixed footer that holds the action, its progress and its errors; a secret in edited text can be removed or overridden where it is refused; a recovery check with a clear answer closes its card for good; Settings sees the MCP server delivery used. Approvals do not change |
 | 120 | [120_patch_review_panel/](120_patch_review_panel/proposal.md) | **In progress** (started 2026-12-24; specified 2026-12-24 as a folder spec; six tasks in [tasks.md](120_patch_review_panel/tasks.md), Tasks 1 and 2 Done; decisions in [context.md](120_patch_review_panel/context.md); the approved design in [design.html](120_patch_review_panel/design.html)). A patch is reviewed in a resizable side panel with **Apply** and **Reject** always in view and today's per-hunk choices; the conversation keeps one line per patch, which reopens the diff read-only, with a working **Rollback**, also after a restart. **Reject** asks what should change and starts a new attempt. Commands and every other card stay as they are |
+| 121 | [121_popular_skills/](121_popular_skills/proposal.md) | **In progress** (specified and started 2026-12-24 as a folder spec; Task 1 of five in [tasks.md](121_popular_skills/tasks.md) is Done; decisions in [context.md](121_popular_skills/context.md)). Phase 4 WP7. Five skills ship with Damaian in a **Popular skills** list, off until the user reads one and turns it on. That makes the user's own copy, theirs to change; app updates never touch it, but offer a newer version. Two are adapted from Superpowers and one from Modern Web Guidance, with their licences and without Node.js or downloads |
 
 **Ordering exception.** Numbers are assigned in creation order, so build order
 can differ from number order. #34 was built ahead of #14–#33:

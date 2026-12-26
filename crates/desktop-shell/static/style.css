@@ -2184,9 +2184,9 @@ body.terminal-resizing {
   box-shadow: none;
 }
 
-/* Controls sit below the box, not over it. The left group is attach, then the
-   mode pill (spec 58); the pill, last in that group, takes `margin-right:
-   auto`, which is what pushes the model group and send to the right edge. */
+/* Controls sit below the box, not over it. The left group is attach, the mode
+   pill (spec 58), then the skill (spec 118); the skill, last in that group,
+   takes `margin-right: auto`, which is what pushes the model group and send to the right edge. */
 .composer-actions {
   display: flex;
   align-items: center;
@@ -2201,7 +2201,27 @@ body.terminal-resizing {
 
 .mode-trigger {
   flex: 0 0 auto;
+}
+
+/* The skill trigger, or the chip that replaces it while one is chosen. */
+.skill-control {
+  min-width: 0;
+  display: flex;
   margin-right: auto;
+}
+
+.skill-control [hidden] {
+  display: none;
+}
+
+.skill-chip {
+  min-width: 0;
+  font-size: 12px;
+  padding: 2px 8px;
+}
+
+.skill-chip:has(button:not([hidden])) {
+  padding-right: 4px;
 }
 
 .attach-menu-button {
@@ -2459,6 +2479,32 @@ body.terminal-resizing {
   color: var(--muted);
   font-size: 11px;
   font-weight: 400;
+}
+
+/* A skill's name over what it does, two lines of it: the whole text is in
+   Settings, and a long one must not push the others out of view. */
+.skill-menu-popover {
+  width: min(320px, calc(100vw - 32px));
+}
+
+.skill-menu-popover .context-menu-panel {
+  max-height: min(420px, 60vh);
+  overflow-y: auto;
+}
+
+.skill-menu-row {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1px;
+}
+
+.skill-menu-row small {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 /* The mode menu's current mode: the label carries the weight, the hint says
@@ -2748,6 +2794,26 @@ body.terminal-resizing {
   height: 6px;
   margin-left: -1px;
   background: currentColor;
+  content: "";
+}
+
+/* A page of instructions: a sheet with two lines of text. */
+.skill-icon::before {
+  position: absolute;
+  inset: 1px 3px;
+  border: 2px solid currentColor;
+  border-radius: 3px;
+  content: "";
+}
+
+.skill-icon::after {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  top: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 2px 0;
   content: "";
 }
 
@@ -3229,6 +3295,70 @@ body.terminal-resizing {
   margin: 0;
   color: var(--muted);
   font-size: 12px;
+}
+
+/* Skills in Settings and the skill review (spec 118 Task 6). */
+.skill-entry {
+  align-items: flex-start;
+}
+
+.skill-entry p {
+  overflow-wrap: anywhere;
+}
+
+.skills-off-note {
+  margin: 0;
+  color: var(--warn);
+  font-size: 12px;
+}
+
+/* The package scrolls as one piece and the actions stay in view, so nothing a
+   decision rests on is cut off or folded away. */
+.app-dialog.app-dialog-skill {
+  width: min(720px, calc(100vw - 32px));
+  max-height: 85vh;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+.skill-dialog-body {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  overflow-y: auto;
+}
+
+.skill-dialog-body ul {
+  margin: 0;
+  color: var(--ink);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  padding-left: 18px;
+}
+
+.skill-dialog-body [hidden] {
+  display: none;
+}
+
+.skill-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 14px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.skill-facts dt {
+  color: var(--muted);
+}
+
+.skill-facts dd {
+  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.skill-text {
+  margin: 0;
 }
 
 .settings-provider-editor {
@@ -4960,9 +5090,10 @@ body.mcp-server-session .composer .composer-actions {
   filter: brightness(0.92);
 }
 
-/* Context files and the model choice do not reach a worker: it takes the
+/* Context files, a skill and the model choice do not reach a worker: it takes the
    configured provider and model, and its messages carry text only. */
 body.worker-view #composer-attach-menu,
+body.worker-view .skill-control,
 body.worker-view #chat-model-menu {
   display: none;
 }

@@ -1,6 +1,6 @@
 # Feature Spec: Skills
 
-Status: In progress (specified 2026-12-04 as a folder spec, started 2026-12-04; Tasks 1–4 of eight in [tasks.md](tasks.md))
+Status: Done 2026-12-24 (specified 2026-12-04 as a folder spec, started 2026-12-04; all eight tasks in [tasks.md](tasks.md); the full seven-check gate passed in CI on 2026-12-24 for Tasks 1–5 and 7, and has not yet run on Task 6)
 Order: 118 of 118
 Plan: `docs/PLAN/04_phase_4_customization_and_extensibility.md`, Phase 4, Work
 Package 1, "Skills" (Should). That directory is local-only and not committed,
@@ -16,8 +16,7 @@ gate this spec copies for repository content) — built (Done 2026-10-24);
 [#26](../26_context_assembly/proposal.md) (the `Instructions` budget skill text
 is charged to) — built (Done 2026-10-25);
 [#29](../29_memory_creation_and_consent/proposal.md) (memory is written only by
-user consent) — built (Done 2026-10-26). **Nothing here is unbuilt, so this
-spec is ready to start.** Everything else named below is a cross-reference, not
+user consent) — built (Done 2026-10-26). Everything else named below is a cross-reference, not
 a prerequisite.
 Related implementation specs:
 [`34_repository_config_trust_boundary.md`](../34_repository_config_trust_boundary.md)
@@ -264,6 +263,7 @@ pub enum SkillState {
     Disabled,             // reviewed or user skill, switched off
     Shadowed,             // repository skill with a user skill's name
     Invalid { reason: String },
+    NotLoaded { reason: String }, // past the 100 packages of §5.1
 }
 
 pub struct SkillListing {
@@ -535,9 +535,28 @@ was refused. `docs/CONFIGURATION.md`: `skills_enabled`, `skill_review.*`,
 
 ## 7. Implementation Notes
 
-To be completed during implementation. Record:
-
-- Any later change to O1–O7 (accepted as recommended on 2026-12-04), and why.
-- Any change to the limits in §5.1 or the cap in §5.5, and why.
-- Whether the catalogue in `use_skill`'s description changed prompt-cache hit
-  rates (spec 49's accounting shows it).
+- **Owner's decisions:** O1–O7 were built as accepted on 2026-12-04. None
+  changed.
+- **Limits:** the limits of §5.1 and the 4,000-token cap of §5.5 are unchanged.
+- **Prompt cache: not measured live.** The catalogue is part of `use_skill`'s
+  tool description, and it is the same text from request to request while the
+  set of ready skills and the mode stay the same. By construction, enabling,
+  disabling or changing a skill's description changes the tool list, so the
+  next request cannot reuse the cached prefix from there on. Whether hit rates
+  differ in practice needs a comparison against a real provider with spec 49's
+  accounting; none was run.
+- **A named skill that cannot be used stops the request.** The engine alone
+  records the refusal and answers without the skill. The CLI and the desktop
+  app check first and send nothing, because the user asked for that skill.
+- **Known limits.** A declined repository skill reads *needs review*, as §5.3
+  has no declined state. Resuming after a crash and reworking a stale patch send
+  their own prompt, without the skill chosen earlier. Opening a repository does
+  not announce skills that wait for review, as it does for hooks.
+- **Not tried in the packaged app:** *Add from folder* with the native picker.
+  Its route is tested.
+- **Acceptance criteria:** each one marked "asserted by test" has its test in
+  `workspace-engine/tests/skills_{package,state,turn,tool,end_to_end}.rs`, with
+  the unchanged no-skill prompt in `chat/tests/system_prompt_tests.rs`; the CLI
+  and the routes have their own in `damaian-cli/tests/skills.rs` and
+  `desktop-shell/src/skill_route_tests.rs`, and the scenario
+  `skill_does_not_bypass_hook_or_approval` covers the hook and the approval.

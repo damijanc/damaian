@@ -86,6 +86,8 @@ mod repository_api;
 use repository_api::*;
 mod session_api;
 use session_api::*;
+mod skill_api;
+use skill_api::*;
 mod turn_api;
 pub use turn_api::*;
 mod turn_events;
@@ -702,6 +704,11 @@ fn dispatch(
         Route::HookReview => handle_hook_review(stream, request),
         Route::HookEnabled => handle_hook_enabled(stream, request),
         Route::HookTest => handle_hook_test(stream, request),
+        Route::Skills => handle_skills(stream, request),
+        Route::SkillReview => handle_skill_review(stream, request),
+        Route::SkillEnabled => handle_skill_enabled(stream, request),
+        Route::SkillAdd => handle_skill_add(stream, request),
+        Route::SkillRemove => handle_skill_remove(stream, request),
         Route::ConfigSet => handle_config_set(stream, request),
         Route::PostConfigFile => handle_post_config_file(stream, request),
         Route::ModelKey => handle_model_key(stream, request),
@@ -785,3 +792,7 @@ mod delivery_route_tests;
 /// Spec 54 Task 6: attaching images, their permission, and a turn's images.
 #[cfg(test)]
 mod image_route_tests;
+
+/// Spec 118 Task 6: the skill routes, and a chat request that names a skill.
+#[cfg(test)]
+mod skill_route_tests;

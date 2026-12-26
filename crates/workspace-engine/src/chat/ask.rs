@@ -449,6 +449,7 @@ impl ChatOrchestrator {
         };
         let mut selected_skill: Option<crate::skills::SelectedSkill> = None;
         if let Some((name, selected_by, selected_hash)) = requested {
+            let inherited = selected_hash.is_some();
             let selection = crate::skills::select_skill(
                 &self.config,
                 repository_root,
@@ -468,7 +469,18 @@ impl ChatOrchestrator {
                     self.session_store
                         .record_skill_selected(&session.id, &selection)?;
                     crate::skills::audit_skill_selected(&self.audit_log, &selection)?;
-                    self.record_declared_need_notices(&session.id, &task.id, &selected)?;
+                    // A continuation carries on with a skill the conversation
+                    // already announced; only a loss of it is news.
+                    if !inherited {
+                        self.write_skill_row(
+                            &session.id,
+                            &task.id,
+                            message_kind::SKILL_SELECTED,
+                            &selected.status_line(),
+                            sink,
+                        )?;
+                    }
+                    self.record_declared_need_notices(&session.id, &task.id, &selected, sink)?;
                     options.skill = Some(selected.name.clone());
                     selected_skill = Some(selected);
                 }
@@ -476,6 +488,13 @@ impl ChatOrchestrator {
                     self.session_store
                         .record_skill_refused(&session.id, &task.id, &refusal)?;
                     crate::skills::audit_skill_refused(&self.audit_log, &refusal, &task.id)?;
+                    self.write_skill_row(
+                        &session.id,
+                        &task.id,
+                        message_kind::SKILL_REFUSED,
+                        &refusal.status_line(),
+                        sink,
+                    )?;
                     options.skill = None;
                 }
             }

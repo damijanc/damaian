@@ -24,6 +24,11 @@ pub(crate) enum TurnEvent {
     /// A note the user sent while the turn worked entered the conversation
     /// as this user message (spec 110 D7).
     Note(String),
+    /// A status row the engine wrote while the turn runs (spec 118 §5.8).
+    StatusRow {
+        kind: String,
+        text: String,
+    },
     /// Notes the turn ended without delivering, oldest first, sent just before
     /// its `Done` or `Failed` so the window can send them as the next turn or
     /// put them back in the composer (D7). A turn that paused carries them
@@ -131,6 +136,11 @@ pub(crate) fn relay_turn_events<W: Write + ?Sized>(
                                     .to_string(),
                             )
                         }
+                        TurnEvent::StatusRow { kind, text } => write_sse_event(
+                            out,
+                            "status_row",
+                            &serde_json::json!({ "kind": kind, "text": text }).to_string(),
+                        ),
                         TurnEvent::NotesReturned(returned) => write_sse_event(
                             out,
                             "notes_returned",

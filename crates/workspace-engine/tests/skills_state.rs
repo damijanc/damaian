@@ -14,8 +14,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use workspace_engine::{
     AuditLog, Config, ConfigOverlay, RepositoryConfigReport, RepositoryKeyClass, SecretScanner,
-    SkillListing, SkillReviewDecision, SkillSource, SkillState, add_user_skill, list_skills,
-    remove_user_skill, repository_id_for_root, review_skill, set_skill_enabled,
+    SkillListing, SkillReviewDecision, SkillSource, SkillState, add_user_skill,
+    enable_shown_user_skill, list_skills, read_skill_for_review, remove_user_skill,
+    repository_id_for_root, review_skill, set_skill_enabled,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -715,4 +716,73 @@ fn the_needs_hash_is_canonical_and_distinguishes_absent_modes_from_an_empty_list
         })
     );
     assert_eq!(SkillState::Active.as_str(), "active");
+}
+
+#[test]
+fn a_review_read_carries_the_whole_package_and_the_hash_an_approval_needs() {
+    let fixture = Fixture::new("review-read");
+    let package = fixture.repository_skill("shown", "license: MIT\n");
+    write(&package.join("scripts/run.sh"), "#!/bin/sh\necho hi\n");
+    let config = fixture.reload();
+
+    let shown = read_skill_for_review(&config, &fixture.root, SkillSource::Repository, "shown")
+        .expect("the package is readable");
+    assert_eq!(
+        shown.skill_md,
+        fs::read_to_string(package.join("SKILL.md")).unwrap()
+    );
+    assert_eq!(shown.package.files, ["SKILL.md", "scripts/run.sh"]);
+    review_skill(
+        &config,
+        &fixture.root,
+        "shown",
+        SkillReviewDecision::Approve {
+            hash: shown.hash.clone(),
+        },
+    )
+    .expect("the shown hash approves the shown package");
+
+    // The two locations are never confused: the same name asked for as a user
+    // skill is not the repository's package.
+    assert!(
+        read_skill_for_review(&config, &fixture.root, SkillSource::User, "shown").is_err(),
+        "no user skill of that name is installed"
+    );
+    assert!(
+        read_skill_for_review(
+            &config,
+            &fixture.root,
+            SkillSource::Repository,
+            "../../outside"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn enabling_a_shown_user_skill_is_refused_once_the_package_changed() {
+    let fixture = Fixture::new("enable-shown");
+    let package = fixture.user_skill("mine", "");
+    let config = fixture.reload();
+    let shown = read_skill_for_review(&config, &fixture.root, SkillSource::User, "mine").unwrap();
+
+    write(&package.join("notes.md"), "added after it was shown\n");
+    let error = enable_shown_user_skill(&config, &fixture.root, "mine", &shown.hash)
+        .expect_err("a changed package is not what the user saw");
+    assert!(
+        error.to_string().contains("changed since it was shown"),
+        "{error}"
+    );
+    let state = |fixture: &Fixture| {
+        state_of(
+            &list_skills(&fixture.reload(), &fixture.root),
+            SkillSource::User,
+            "mine",
+        )
+    };
+    assert_eq!(state(&fixture), SkillState::Disabled);
+
+    let shown = read_skill_for_review(&config, &fixture.root, SkillSource::User, "mine").unwrap();
+    enable_shown_user_skill(&config, &fixture.root, "mine", &shown.hash).unwrap();
+    assert_eq!(state(&fixture), SkillState::Active);
 }

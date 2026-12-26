@@ -542,7 +542,12 @@ fn message_tokens(message: &crate::session::ChatMessage) -> usize {
 fn is_engine_notice(kind: Option<&str>) -> bool {
     matches!(
         kind,
-        Some("plan_reminder" | "memory_refusal" | crate::session::message_kind::SKILL_REFUSED)
+        Some(
+            "plan_reminder"
+                | "memory_refusal"
+                | crate::session::message_kind::SKILL_SELECTED
+                | crate::session::message_kind::SKILL_REFUSED
+        )
     )
 }
 

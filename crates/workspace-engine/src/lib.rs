@@ -49,6 +49,7 @@ pub mod patch_rework;
 pub mod path_policy;
 pub mod pending_decisions;
 pub mod plan;
+pub mod popular_skills;
 pub mod pre_task_tree;
 pub mod process_registry;
 pub mod profile;
@@ -79,6 +80,7 @@ pub mod tree_walk;
 pub mod validation;
 pub mod vector_index;
 pub mod verification;
+pub mod visible_text;
 pub mod web_diagnostics;
 pub mod within_turn_compaction;
 pub mod worker_progress;
@@ -264,6 +266,11 @@ pub use plan::{
     Evidence, PLANNED_CHECK_VERSION, PatchedFile, PlanReport, PlanStep, PlannedCheck, ReportedStep,
     StepOutcome, StepStatus, TaskPhase, TaskPlan, normalize_planned_check_directory,
 };
+pub use popular_skills::{
+    NewerPopularVersion, PopularSkillListing, PopularSkillOrigin, PopularSkillReview,
+    add_popular_skill, keep_own_skill_version, list_popular_skills, newer_popular_version,
+    read_popular_skill, replace_with_popular_skill,
+};
 pub use process_registry::{
     ProcessIdentity, ProcessKind, ProcessRegistry, RegisteredProcess, RegistrationHandle,
     SweepDecision, SweepReport, SweepScope,
@@ -343,13 +350,14 @@ pub use skills::{
     SKILL_CATALOGUE_MAX_ENTRIES, SKILL_CATALOGUE_MAX_TOKENS, SKILL_INSTRUCTION_MAX_TOKENS,
     SKILL_INSTRUCTION_PARAGRAPH, SKILL_PACKAGES_PER_LOCATION_LIMIT, SelectedBy, SelectedSkill,
     SkillCatalogue, SkillCatalogueEntry, SkillFileRead, SkillListing, SkillManifest, SkillPackage,
-    SkillRefusal, SkillRefusalReason, SkillRefusalRecord, SkillReviewDecision, SkillSelection,
-    SkillSource, SkillState, add_user_skill, audit_skill_refused, audit_skill_selected,
-    instructions_close_own_block, is_valid_skill_name, list_skills, load_package,
-    read_selected_skill_file, rehash, remove_user_skill, render_skill_instruction_block,
-    resolve_package_file, review_skill, select_skill, set_skill_enabled, short_hash,
-    shorten_catalogue_description, skill_catalogue, skill_instruction_closing_delimiter,
-    skill_needs_hash, skill_package_hash,
+    SkillPackageReview, SkillRefusal, SkillRefusalReason, SkillRefusalRecord, SkillReviewDecision,
+    SkillSelection, SkillSource, SkillState, add_user_skill, audit_skill_refused,
+    audit_skill_selected, enable_shown_user_skill, instructions_close_own_block,
+    is_valid_skill_name, list_skills, load_package, read_package_for_review,
+    read_selected_skill_file, read_skill_for_review, rehash, remove_user_skill,
+    render_skill_instruction_block, resolve_package_file, review_skill, select_skill,
+    set_skill_enabled, short_hash, shorten_catalogue_description, skill_catalogue,
+    skill_instruction_closing_delimiter, skill_needs_hash, skill_package_hash,
 };
 pub use stagnation::{
     RepairStall, RepairStallReason, detect_repair_stall, proposed_patch_digest, repair_state_entry,
@@ -406,6 +414,7 @@ pub use verification::{
     detected_checks_of_roots, floor_checks_with_declared, fold_verification, is_documentation,
     plan_floor_of_roots, propose_checks, propose_scoped_checks, scoped_selection, select_roots,
 };
+pub use visible_text::{visible_line, visible_text};
 pub use web_diagnostics::{
     WEB_SCENARIO_ACTIONS, WebConsoleEntry, WebDiagnosticArtifact, WebDiagnosticCall,
     WebDiagnosticDetails, WebDiagnosticKind, WebDiagnosticRecord, WebDiagnosticReport,

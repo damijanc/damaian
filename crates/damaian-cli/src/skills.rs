@@ -2,18 +2,18 @@
 //!
 //! Everything a skill says is text somebody else may have written, and the
 //! user reads it here to decide whether to trust it. So it is printed with
-//! control and invisible characters spelled out ([`terminal_text`]), and the
+//! control and invisible characters spelled out ([`visible_text`]), and the
 //! file itself behind a margin it cannot write past.
 
-use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use workspace_engine::{
     AuditLog, ClientError, Config, DeclaredNeeds, MemoryNeed, NetworkNeed, Result, SelectedBy,
-    SelectedSkill, SessionMode, SkillListing, SkillManifest, SkillReviewDecision, SkillSource,
-    SkillState, add_user_skill, audit_skill_refused, list_skills, load_package, rehash,
-    remove_user_skill, review_skill, select_skill, set_skill_enabled, short_hash,
+    SelectedSkill, SessionMode, SkillListing, SkillManifest, SkillPackageReview,
+    SkillReviewDecision, SkillSource, SkillState, add_user_skill, audit_skill_refused, list_skills,
+    read_package_for_review, remove_user_skill, review_skill, select_skill, set_skill_enabled,
+    short_hash, visible_line, visible_text,
 };
 
 fn config_for(repo: &str) -> Result<Config> {
@@ -38,10 +38,10 @@ pub fn listing(repo: &str) -> Result<String> {
             skill.state.as_str()
         ));
         if !skill.description.is_empty() {
-            output.push_str(&format!("  {}\n", one_line(&skill.description)));
+            output.push_str(&format!("  {}\n", visible_line(&skill.description)));
         }
         if let SkillState::Invalid { reason } | SkillState::NotLoaded { reason } = &skill.state {
-            output.push_str(&format!("  reason: {}\n", one_line(reason)));
+            output.push_str(&format!("  reason: {}\n", visible_line(reason)));
         }
     }
     Ok(output)
@@ -195,12 +195,14 @@ pub fn check_for_ask(config: &Config, audit_log: &AuditLog, repo: &str, name: &s
             Err(refusal) => {
                 // No task exists yet for the refusal to belong to.
                 audit_skill_refused(audit_log, &refusal, "")?;
-                return Err(ClientError::InvalidInput(one_line(&refusal.to_string())));
+                return Err(ClientError::InvalidInput(visible_line(
+                    &refusal.to_string(),
+                )));
             }
         };
     eprintln!("skill={}@{}", selected.name, short_hash(&selected.hash));
     for notice in &selected.need_notices {
-        eprintln!("{}", one_line(&notice.message));
+        eprintln!("{}", visible_line(&notice.message));
     }
     Ok(())
 }
@@ -211,7 +213,7 @@ fn refuse_unreadable(skill: &SkillListing) -> Result<()> {
             Err(ClientError::InvalidInput(format!(
                 "Skill `{}` cannot be used: {}",
                 skill.name,
-                one_line(reason)
+                visible_line(reason)
             )))
         }
         _ => Ok(()),
@@ -222,12 +224,14 @@ fn refuse_unreadable(skill: &SkillListing) -> Result<()> {
 /// hash is taken before the text is read, so a file changed while this runs
 /// makes the approval stale instead of approving unseen text.
 fn package_text(folder: &Path, source: SkillSource) -> Result<(String, String)> {
-    let invalid =
-        |error: workspace_engine::InvalidSkill| ClientError::InvalidInput(one_line(&error.reason));
-    let package = load_package(folder).map_err(invalid)?;
-    let hash = rehash(&package).map_err(invalid)?;
-    let skill_md: PathBuf = package.root.join("SKILL.md");
-    let content = fs::read_to_string(&skill_md)?;
+    let invalid = |error: workspace_engine::InvalidSkill| {
+        ClientError::InvalidInput(visible_line(&error.reason))
+    };
+    let SkillPackageReview {
+        package,
+        skill_md,
+        hash,
+    } = read_package_for_review(folder).map_err(invalid)?;
     let manifest = &package.manifest;
 
     let mut output = format!(
@@ -242,15 +246,15 @@ fn package_text(folder: &Path, source: SkillSource) -> Result<(String, String)> 
             let note = SkillManifest::ignored_key_note(key)
                 .map(|note| format!(" ({note})"))
                 .unwrap_or_default();
-            output.push_str(&format!("  {}{note}\n", one_line(key)));
+            output.push_str(&format!("  {}{note}\n", visible_line(key)));
         }
     }
     output.push_str("files:\n");
     for file in &package.files {
-        output.push_str(&format!("  {}\n", one_line(file)));
+        output.push_str(&format!("  {}\n", visible_line(file)));
     }
     output.push_str("SKILL.md:\n");
-    for line in terminal_text(&content).lines() {
+    for line in visible_text(&skill_md).lines() {
         output.push_str(&format!("  | {line}\n"));
     }
     Ok((output, hash))
@@ -261,7 +265,7 @@ fn needs_text(declared: &DeclaredNeeds) -> String {
         if items.is_empty() {
             "none".to_string()
         } else {
-            one_line(&items.join(", "))
+            visible_line(&items.join(", "))
         }
     };
     let modes = match &declared.modes {
@@ -292,9 +296,9 @@ fn needs_text(declared: &DeclaredNeeds) -> String {
 fn heading(name: &str, source: SkillSource, version: Option<&str>) -> String {
     format!(
         "{}  {}  {}",
-        one_line(name),
+        visible_line(name),
         source.as_str(),
-        version.map_or_else(|| "-".to_string(), one_line)
+        version.map_or_else(|| "-".to_string(), visible_line)
     )
 }
 
@@ -310,36 +314,4 @@ fn confirm(question: &str) -> Result<bool> {
         line.trim().to_ascii_lowercase().as_str(),
         "y" | "yes"
     ))
-}
-
-/// [`terminal_text`] on one line, for text that belongs in a row.
-pub(crate) fn one_line(text: &str) -> String {
-    terminal_text(&text.split_whitespace().collect::<Vec<_>>().join(" "))
-}
-
-/// Text as the terminal should show it: control characters, which could move
-/// the cursor or erase a line, and characters that are invisible or reorder
-/// the text around them are written as `\u{…}`.
-fn terminal_text(text: &str) -> String {
-    let mut output = String::with_capacity(text.len());
-    for character in text.replace("\r\n", "\n").chars() {
-        let hidden = matches!(
-            character,
-            '\u{ad}'
-                | '\u{61c}'
-                | '\u{180e}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
-                | '\u{fe00}'..='\u{fe0f}'
-                | '\u{feff}'
-                | '\u{e0000}'..='\u{e0fff}'
-        );
-        if hidden || (character.is_control() && !matches!(character, '\n' | '\t')) {
-            output.extend(character.escape_unicode());
-        } else {
-            output.push(character);
-        }
-    }
-    output
 }

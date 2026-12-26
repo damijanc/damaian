@@ -132,6 +132,11 @@ pub(crate) enum Route {
     HookReview,
     HookEnabled,
     HookTest,
+    Skills,
+    SkillReview,
+    SkillEnabled,
+    SkillAdd,
+    SkillRemove,
     ConfigSet,
     PostConfigFile,
     ModelKey,
@@ -375,6 +380,11 @@ pub(crate) const ROUTES: &[(&str, &str, Route)] = &[
     ("POST", "/api/hook-review", Route::HookReview),
     ("POST", "/api/hook-enabled", Route::HookEnabled),
     ("POST", "/api/hook-test", Route::HookTest),
+    ("GET", "/api/skills", Route::Skills),
+    ("POST", "/api/skill-review", Route::SkillReview),
+    ("POST", "/api/skill-enabled", Route::SkillEnabled),
+    ("POST", "/api/skill-add", Route::SkillAdd),
+    ("POST", "/api/skill-remove", Route::SkillRemove),
     ("POST", "/api/config-set", Route::ConfigSet),
     ("POST", "/api/config-file", Route::PostConfigFile),
     ("POST", "/api/model-key", Route::ModelKey),
@@ -579,6 +589,11 @@ impl Route {
             | Route::HookReview
             | Route::HookEnabled
             | Route::HookTest
+            | Route::Skills
+            | Route::SkillReview
+            | Route::SkillEnabled
+            | Route::SkillAdd
+            | Route::SkillRemove
             | Route::ConfigSet
             | Route::PostConfigFile
             | Route::ModelKey

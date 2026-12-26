@@ -29,8 +29,8 @@ harness, and **Release** covers packaging, signing and distribution.
 
 | | |
 |---|---|
-| **After that** | - Test what a provider and model actually support (tool calls, reasoning, usage reporting, published limits), and warn when a model can't call tools.<br>- Accept a pasted screenshot, and let the agent look at the screenshots its own browser diagnostics already capture.<br>- Create a pull request one step at a time, with progress and errors shown beside the button you clicked, and recovery cards that close once the check has an answer.<br>- Review code changes in a side panel, with one line per patch in the conversation that reopens the diff and lets you roll a file back. |
-| **Later** | - Save a recurring workflow as a skill, review it before it runs, and use it when a task needs it; a skill never gets more permissions than you already gave Damaian.<br>- Run several agents in parallel, only if measurement shows it beats a single agent. Abandoning it is a legitimate outcome. |
+| **After that** | - Test what a provider and model actually support (tool calls, reasoning, usage reporting, published limits), and warn when a model can't call tools.<br>- Accept a pasted screenshot, and let the agent look at the screenshots its own browser diagnostics already capture.<br>- Create a pull request one step at a time, with progress and errors shown beside the button you clicked, and recovery cards that close once the check has an answer.<br>- Review code changes in a side panel, with one line per patch in the conversation that reopens the diff and lets you roll a file back.<br>- Choose from a few ready-made skills that come with Damaian, off until you turn one on, and yours to change after that. |
+| **Later** | - Run several agents in parallel, only if measurement shows it beats a single agent. Abandoning it is a legitimate outcome. |
 
 ## Releases
 

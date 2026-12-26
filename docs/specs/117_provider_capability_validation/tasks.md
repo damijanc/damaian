@@ -73,6 +73,10 @@ all taken 2026-12-04) are in [`context.md`](context.md).
 | 7 · Eval harness provider axis (req 11; D10) | Not started | |
 | 8 · Live runs, documentation and close-out (req 12; O5) | Not started | |
 
+**CI (2026-12-24):** the full seven-check gate passed in CI on 2026-12-24 for the
+`main` push that contains Tasks 1 to 5 (Quality run 51564105303). Rows above that
+leave the workspace checks to CI were written before that run.
+
 ## Task 1 · Capability profile and store (req 3, 9; D2, D3, D9; O4)
 
 - [x] New module `crates/workspace-engine/src/provider_capabilities.rs`:

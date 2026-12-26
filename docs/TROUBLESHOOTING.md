@@ -61,6 +61,7 @@ coding agents are in [AGENTS.md](../AGENTS.md).
 | An `edit_file` proposal is refused | [An `edit_file` proposal is refused](#an-edit_file-proposal-is-refused) |
 | `Refused: …` from a mode, a profile or the command policy | [The assistant was refused](#the-assistant-was-refused-the-session-mode-the-permission-profile-or-the-command-policy) |
 | `Refused by hook …`, or a hook blocked, warned, timed out or did not run | [A hook refused, blocked, or did not run](#a-hook-refused-blocked-or-did-not-run) |
+| A skill is not offered, is refused, is pending or invalid, or stopped working | [A skill is not offered, was refused, or stopped working](#a-skill-is-not-offered-was-refused-or-stopped-working) |
 | A command that used to run unasked now asks | [A command that used to run unasked now asks](#a-command-that-used-to-run-unasked-now-asks) |
 | A command I approved for this session asks again | [A command approved for this session asks again](#a-command-approved-for-this-session-asks-again) |
 | A setting will not stick, or a repository config key has no effect | [Configuration layers](#configuration-layers), [Why a rule is in force](#why-a-rule-is-in-force) |
@@ -225,6 +226,7 @@ isolated tree — that is the intended way to test without touching real data.
 | `sessions/<session-id>.progress.jsonl` | A worker's live progress, the board's and control strip's source. Secret-redacted, truncated when the worker starts, deleted with the session | [worker_progress.rs](../crates/workspace-engine/src/worker_progress.rs) |
 | `workers/<hash>.sock` | A running worker's control socket (`0600` in a `0700` directory), removed when it exits cleanly | [worker.rs](../crates/desktop-shell/src/worker.rs) |
 | `hosts/<hash>.sock` | A session host's socket (`0600` in a `0700` directory), named by the first 16 hex digits of the SHA-256 of its session id; removed when it exits cleanly | [host.rs](../crates/desktop-shell/src/host.rs) |
+| `skills/<name>/` | Your own skills, each a copy of the folder you added | `add_user_skill` ([skills.rs](../crates/workspace-engine/src/skills.rs)) |
 | `mcp/inventory/<repository-id>/<server-id>.json` | The tools an MCP server listed last time: redacted descriptions and schemas, token estimates, `readOnlyHint`, first-seen times. Decides deferral without contacting the server | `McpToolInventory` ([mcp_inventory.rs](../crates/workspace-engine/src/mcp_inventory.rs)) |
 | `processes/<pid>-<start-time-us>.json` | One live child process this instance spawned, written **before** the child is returned to its caller and unlinked on clean exit | `ProcessRegistry::register` ([process_registry.rs](../crates/workspace-engine/src/process_registry.rs)) |
 | `web-diagnostics/<session-id>/<task-id>/run-<ms>/` | Browser diagnostic screenshots, copied out of the browser server's own output. Images are **not** secret-scanned; they show whatever the page showed | `materialize_browser_artifacts` ([desktop-shell/src/lib.rs](../crates/desktop-shell/src/lib.rs)) |
@@ -4111,6 +4113,67 @@ be told apart from two arguments in that display. The approved review hash
 covers the exact argument list (`args` is `|`-separated in config), so the
 decision still applies to exactly the definition shown; it is the display that
 is ambiguous, not the review. Known limitation, recorded in spec 32 §7.
+
+### A skill is not offered, was refused, or stopped working
+
+**Settings › Skills**, or `damaian skills "$REPO"`, lists every
+[skill](USER_GUIDE.md#skills) Damaian found with its state. Only an **active**
+skill can be used:
+
+| State | Why | What to do |
+|---|---|---|
+| **needs review** | A repository's skill you have not approved, or declined; or your own skill whose declared needs changed | Review it, or turn it on again |
+| **changed since review** | A file in a repository's skill changed after you approved it, scripts and references included | Review it again |
+| **off** | You turned it off, or never turned on a skill you added | Tick **Enabled** |
+| **not used** (`shadowed` in the CLI) | A repository's skill has the same name as one of yours | Yours is used. Remove or rename yours to use the repository's |
+| **invalid** | The package breaks a rule of the format; the reason is shown with it | Fix the package. For your own, remove it and add the corrected folder |
+| **not loaded** | More than 100 packages in that folder | Remove some |
+
+Common reasons for **invalid**: `SKILL.md` is missing or larger than 64 KiB,
+`name` differs from the folder's name, a symbolic link anywhere in the
+package, or front matter Damaian does not read. The parser accepts `key: value`,
+lists, and `|` or `>` blocks, not all of YAML; the reason names the line.
+
+A skill that is not listed at all is in another place. Damaian reads only
+`$DATA_DIR/skills/<name>/` and `<repository>/.damaian/skills/<name>/`, and
+ignores either folder when it is itself a symbolic link. "Skills are turned
+off" means `skills_enabled=false`, in your config or the repository's.
+
+**An active skill is missing from the composer's menu**, or was refused with
+`allows modes […]`: its `modes` leaves out the session's mode. Damaian never
+switches the mode for a skill.
+
+**`instructions are … estimated tokens; the limit is 4000`:** the skill is
+refused rather than cut short. Move detail into a reference file that the
+instructions point to.
+
+**The skill was dropped during a task** (`changed since this task selected
+it`): a file in the package changed, and the task had selected the earlier
+one. Send a new message with the skill to use the current package.
+
+**"Skill … asks for …"** is not an error. The skill declared a tool, command
+or host that the mode, the profile or a policy refuses, or that needs your
+approval. The turn goes on without it. The refusal is the ordinary one, as in
+[The assistant was refused](#the-assistant-was-refused-the-session-mode-the-permission-profile-or-the-command-policy);
+the skill neither caused it nor can lift it.
+
+**Where the decisions are stored.** In your `config/user.conf`, never in the
+repository: `skill_review.<repository_id>.<name>`, `skill_enabled.user.<name>`
+and `skill_enabled.<repository_id>.<name>`
+([Configuration](CONFIGURATION.md#skills)). A repository that sets one of
+these is refused like any other
+[protected key](#a-repository-config-key-had-no-effect).
+
+**What was used, and when.** The audit log records `skill_selected`,
+`skill_refused`, `skill_reviewed`, `skill_enabled`, `skill_disabled`,
+`skill_added` and `skill_removed`, with names and hashes and never the text:
+
+```bash
+jq -c 'select(.eventType | startswith("skill_"))' "$DATA_DIR/audit/events.jsonl" | tail -20
+```
+
+A `skill_refused` record with an empty `taskId` was refused before anything was
+sent, so it belongs to no task.
 
 ### A file read or search result was truncated
 

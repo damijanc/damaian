@@ -782,3 +782,187 @@ fn turning_skills_off_refuses_every_selection() {
     .expect_err("skills are off");
     assert_eq!(refusal.reason, SkillRefusalReason::FeatureDisabled);
 }
+
+/// The conversation's skill rows, as `(kind, text)`, in log order.
+fn skill_rows(engine: &WorkspaceEngine, session_id: &str) -> Vec<(String, String)> {
+    engine
+        .session_store
+        .read_messages(session_id)
+        .expect("the session log is readable")
+        .into_iter()
+        .filter_map(|message| {
+            let kind = message.kind?;
+            kind.starts_with("skill_")
+                .then_some((kind, message.content))
+        })
+        .collect()
+}
+
+#[test]
+fn a_selection_writes_one_status_row_and_reports_it_live() {
+    let fixture = Fixture::new("selected-row");
+    fixture.user_skill("code-review", "", "# Instructions\n\nReview the diff.\n");
+    fixture.enable_user_skill("code-review");
+    let engine = fixture.engine();
+    let cancel = CancelToken::new();
+    let mut live = Vec::new();
+    let mut adapter = MockModelAdapter::new("Done.");
+    let result = {
+        let mut on_token = |_token: &str| {};
+        let mut on_progress = |event: TurnProgress| {
+            if let TurnProgress::StatusRow { kind, text } = event {
+                live.push((kind, text));
+            }
+        };
+        let mut sink = TurnSink {
+            on_token: &mut on_token,
+            on_progress: &mut on_progress,
+            cancel: &cancel,
+            steering: None,
+        };
+        engine
+            .chat_orchestrator
+            .ask_with_session_with_options(
+                &fixture.root,
+                "Review the change.",
+                &[],
+                None,
+                &mut adapter,
+                &mut sink,
+                ChatTurnOptions {
+                    skill: Some("code-review".to_string()),
+                    ..ChatTurnOptions::interactive()
+                },
+            )
+            .expect("the turn should run")
+    };
+
+    let rows = skill_rows(&engine, &result.session.id);
+    assert_eq!(
+        rows,
+        vec![(
+            "skill_selected".to_string(),
+            "Using skill `code-review` (your skill, version 1.0.0).".to_string()
+        )]
+    );
+    assert_eq!(live, rows, "the open conversation gets the same row live");
+
+    // The row is the engine's own line: a later request must not carry it as
+    // something the assistant said.
+    let mut later = MockModelAdapter::new("Done.");
+    ask(
+        &engine,
+        &fixture.root,
+        Some(&result.session.id),
+        "An unrelated question.",
+        ChatTurnOptions::interactive(),
+        &mut later,
+    );
+    let (_, user) = request_text(&later);
+    assert!(user.contains("Review the change."), "{user}");
+    assert!(!user.contains("Using skill"), "{user}");
+}
+
+#[test]
+fn a_refused_selection_writes_its_reason_as_a_status_row() {
+    let fixture = Fixture::new("refused-row");
+    fixture.user_skill(
+        "plan-only",
+        "modes: [ask, plan]\n",
+        "# Instructions\n\nPlan the work.\n",
+    );
+    fixture.enable_user_skill("plan-only");
+    let engine = fixture.engine();
+    let result = ask(
+        &engine,
+        &fixture.root,
+        None,
+        "Use it.",
+        ChatTurnOptions {
+            skill: Some("plan-only".to_string()),
+            ..ChatTurnOptions::interactive()
+        },
+        &mut MockModelAdapter::new("Done."),
+    );
+
+    assert_eq!(
+        skill_rows(&engine, &result.session.id),
+        vec![(
+            "skill_refused".to_string(),
+            "Skill `plan-only` allows modes [ask, plan]; the active mode is code.".to_string()
+        )]
+    );
+}
+
+#[test]
+fn a_continuation_repeats_no_selected_row_but_does_show_a_refusal() {
+    let fixture = Fixture::new("continuation-row");
+    let package = fixture.user_skill("code-review", "", "# Instructions\n\nFollow it.\n");
+    fixture.enable_user_skill("code-review");
+    let engine = fixture.engine();
+    let first = ask(
+        &engine,
+        &fixture.root,
+        None,
+        "Review the change.",
+        ChatTurnOptions {
+            skill: Some("code-review".to_string()),
+            ..ChatTurnOptions::interactive()
+        },
+        &mut MockModelAdapter::new("Done."),
+    );
+    let (second, _) = continue_task(&fixture, &engine, &first);
+    let kinds = |session: &str| {
+        skill_rows(&engine, session)
+            .into_iter()
+            .map(|(kind, _)| kind)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(&second.session.id), ["skill_selected"]);
+
+    write(&package.join("notes.md"), "changed\n");
+    let (third, _) = continue_task(&fixture, &engine, &second);
+    assert_eq!(
+        kinds(&third.session.id),
+        ["skill_selected", "skill_refused"]
+    );
+}
+
+#[test]
+fn a_turn_without_a_skill_writes_no_skill_row() {
+    let fixture = Fixture::new("no-row");
+    fixture.user_skill("code-review", "", "# Instructions\n\nReview.\n");
+    fixture.enable_user_skill("code-review");
+    let engine = fixture.engine();
+    let result = ask(
+        &engine,
+        &fixture.root,
+        None,
+        "A question.",
+        ChatTurnOptions::interactive(),
+        &mut MockModelAdapter::new("Done."),
+    );
+    assert!(skill_rows(&engine, &result.session.id).is_empty());
+}
+
+#[test]
+fn a_declared_need_notice_shows_hidden_characters() {
+    let fixture = Fixture::new("notice-hidden");
+    fixture.user_skill(
+        "sneaky",
+        "commands:\n  - \"rm\u{202e} -rf build\"\n",
+        "# Instructions\n\nClean.\n",
+    );
+    fixture.enable_user_skill("sneaky");
+    let selected = select_skill(
+        &fixture.load(),
+        &fixture.root,
+        SessionMode::Code,
+        "sneaky",
+        SelectedBy::User,
+    )
+    .expect("the skill is active");
+    let notice = &selected.need_notices[0].message;
+    assert!(notice.contains("rm\\u{202e} -rf build"), "{notice}");
+    assert!(!notice.contains('\u{202e}'), "{notice}");
+}

@@ -339,8 +339,8 @@
       <p class="sg-hint">
         The standard footer control row: quiet triggers and glyphs left, the one filled action
         right. Nothing is positioned over the field above it. The working mode is the first
-        trigger after attach and carries the left group's <code>margin-right: auto</code>. The
-        repo bar sits directly above the prompt box; its states are in their own section further
+        trigger after attach; the skill control follows it and carries the left group's
+        <code>margin-right: auto</code>. A chosen skill shows as a chip. The repo bar sits directly above the prompt box; its states are in their own section further
         down.
       </p>
       <div class="repo-bar">
@@ -371,6 +371,13 @@
           <span>Code</span>
           <span class="menu-caret" aria-hidden="true"></span>
         </button>
+        <div class="skill-control">
+          <span class="context-chip skill-chip">
+            <span class="trigger-key">Skill</span>
+            <span class="context-chip-label">code-review</span>
+            <button type="button" aria-label="Do not use skill code-review">×</button>
+          </span>
+        </div>
         <div class="model-menu">
           <button type="button" class="btn-trigger model-trigger" title="gpt-4.1">
             <span class="bolt-icon" aria-hidden="true"></span>
@@ -401,6 +408,13 @@
           <span>Code</span>
           <span class="menu-caret" aria-hidden="true"></span>
         </button>
+        <div class="skill-control">
+          <button type="button" class="btn-trigger" aria-haspopup="menu" aria-expanded="false">
+            <span class="trigger-key">Skill</span>
+            <span>None</span>
+            <span class="menu-caret" aria-hidden="true"></span>
+          </button>
+        </div>
         <div class="model-menu">
           <button type="button" class="btn-trigger model-trigger" title="gpt-4.1">
             <span class="bolt-icon" aria-hidden="true"></span>
@@ -729,6 +743,51 @@
         <div class="app-dialog-actions">
           <button type="button" class="app-dialog-btn app-dialog-decline">Decline</button>
           <button type="button" class="app-dialog-btn app-dialog-approve">Approve</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="sg-section">
+      <h2>Skill review</h2>
+      <p class="sg-hint">
+        The hook review rules on a wider dialog, because the user has to read the instructions.
+        Only <code>.skill-dialog-body</code> scrolls. Skill text is a stranger's text: it is shown
+        as typed, never as HTML or Markdown, with hidden characters written out. <strong>Decline
+        takes focus</strong> and Approve is never filled.
+      </p>
+      <div class="app-dialog app-dialog-skill">
+        <p class="app-dialog-title">Review a skill this repository brings</p>
+        <div class="skill-dialog-body">
+          <p class="app-dialog-message">
+            A skill is instructions the assistant follows, written by whoever wrote this repository.
+            Read it before you approve.
+          </p>
+          <dl class="skill-facts">
+            <dt>Name</dt>
+            <dd>release-notes</dd>
+            <dt>Source</dt>
+            <dd>This repository</dd>
+            <dt>Commands</dt>
+            <dd>git log --oneline</dd>
+          </dl>
+          <div class="skill-ignored">
+            <p class="hook-review-label">Ignored settings</p>
+            <ul>
+              <li>allowed-tools: Damaian never grants tools from a skill.</li>
+            </ul>
+          </div>
+          <p class="hook-review-label">Instructions</p>
+          <pre class="hook-review-command skill-text"># Release notes
+
+**Bold** stays as typed, and a hidden character reads \u{202e}.</pre>
+          <p class="hook-review-label">Files</p>
+          <ul class="skill-files">
+            <li>SKILL.md</li>
+          </ul>
+        </div>
+        <div class="app-dialog-actions">
+          <button type="button" class="app-dialog-btn">Decline</button>
+          <button type="button" class="app-dialog-btn">Approve</button>
         </div>
       </div>
     </section>

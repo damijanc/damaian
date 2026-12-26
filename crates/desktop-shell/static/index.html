@@ -379,6 +379,27 @@
               <span id="session-mode-label">Code</span>
               <span class="menu-caret" aria-hidden="true"></span>
             </button>
+            <div class="skill-control">
+              <button
+                id="session-skill-btn"
+                class="btn-trigger"
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-label="Skill: none"
+                title="Skill: instructions to follow for your next message"
+                disabled
+              >
+                <span class="trigger-key">Skill</span>
+                <span>None</span>
+                <span class="menu-caret" aria-hidden="true"></span>
+              </button>
+              <span id="session-skill-chip" class="context-chip skill-chip" hidden>
+                <span class="trigger-key">Skill</span>
+                <span id="session-skill-name" class="context-chip-label"></span>
+                <button id="session-skill-clear" type="button">×</button>
+              </span>
+            </div>
             <div id="chat-model-menu" class="model-menu">
               <button
                 id="chat-model-menu-btn"
@@ -546,6 +567,11 @@
             <button class="settings-nav-item" type="button" data-settings-page="hooks">
               <span class="settings-nav-icon hook-icon" aria-hidden="true"></span>
               <span>Hooks</span>
+            </button>
+            <p class="settings-nav-group">Skills</p>
+            <button class="settings-nav-item" type="button" data-settings-page="skills">
+              <span class="settings-nav-icon skill-icon" aria-hidden="true"></span>
+              <span>Skills</span>
             </button>
             <button class="settings-nav-item active" type="button" data-settings-page="providers">
               <span class="settings-nav-icon provider-icon" aria-hidden="true"></span>
@@ -1092,6 +1118,28 @@
             <h3>Configured hooks</h3>
             <div id="hook-list" class="settings-list-card">
               <div class="provider-empty-row">Loading hooks…</div>
+            </div>
+          </section>
+        </section>
+
+        <section id="settings-page-skills" class="settings-page" data-page="skills">
+          <h2 class="settings-page-title">Skills</h2>
+          <p class="settings-page-hint">
+            A skill is a folder of instructions for one kind of work, such as a code review. You
+            choose one beside the mode in the composer, or the assistant loads it when a task fits.
+            A skill never changes your mode, permissions or approvals. A skill this repository
+            brings is not used until you review it, and stops if any of its files changes.
+          </p>
+          <section class="settings-section">
+            <div class="section-heading">
+              <h3>Installed skills</h3>
+              <button id="skill-add-btn" type="button">Add from folder…</button>
+            </div>
+            <p id="skills-off-note" class="skills-off-note" hidden>
+              Skills are turned off (skills_enabled=false), so none of these is used.
+            </p>
+            <div id="skill-list" class="settings-list-card">
+              <div class="provider-empty-row">Loading skills…</div>
             </div>
           </section>
         </section>

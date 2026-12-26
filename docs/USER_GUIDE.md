@@ -55,6 +55,7 @@ This build is a developer preview. Release builds are Developer ID signed and no
 - [MCP Servers](#mcp-servers)
 - [MCP Server Mode](#mcp-server-mode)
 - [Hooks](#hooks)
+- [Skills](#skills)
 - [Browser Diagnostics](#browser-diagnostics)
 - [Findings](#findings)
 - [Provider Limits and Retries](#provider-limits-and-retries)
@@ -77,7 +78,7 @@ The first installed version must already include the updater. If you installed a
 
 ## Settings
 
-Open Settings with `⌘,` or **Damaian › Settings...**; Escape or **×** closes it. It opens on **Providers**, and its other pages are **General**, **Shortcuts**, **Checkpoints**, **MCP Servers**, **Hooks** and **Models**. Your user configuration is under **General › User configuration**: edit it and select **Save**, or select **Load** to re-read the file from disk.
+Open Settings with `⌘,` or **Damaian › Settings...**; Escape or **×** closes it. It opens on **Providers**, and its other pages are **General**, **Shortcuts**, **Checkpoints**, **MCP Servers**, **Hooks**, **Skills** and **Models**. Your user configuration is under **General › User configuration**: edit it and select **Save**, or select **Load** to re-read the file from disk.
 
 These are your user-scope settings, and they are kept in one file:
 
@@ -2894,6 +2895,146 @@ turn their output into findings. It is deliberately narrow:
   that the nested dispatch is skipped, the command still runs, and a warning
   finding and `hook_depth_exceeded` audit record say so.
 
+## Skills
+
+A **skill** is a folder of instructions for one kind of work, such as reviewing
+a change or upgrading a dependency. Damaian gives them to the model only when
+the skill is used, so a long checklist costs nothing in the turns that do not
+need it. For rules that should always apply, use `AGENTS.md`; to *enforce* a
+rule, use a [hook](#hooks).
+
+**A skill grants nothing.** It cannot change the working mode, the permission
+profile, an approval or a command rule, and your request and Damaian's safety
+policy rank above it. Listing, reviewing, enabling or choosing a skill never
+runs one of its files.
+
+### Where skills live
+
+| Kind | Folder | Before it can be used |
+|---|---|---|
+| Your own | `<data_dir>/skills/<name>/` | You turn it on, once, for every repository |
+| A repository's | `.damaian/skills/<name>/` in the repository | You review it, and again whenever any of its files changes |
+
+If both have the same name, yours is used and the repository's is listed as
+**not used**. Damaian reads no other folder, and downloads no skills.
+
+To add your own, open **Settings › Skills**, select **Add from folder…** and
+choose a folder that contains a `SKILL.md`. Damaian checks it and keeps a copy,
+so later changes to the original folder have no effect. To update a skill,
+remove it and add it again. Two working examples are in
+[`examples/skills/`](../examples/skills/README.md).
+
+### Reviewing and turning on a skill
+
+Skills are text somebody else may have written, so Damaian shows you the whole
+package before you decide: where it comes from, what it says it needs, its
+files, any settings Damaian ignores, and the full `SKILL.md`. Characters that
+are invisible or reorder text are written out, for example `\u{202e}`.
+
+- **Your own skill:** tick **Enabled**, read it, then select **Turn on**. If
+  you edit its instructions afterwards it stays on; if what it says it needs
+  changes, Damaian asks you to look again.
+- **A repository's skill:** select **Review…**, then **Approve** or
+  **Decline**. The approval covers exactly the files you were shown. If any of
+  them changes, scripts included, the skill stops until you review it again. A
+  declined skill still reads **needs review**, so a mistaken decline can be
+  corrected.
+
+If the package changes while the dialog is open, the approval is refused. Clear
+**Enabled** to turn a skill off: your own everywhere, a repository's in that
+repository only. **Remove** deletes Damaian's copy of your own skill; a
+repository's skill is never deleted.
+
+### Using a skill
+
+- **You choose it.** Select **Skill** beside the working mode in the composer.
+  The menu lists the skills that are ready for the current mode. The choice
+  shows as a chip, applies to your next message, and lasts until that task
+  ends, including when the turn stops for a question or an approval. Before
+  you send, **×** takes it back.
+- **The assistant loads it.** The model sees the names and short descriptions
+  of the skills that are ready, and may load one that fits. It never replaces
+  the one you chose.
+
+The conversation shows a line when a skill is loaded, such as *Using skill
+`code-review` (your skill, version 1.0.0).* If the skill you chose cannot be
+used, the message is not sent: Damaian says why, and your text and choice stay
+in the composer.
+
+A skill can say which tools, commands and hosts it expects. Damaian compares
+that with your mode and profile and adds a line for each one it refuses or will
+ask you about, for example *Damaian will ask you first*. The turn goes on, and
+every command still takes its usual approval, a script from the skill included.
+
+The [context inspector](#inspecting-and-controlling-context) lists a loaded
+skill among the instructions, and the size of the list the model chooses from
+as **Skill catalogue**. Known credentials are redacted from a skill before it
+is sent.
+
+[Worker sessions](#worker-sessions) have no skill picker and do not take over
+the skill of the session that started them. Work that Damaian starts itself,
+such as resuming after a crash or reworking a stale patch, does not carry the
+skill you chose either.
+
+### Writing a skill
+
+A skill is a folder with a `SKILL.md`: settings between two `---` lines, then
+the instructions in Markdown.
+
+```text
+---
+name: code-review
+description: Review the current diff for correctness and list findings.
+version: 1.0.0
+modes: [ask, plan, review]
+tools: [read_git_diff, read_file]
+commands: [cargo test]
+network: none
+memory: none
+completion: Every finding names a file and a line.
+---
+Read the uncommitted changes first, then the code they touch.
+```
+
+| Setting | Meaning |
+|---|---|
+| `name` | Required. The folder's name: up to 64 lower-case letters, digits and `-` |
+| `description` | Required, up to 2,000 characters. The model sees the first 160 or so when it chooses a skill, so say early what it is for |
+| `version` | Up to 32 characters, for people to read |
+| `modes` | The [working modes](#working-modes) the skill may be used in; all of them if you leave it out |
+| `tools`, `commands`, `network`, `memory` | What the skill expects to use. Shown at review and checked when it is used, never granted |
+| `completion` | What must be true when the work is done |
+
+Any other setting is ignored, and the review says so. That includes
+`allowed-tools`, which other tools use to grant permissions. Reference files
+and scripts can sit beside `SKILL.md`; the model reads one when the
+instructions point to it.
+
+A package may hold up to 1,000 files and 16 MiB, with a `SKILL.md` of up to 64
+KiB and no symbolic links. The instructions themselves may take up to about
+4,000 tokens; a longer skill is refused when it is used, never cut short.
+
+### Skills from the command line
+
+```bash
+damaian skills /path/to/repo
+damaian skill-add examples/skills/security-review
+damaian skill-enable /path/to/repo security-review
+damaian skill-review /path/to/repo release-notes approve
+damaian ask /path/to/repo --skill security-review "Check my uncommitted changes."
+```
+
+`skill-review … approve` prints the whole package and waits for a typed `yes`.
+`skill-enable` prints it too, and turns your own skill on without asking.
+`skill-disable <repo> <name>` turns a skill off, and `skill-remove <name>`
+deletes your own. `ask --skill` stops with the reason if the
+skill cannot be used, and sends nothing.
+
+To turn the feature off, set `skills_enabled=false` in your
+[user configuration](#settings). A repository may turn skills off for itself,
+never on. All keys are in the
+[Configuration reference](CONFIGURATION.md#skills).
+
 ## Browser Diagnostics
 
 When a browser MCP server is configured, such as a Playwright server under
@@ -3310,6 +3451,7 @@ Damaian keeps the local app in control of important effects:
 - Every other command requires your approval before it runs, unless you [allowed that exact command always](#allow-always) for that repository.
 - Restricted files and detected secrets are redacted or blocked by policy.
 - A [permission profile](#permission-profiles) per repository can narrow all of this further, and never widen it.
+- A [skill](#skills) is instructions only: it cannot approve a command or change your mode or profile, and a repository's skill is not used until you review it.
 - A push and a pull request each need their own approval, and Damaian never force-pushes ([Pull Requests](#pull-requests)).
 - Another tool reading through [MCP server mode](#mcp-server-mode) can only read, under the same path policy and redaction.
 - Important actions are recorded in a local audit trail.
