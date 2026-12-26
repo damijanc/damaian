@@ -2980,7 +2980,7 @@ fn app_js_settles_a_patch_card_with_no_pending_file() {
         "{review}"
     );
     assert!(
-        review.contains("lineText.textContent = `Patch decided · ${decidedText()}`;"),
+        review.contains("const { text } = patchLine.sync("),
         "{review}"
     );
     assert!(!review.contains("No patch files left to review."));
@@ -3028,8 +3028,9 @@ fn app_js_shows_a_stale_patch_and_starts_its_rework() {
         assert!(show.contains(needle), "showStale lacks {needle}: {show}");
     }
     assert!(
-        preview.contains(r#"meta.textContent = "Changed since — reworked";"#),
-        "{preview}"
+        app_js_function("describePatchLine")
+            .contains(r#""Files changed since this patch · reworked""#),
+        "the line says it too"
     );
     // No Apply and no Reject once it is stale: the footer's first branch.
     let footer = &preview[preview
@@ -3219,23 +3220,20 @@ fn app_js_reloads_a_rework_turn_with_its_notice() {
     );
 }
 
-/// Spec 115 requirement 6: a reloaded session draws a superseded patch from
-/// its `patch_superseded` event as a settled record with the stale notice,
-/// and never with Apply.
+/// Spec 115 requirement 6, as spec 120 draws it: a reloaded superseded patch
+/// is a settled line from the session's `patches`, its notice is in **View**,
+/// and it never offers Apply.
 #[test]
 fn app_js_redraws_a_superseded_patch_as_a_settled_record() {
     let load = app_js_function("loadSession");
     assert!(
-        load.contains("renderSupersededPatches(payload.supersededPatches)"),
+        load.contains("renderPatchLines(payload.patches, patchRepo);"),
         "{load}"
     );
-    let render = app_js_function("renderSupersededPatches");
+    assert!(!super::APP_JS.contains("upersededPatch"));
+    let render = app_js_function("renderPatchLines");
     assert!(
-        render.contains("entry.dataset.taskId === record.taskId"),
-        "{render}"
-    );
-    assert!(
-        render.contains("createSupersededPatchRecord(record)"),
+        render.contains("entry.dataset.taskId === patch.taskId"),
         "{render}"
     );
     // Found driving acceptance 7: a record appended to the bubble's body was
@@ -3243,25 +3241,24 @@ fn app_js_redraws_a_superseded_patch_as_a_settled_record() {
     assert!(
         render.contains("(placed.get(bubble) || bubble).after(element);")
             && !render.contains(".message-body"),
-        "the record follows the bubble, outside the body a render replaces: {render}"
+        "the line follows the bubble, outside the body a render replaces: {render}"
     );
     let finalize = app_js_function("finalizeChatMessage");
     assert!(
         finalize.contains("target.body.innerHTML = payload.html;"),
         "if the body is no longer replaced, this placement can be revisited: {finalize}"
     );
-    let record = app_js_function("createSupersededPatchRecord");
+    let review = app_js_function("createPatchReview");
     assert!(
-        record.contains(r#""patch-preview settled superseded""#),
-        "{record}"
+        review.contains("createStaleNotice(payload.staleFiles || [])")
+            && review.contains("content.prepend(staleNotice);"),
+        "{review}"
     );
-    assert!(record.contains(r#""Changed since — reworked""#), "{record}");
-    assert!(record.contains("createStaleNotice(files)"), "{record}");
+    // A viewed patch has nothing left to decide, whatever the engine answers.
     assert!(
-        !record.contains("Apply"),
-        "a superseded patch never offers Apply: {record}"
+        review.contains(r#"viewedLine && recorded === "pending" ? "undecided" : recorded"#),
+        "{review}"
     );
-    assert!(!record.contains("createPatchPreview"), "{record}");
 }
 
 /// Spec 112 fix (2026-11-20): a working-sessions answer from a poll that
@@ -9790,11 +9787,11 @@ fn git_status_adds_branch_head_counts_and_github_url() {
     );
 }
 
-/// Spec 108 Task 5 (D4). The route serves `raw` as status plus path, so
-/// the card must print it alone: a deletion, a modification and an
-/// untracked directory each name their path once.
+/// Spec 108 Task 5 (D4). The route serves `raw` as status plus path: a
+/// deletion, a modification and an untracked directory each name their path
+/// once.
 #[test]
-fn git_status_card_prints_each_path_once() {
+fn git_status_names_each_path_once() {
     let repo = temp_path("git-status-card");
     fs::create_dir_all(&repo).unwrap();
     git_for_test(&repo, &["init", "-q", "-b", "main"]);
@@ -9818,27 +9815,6 @@ fn git_status_card_prints_each_path_once() {
         lines,
         [" D gone.md", " M kept.md", "?? newdir/"],
         "{payload}"
-    );
-    // Each record already ends with its path, which is why the card must
-    // not append `path` again.
-    for file in payload["files"].as_array().unwrap() {
-        let (raw, path) = (
-            file["raw"].as_str().unwrap(),
-            file["path"].as_str().unwrap(),
-        );
-        assert!(
-            raw.ends_with(path) && raw.matches(path).count() == 1,
-            "{file}"
-        );
-    }
-
-    let line = app_js_function("gitStatusLine");
-    assert!(line.contains("file.raw || file.path"), "{line}");
-    let render = app_js_function("renderGitStatusText");
-    assert!(render.contains("gitStatusLine(file)"), "{render}");
-    assert!(
-        !render.contains("${file.raw") && !render.contains("file.path"),
-        "the card prints the record alone: {render}"
     );
 }
 

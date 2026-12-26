@@ -1236,49 +1236,6 @@ button:disabled {
   margin-top: 12px;
 }
 
-/* `min-width: 0` is load-bearing, not cosmetic. Without it this flex row's
-   automatic minimum size is the *untruncated* width of the summary + patch id,
-   because both children are `white-space: nowrap`. That minimum propagates up
-   through `.patch-preview` and `.message-body` and forces the `.message` grid
-   track past its `min(880px, 100%)`, so the whole card grows wider than the
-   conversation column: `.chat-log` gains a horizontal scrollbar and the
-   per-file state badge and Rollback button sit off-screen. Flooring the
-   container at 0 is also what lets the ellipsis below actually engage. */
-.patch-preview-header {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-/* The `min-width: 0` note above now applies to this inner group rather than
-   the header itself: these nowrap children are what would otherwise set the
-   row's automatic minimum and push the conversation column into overflow. The
-   actions beside them are `flex: 0 0 auto`, so a long summary truncates with
-   an ellipsis and the buttons keep their width — the correct priority. */
-.patch-preview-heading {
-  min-width: 0;
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-}
-
-.patch-preview-heading strong,
-.patch-preview-heading span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.patch-preview-heading span {
-  flex: 0 0 auto;
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 700;
-}
-
 /* Spec 115: a stale patch's notice — what changed since its preview, and what
    became of the rework. */
 .patch-stale-notice {
@@ -4177,23 +4134,6 @@ code.fetch-approval-flag-value {
   color: var(--muted);
 }
 
-.diff-rollback {
-  flex: 0 0 auto;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface-soft);
-  color: var(--ink);
-  cursor: pointer;
-  font-size: 11px;
-  font-weight: 700;
-  padding: 3px 10px;
-}
-
-.diff-rollback:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-
 .diff-view {
   max-height: min(540px, 54vh);
   overflow: auto;
@@ -4365,7 +4305,7 @@ body.review-panel-resizing {
   white-space: normal;
 }
 
-/* A change left out of an applied file must not look applied. */
+/* A change left out of an apply must not look applied. */
 .diff-hunk.left-out .diff-line:not(.hunk) {
   border-left-color: transparent;
   background: var(--surface-soft);
@@ -4378,6 +4318,11 @@ body.review-panel-resizing {
   border-top: 1px solid var(--line);
   background: var(--surface);
   padding: 10px 14px 12px 16px;
+}
+
+/* What a rollback of this file reported, beside it. */
+.diff-card > .review-panel-notice {
+  margin: 10px 12px;
 }
 
 .patch-preview .review-panel-footer {

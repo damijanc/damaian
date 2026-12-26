@@ -175,9 +175,9 @@ fn a_stale_apply_is_a_typed_409_and_the_rework_carries_both_changes() {
     fs::remove_dir_all(&repo).ok();
 }
 
-/// Spec 115 Task 3: a reloaded session carries each superseded patch's
-/// `patch_superseded` event, with every stale file's change and who made it,
-/// so the window redraws the notice the live card showed.
+/// Spec 115 Task 3, as spec 120 serves it: a reloaded session lists each
+/// superseded patch, and its review has every stale file's change and who made
+/// it, so the window can show the notice the live one showed.
 #[test]
 fn a_reloaded_session_carries_its_superseded_patches() {
     let repo = temp_repo("reload");
@@ -211,11 +211,7 @@ fn a_reloaded_session_carries_its_superseded_patches() {
             ),
         ));
         assert_eq!(status, 200, "{body}");
-        assert_eq!(
-            body["supersededPatches"].as_array().map(Vec::len),
-            Some(1),
-            "{body}"
-        );
+        assert_eq!(body["patches"].as_array().map(Vec::len), Some(1), "{body}");
     }
 
     let (status, body) = parse(&get_for_test(
@@ -227,11 +223,22 @@ fn a_reloaded_session_carries_its_superseded_patches() {
         ),
     ));
     assert_eq!(status, 200, "{body}");
-    let superseded = body["supersededPatches"].as_array().expect("{body}");
-    assert_eq!(superseded.len(), 1, "{body}");
-    assert_eq!(superseded[0]["patchId"], patch_id.as_str());
-    assert!(superseded[0]["taskId"].is_string(), "{body}");
-    let file = &superseded[0]["files"][0];
+    assert!(body.get("supersededPatches").is_none(), "{body}");
+    let listed = &body["patches"][0];
+    assert_eq!(listed["patchId"], patch_id.as_str());
+    assert!(listed["taskId"].is_string(), "{body}");
+    assert_eq!(listed["files"][0]["state"], "superseded", "{body}");
+
+    let (status, body) = parse(&get_for_test(
+        port,
+        &token,
+        &format!(
+            "/api/patch-review?repo={}&patch_id={patch_id}",
+            percent_encode_for_test(&repo_arg)
+        ),
+    ));
+    assert_eq!(status, 200, "{body}");
+    let file = &body["staleFiles"][0];
     assert_eq!(file["path"], "main.js");
     assert!(
         file["changeDiff"].as_str().unwrap().contains("+walk();"),

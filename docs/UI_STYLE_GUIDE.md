@@ -518,12 +518,22 @@ and counts, a body with the diffs, and a footer that owns the decision.
   safe default: **Cancel** and **Apply anyway**. The override covers exactly the
   selection that was flagged; changing a tick withdraws the warning.
 - **A decided file stays, marked,** without a checkbox. A change left out of an
-  applied file is `.diff-hunk.left-out` and says *not applied*.
+  apply is `.diff-hunk.left-out` and says *not applied*.
+- **A decided patch is only looked at.** It has no checkboxes and no footer,
+  unless a notice is still to be read. What made a patch stale is then said
+  above the first file.
+- **Rollback is per file,** a plain `.btn-sm` in the file's header, once every
+  file is decided. What the engine answers is a `.review-panel-notice` between
+  that header and the diff, never only a toast.
 
 **The line.** In the conversation a patch is one `.review-line` at every stage;
 its diff is never drawn there. `data-state` picks the mark and its colour:
-`waiting` (`--accent`), `applied` (`--ok`), `stale` (`--warn`), `rejected`
-(muted). The text says it too, so the mark is `aria-hidden`.
+`waiting` (`--accent`), `applied` (`--ok`), `stale` (`--warn`), `rejected`,
+`rolled_back` and `undecided` (muted). The text says it too, so the mark is
+`aria-hidden`. `describePatchLine` writes every text, for a live patch and for
+a reloaded one: name each part (*Applied 1 file, rejected 1 file*) and count
+only the applied changes. The button is **Open** while the patch waits and
+**View** after, and is gone while the panel shows that patch.
 
 **Width.** 540px by default, dragged on the left edge (`.review-panel-resize`),
 or with the arrow keys on it (24px, 96px with Shift); double-click resets it.

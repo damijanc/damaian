@@ -1,5 +1,5 @@
-//! Spec 120 Task 2 (`docs/specs/120_patch_review_panel/proposal.md`
-//! requirements 1-9 and 15): the review panel. As for the other assertions
+//! Spec 120 Tasks 2 and 3 (`docs/specs/120_patch_review_panel/proposal.md`
+//! requirements 1-15): the review panel and the lines of decided patches. As for the other assertions
 //! about `app.js`, these read its source; the behaviour itself was driven on
 //! the inspection harness (the task's progress row).
 
@@ -291,4 +291,118 @@ fn the_panel_has_a_width_a_narrow_form_and_hides() {
     ] {
         assert!(wire.contains(needle), "wireReviewPanel lacks {needle}");
     }
+}
+
+/// Requirement 10: one function writes the line's states and texts, for the
+/// live review and for a reloaded session.
+#[test]
+fn one_function_writes_every_patch_line() {
+    let line = app_js_function("createPatchLine");
+    assert!(line.contains("describePatchLine(files)"), "{line}");
+    assert!(app_js_function("createPatchReview").contains("patchLine.sync("));
+    assert!(app_js_function("renderPatchLines").contains("line.sync(patch.files);"));
+    assert_eq!(super::APP_JS.matches("describePatchLine(").count(), 2);
+
+    let describe = app_js_function("describePatchLine");
+    for needle in [
+        "`Review the patch · ${count(waiting)}${changes(waiting)}`",
+        "`applied ${count(applied)}`",
+        "`rejected ${count(rejected)}`",
+        "`rolled back ${count(rolledBack)}`",
+        "`${count(undecided)} not decided`",
+        "text: `${words}${changes(applied)}`",
+        "[\"rolled_back\", \"↩\"]",
+    ] {
+        assert!(describe.contains(needle), "{needle} in {describe}");
+    }
+    // A patch that can no longer be read has no counts: a shorter line.
+    assert!(describe.contains("file.additions == null"), "{describe}");
+}
+
+/// Requirement 13: a redraw of the conversation (a verification that found no
+/// check to run ends in one) draws the decided lines again, and keeps the
+/// review this window settled, whose hook warning is not in the log.
+#[test]
+fn a_redraw_keeps_the_decided_lines() {
+    let load = app_js_function("loadSession");
+    let messages = load.find("renderMessages(").unwrap();
+    let lines = load.find("renderPatchLines(").expect("lines are drawn");
+    assert!(messages < lines, "the bubbles they follow come first");
+    let render = app_js_function("renderPatchLines");
+    let known = render.find("settledPatchReview(patch.patchId)").unwrap();
+    let pending = render.find("file.state === \"pending\"").unwrap();
+    assert!(known < pending, "{render}");
+    // Another session's reviews are forgotten with it.
+    assert!(app_js_function("leavePatchReview").contains("patchReviewsById.delete(patchId);"));
+}
+
+/// Requirement 11: View shows the live review when there is one, asks the
+/// engine otherwise, and sends nothing that decides.
+#[test]
+fn view_reads_a_patch_only_when_the_window_has_none() {
+    let open = app_js_function("openPatchLine");
+    let live = open.find("patchReviewsByLine.get(element)").unwrap();
+    let read = open.find("/api/patch-review?").expect("reads the patch");
+    assert!(live < read, "{open}");
+    assert!(open.contains("{ viewedLine: line }"), "{open}");
+    assert!(open.contains("!element.isConnected"), "{open}");
+    assert!(!open.contains("form("), "{open}");
+    // Changes left out are marked in an applied and in a rolled back file.
+    assert!(
+        app_js_function("renderHunks")
+            .contains("[\"applied\", \"rolled_back\"].includes(file.state) && !hunk.selected")
+    );
+}
+
+/// Requirement 10: a newer decision leaves the rest of the patch undecided.
+#[test]
+fn a_replaced_patch_no_longer_waits() {
+    let set = app_js_function("setPendingDecision");
+    assert!(
+        set.contains(
+            "if (decision && replaced && replaced.patchId !== decision.cardId) replaced.stopWaiting();"
+        ),
+        "{set}"
+    );
+    let review = app_js_function("createPatchReview");
+    assert!(inner(review, "stopWaiting").contains("file.state = \"undecided\";"));
+}
+
+/// Requirement 12: Rollback is one file of a decided patch, through the
+/// existing route, and what it answers is shown beside that file.
+#[test]
+fn rollback_is_per_file_and_a_refusal_stays_beside_it() {
+    let review = app_js_function("createPatchReview");
+    let file = inner(review, "renderFile");
+    assert!(
+        file.contains("file.state === \"applied\" && isSettled() && patchRepo"),
+        "{file}"
+    );
+    assert!(file.contains("notice(file.rollbackNote.title)"), "{file}");
+    let rollback = inner(review, "rollbackFile");
+    for needle in [
+        "\"/api/rollback-patch\"",
+        "paths: file.path",
+        "file.state = \"rolled_back\";",
+        "message: error.message",
+    ] {
+        assert!(rollback.contains(needle), "{needle} in {rollback}");
+    }
+    // A worker's files are in its own checkout.
+    assert!(app_js_function("loadSession").contains("?.worktree || \"\""));
+}
+
+/// Requirement 14: a change refreshes the repo bar and says nothing in the
+/// conversation.
+#[test]
+fn a_change_adds_no_git_status_message() {
+    let refresh = app_js_function("refreshRepoBarAfterChange");
+    assert!(refresh.contains("applyRepoBarStatus("), "{refresh}");
+    assert!(!refresh.contains("appendChatMessage"), "{refresh}");
+    assert!(!super::APP_JS.contains("Git status: "));
+    let review = app_js_function("createPatchReview");
+    assert_eq!(
+        review.matches("await refreshRepoBarAfterChange(").count(),
+        2
+    );
 }
