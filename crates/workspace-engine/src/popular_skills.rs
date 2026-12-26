@@ -43,14 +43,43 @@ pub struct PopularSkillOrigin {
     pub adapted: bool,
 }
 
-const ORIGINS: &[PopularSkillOrigin] = &[PopularSkillOrigin {
-    name: "code-review",
-    summary: "Review your changes and list what is wrong",
-    source: "Damaian",
-    source_url: None,
-    license: "MIT",
-    adapted: false,
-}];
+const SUPERPOWERS_URL: Option<&str> = Some("https://github.com/obra/superpowers");
+
+/// In the order the list shows them.
+const ORIGINS: &[PopularSkillOrigin] = &[
+    PopularSkillOrigin {
+        name: "code-review",
+        summary: "Review your changes and list what is wrong",
+        source: "Damaian",
+        source_url: None,
+        license: "MIT",
+        adapted: false,
+    },
+    PopularSkillOrigin {
+        name: "test-driven-development",
+        summary: "Write a failing test first, then the code",
+        source: "Superpowers",
+        source_url: SUPERPOWERS_URL,
+        license: "MIT",
+        adapted: true,
+    },
+    PopularSkillOrigin {
+        name: "systematic-debugging",
+        summary: "Find the cause before changing anything",
+        source: "Superpowers",
+        source_url: SUPERPOWERS_URL,
+        license: "MIT",
+        adapted: true,
+    },
+    PopularSkillOrigin {
+        name: "write-a-skill",
+        summary: "Turn your way of working into a skill",
+        source: "Damaian",
+        source_url: None,
+        license: "MIT",
+        adapted: false,
+    },
+];
 
 /// A popular skill as the list shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -593,6 +622,49 @@ mod tests {
             assert!(!origin.summary.is_empty(), "{}", origin.name);
         }
         assert_eq!(shipped().0.len(), ORIGINS.len());
+    }
+
+    /// Acceptance 7. These texts were written for other tools, so what must not
+    /// survive the next import is named here.
+    #[test]
+    fn shipped_packages_need_nothing_damaian_does_not_have() {
+        for skill in &shipped().0 {
+            let name = skill.origin.name;
+            let has = |path: &str| skill.files.iter().any(|(file, _)| *file == path);
+            assert_eq!(
+                has("LICENSE") && has("SOURCE.md"),
+                skill.origin.adapted,
+                "{name}"
+            );
+            for (path, bytes) in &skill.files {
+                let text = std::str::from_utf8(bytes).expect("shipped files are text");
+                assert!(
+                    path.ends_with(".md") || *path == "LICENSE",
+                    "{name}/{path} is not a text to read"
+                );
+                assert!(!text.starts_with("#!"), "{name}/{path} is a script");
+                if *path == "SOURCE.md" {
+                    continue;
+                }
+                for foreign in [
+                    "npx -y modern-web-guidance",
+                    "superpowers:",
+                    "human partner",
+                    "subagent",
+                    "~/.claude",
+                ] {
+                    assert!(!text.contains(foreign), "{name}/{path}: {foreign}");
+                }
+            }
+            // A reference file nothing points to is never read.
+            let skill_md = shipped().read(name).unwrap().skill_md;
+            for (path, _) in &skill.files {
+                assert!(
+                    ["SKILL.md", "LICENSE", "SOURCE.md"].contains(path) || skill_md.contains(path),
+                    "{name}: SKILL.md does not mention {path}"
+                );
+            }
+        }
     }
 
     #[test]

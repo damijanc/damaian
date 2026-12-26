@@ -33,7 +33,7 @@ decisions (O1–O4, D1–D11) are in [`context.md`](context.md).
 | Task | State | Durable result |
 |---|---|---|
 | 1 · Shipped packages in the engine (req 3–8, 11, 12) | Done 2026-12-24 | `popular_skills.rs`, with `code-review` as the first package. `build.rs` packs every file under `popular_skills/`, hidden ones left out, so Tasks 2 and 3 add a folder and one entry in `ORIGINS`; a test fails if either is missing. `add_user_skill` and `add_popular_skill` publish through `publish_user_skill`. For Task 4: `add_popular_skill` leaves the copy off, so the route follows it with `enable_shown_user_skill` and the same hash; `newer_popular_version` gives the dialog its file lists, `edited` and both hashes. Shipped packages are checked and hashed once per process. Deviation: `replace_with_popular_skill` also refuses a copy without a record. Local checks: clippy for `workspace-engine` clean, 113 skill tests in three crates pass; three deliberate faults (enablement not renewed, `.DS_Store` counted, late edit not checked) were each caught. Workspace clippy and tests are left to CI |
-| 2 · The two Superpowers skills and `write-a-skill` (req 13–15) | Not started | |
+| 2 · The two Superpowers skills and `write-a-skill` (req 13–15) | Done 2026-12-26 | Adapted from Superpowers 7.1.0, which the owner had downloaded for this; it differs from 7.0.2 only in a few lines of `systematic-debugging`. Both keep their method and gain a section "Working in Damaian": the test and the code are two patches, because the user reviews each; "delete it" never means the user's code; diagnostic output is a temporary patch. All three work in Code mode only, because the other modes refuse the edits they need. `write-a-skill` was tested through a turn: its own example is proposed with `propose_patch`, applied, listed as needing review and approved. The acceptance 7 test covers every shipped package, so Task 3 is checked by it as soon as it adds one; it also wants each reference file named in `SKILL.md`. Local checks: clippy for `workspace-engine` clean, 92 engine skill tests pass. No skill was tried with a live model yet (Task 5) |
 | 3 · `web-guidance` (req 13–15) | Not started | |
 | 4 · Settings, dialog, routes and command line (req 1, 2, 5–12, 16) | Not started | |
 | 5 · Live runs, documentation and close-out | Not started | |
@@ -69,18 +69,18 @@ word in their name).
 Files: `workspace-engine/popular_skills/{test-driven-development,systematic-debugging,write-a-skill}/`,
 the table.
 
-- [ ] Ask the owner first: download the latest Superpowers release, or use the
+- [x] Ask the owner first: download the latest Superpowers release, or use the
       copy of 7.0.2 that is on their Mac (they know where). Record the version in
       `SOURCE.md`, and read what changed since the version this spec looked at.
-- [ ] Adapt both as proposal §4 says, with `modes`, `tools` and `completion` in
+- [x] Adapt both as proposal §4 says, with `modes`, `tools` and `completion` in
       the front matter that fit Damaian. Each keeps its method and loses only what
       does not apply here. List the changes in `SOURCE.md`.
-- [ ] Write `write-a-skill`: the questions, the package format, the limits, a good
+- [x] Write `write-a-skill`: the questions, the package format, the limits, a good
       description (the model sees the first 160 characters), and where the draft
       goes. Check with a test that a patch creating
       `.damaian/skills/<name>/SKILL.md` applies and that the skill is then listed
       as needing review.
-- [ ] Tests: acceptance 7 for these three.
+- [x] Tests: acceptance 7 for these three.
 
 Checks: `cargo nextest run -p workspace-engine skill`.
 

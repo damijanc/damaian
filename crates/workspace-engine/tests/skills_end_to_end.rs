@@ -388,3 +388,45 @@ fn every_popular_skill_is_off_until_added_and_then_loads() {
         assert_eq!(fixture.state(name), SkillState::Active);
     }
 }
+
+/// Spec 121 D10: `write-a-skill` drafts a package as an ordinary patch. The one
+/// proposed here is the example the skill itself shows, so that example has to
+/// be a package Damaian accepts.
+#[test]
+fn a_drafted_skill_is_applied_as_a_patch_and_then_waits_for_review() {
+    let fixture = Fixture::new("draft");
+    let config = fixture.config();
+    let name = "write-a-skill";
+    let shown = read_popular_skill(name).expect("it ships");
+    add_popular_skill(&config, name, &shown.hash).expect("it can be added");
+    set_skill_enabled(&config, &fixture.root, name, true).expect("and enabled");
+    let (_, rest) = shown.skill_md.split_once("```text\n").expect("an example");
+    let (draft, _) = rest.split_once("```\n").expect("the example ends");
+
+    let path = ".damaian/skills/release-notes/SKILL.md";
+    let mut adapter = calling(&[(
+        "propose_patch",
+        serde_json::json!({
+            "summary": "Draft the release-notes skill",
+            "files": [{ "path": path, "content": draft }],
+        }),
+    )]);
+    let result = fixture.ask(Some(name), &mut adapter);
+    let proposal = result.patch_proposal.expect("the draft is a patch");
+    assert!(!fixture.root.join(path).exists(), "nothing before approval");
+
+    WorkspaceEngine::new(fixture.config())
+        .edit_orchestrator
+        .apply_stored_patch(
+            &fixture.root,
+            &proposal.patch_id,
+            None,
+            None,
+            "tester",
+            false,
+        )
+        .expect("the patch applies");
+    assert_eq!(fixture.state("release-notes"), SkillState::PendingReview);
+    fixture.approve("release-notes");
+    assert_eq!(fixture.state("release-notes"), SkillState::Active);
+}
