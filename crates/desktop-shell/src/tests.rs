@@ -10022,6 +10022,190 @@ fn terminal_zsh_is_busy_while_a_command_runs_and_ends_cleanly() {
     assert!(super::terminal::is_busy(&shell.id).is_err());
 }
 
+/// A session whose folder has a space and a quote in its name, and what a
+/// terminal's runs tell the page.
+struct TestRuns {
+    repo: PathBuf,
+    session: String,
+    events: std::sync::mpsc::Receiver<super::terminal_runs::RunEvent>,
+}
+
+impl TestRuns {
+    fn attach(shell: &TestShell) -> Self {
+        isolated_data_dir();
+        let repo = shell.root.join("it's a project");
+        fs::create_dir_all(&repo).unwrap();
+        let session = engine_for_repo(&repo.to_string_lossy())
+            .unwrap()
+            .session_store
+            .create_session(&workspace_engine::repository_id_for_root(&repo), "runs")
+            .unwrap()
+            .id;
+        let (sender, events) = std::sync::mpsc::channel();
+        let sender = std::sync::Mutex::new(sender);
+        super::terminal_runs::attach(
+            &shell.id,
+            std::sync::Arc::new(move |event| {
+                let _ = sender.lock().unwrap().send(event);
+            }),
+        );
+        Self {
+            repo,
+            session,
+            events,
+        }
+    }
+
+    fn start(&self, shell: &TestShell, command: &str) {
+        let request = super::terminal_runs::RunRequest {
+            session_id: self.session.clone(),
+            task_id: "task-1".to_string(),
+            repo: self.repo.to_string_lossy().to_string(),
+            command: command.to_string(),
+        };
+        super::terminal_runs::start(&shell.id, &request).expect("the run starts");
+    }
+
+    fn end(&self) -> workspace_engine::ChatCommandRun {
+        use super::terminal_runs::RunEvent;
+        let mut ended = None;
+        loop {
+            match self.events.recv_timeout(Duration::from_secs(30)).unwrap() {
+                RunEvent::Ended { run } => ended = Some(run),
+                RunEvent::Busy { busy: false } => {
+                    if let Some(run) = ended {
+                        return run;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn run(&self, shell: &TestShell, command: &str) -> workspace_engine::ChatCommandRun {
+        self.start(shell, command);
+        self.end()
+    }
+}
+
+/// Starts a real zsh; see
+/// `terminal_zsh_reports_commands_and_loads_the_users_files_once`.
+#[test]
+#[ignore]
+fn terminal_run_in_zsh_uses_the_sessions_folder_and_keeps_half_typed_text() {
+    use workspace_engine::ChatCommandState::{Failed, Passed, Stopped};
+    // Attached before the first prompt, as for a terminal a click has opened.
+    let shell = TestShell::open("/bin/zsh", &[(".zshrc", "sleep 1\nPS1='$ '\n")], None);
+    let runs = TestRuns::attach(&shell);
+    let first = runs.run(&shell, "pwd; (exit 3)");
+    assert_eq!((first.state, first.exit_code), (Failed, Some(3)));
+    assert_eq!(first.output, format!("{}\n", runs.repo.display()));
+
+    shell.type_text("cd /usr\r");
+    shell.wait_until_free();
+    std::thread::sleep(Duration::from_millis(300));
+    shell.type_text("echo half");
+    std::thread::sleep(Duration::from_millis(800));
+    let run = runs.run(&shell, "pwd");
+    assert_eq!(run.output, format!("{}\n", runs.repo.display()));
+    std::thread::sleep(Duration::from_millis(300));
+    let earlier: Vec<_> = shell.chunks.try_iter().collect();
+    assert!(!earlier.is_empty());
+    shell.type_text("\r");
+    assert_eq!(shell.next_command().1, "half\n");
+
+    // The shell must run what the user saw, not an earlier command.
+    let quick = runs.run(&shell, "^half^more");
+    assert_eq!((quick.state, quick.exit_code), (Failed, Some(127)));
+    let run = runs.run(&shell, "echo \"done!!\" !$ '!pwd'");
+    assert_eq!(
+        (run.state, run.output.as_str()),
+        (Passed, "done!! !$ !pwd\n")
+    );
+    shell.chunks.try_iter().for_each(drop);
+    shell.type_text("echo !!\r");
+    assert!(
+        shell.next_command().1.contains("echo done!! !$ !pwd"),
+        "the user's own history expansion is unchanged"
+    );
+    assert!(shell.run("fc -l -5").1.contains("echo \"done!!\""));
+
+    assert_eq!(runs.run(&shell, "for do").state, Failed);
+    let incomplete = runs.run(&shell, "echo 'open");
+    assert_eq!(incomplete.state, Failed);
+    assert!(incomplete.output.contains("not complete"));
+    assert_eq!(runs.run(&shell, "echo fine").output, "fine\n");
+
+    // Half typed over two lines.
+    shell.type_text("for word in one two; do\r");
+    std::thread::sleep(Duration::from_millis(300));
+    let run = runs.run(&shell, "echo \"done!!\"");
+    assert_eq!((run.state, run.output.as_str()), (Passed, "done!!\n"));
+    std::thread::sleep(Duration::from_millis(300));
+    shell.chunks.try_iter().for_each(drop);
+    shell.type_text("echo $word; done\r");
+    assert_eq!(shell.next_command().1, "one\ntwo\n");
+
+    runs.start(&shell, "sleep 30");
+    std::thread::sleep(Duration::from_millis(500));
+    shell.type_text("\x03");
+    assert_eq!(runs.end().state, Stopped);
+}
+
+/// Starts a real zsh; see
+/// `terminal_zsh_reports_commands_and_loads_the_users_files_once`.
+#[test]
+#[ignore]
+fn terminal_run_is_stopped_with_its_programs_when_damaian_quits() {
+    let shell = TestShell::zsh(&[(".zshrc", "PS1='$ '\n")], None);
+    let runs = TestRuns::attach(&shell);
+    runs.start(
+        &shell,
+        "/bin/sh -c 'trap \"\" HUP; echo $$; sleep 600 & echo $!; wait'",
+    );
+    let pids: Vec<u32> = loop {
+        if let super::terminal_runs::RunEvent::Output { text, .. } =
+            runs.events.recv_timeout(Duration::from_secs(20)).unwrap()
+        {
+            let pids: Vec<u32> = text.lines().filter_map(|pid| pid.parse().ok()).collect();
+            if pids.len() == 2 {
+                break pids;
+            }
+        }
+    };
+    assert!(super::terminal_runs::terminal_busy());
+    super::terminal_runs::stop_all();
+    assert!(!super::terminal_runs::terminal_busy());
+    for pid in pids {
+        assert_eq!(workspace_engine::ProcessIdentity::of(pid), None, "{pid}");
+    }
+    let stored = engine_for_repo(&runs.repo.to_string_lossy())
+        .unwrap()
+        .session_store
+        .read_chat_command_runs(&runs.session)
+        .unwrap();
+    assert_eq!(stored[0].state, workspace_engine::ChatCommandState::Stopped);
+    assert!(stored[0].ended_at_ms.is_some(), "recorded before the end");
+}
+
+/// Starts a real bash; see
+/// `terminal_zsh_reports_commands_and_loads_the_users_files_once`.
+#[test]
+#[ignore]
+fn terminal_run_in_a_shell_that_does_not_report_has_no_result() {
+    let shell = TestShell::open("/bin/bash", &[(".bash_profile", "PS1='$ '\n")], None);
+    std::thread::sleep(Duration::from_millis(500));
+    shell.wait_until_free();
+    let runs = TestRuns::attach(&shell);
+    let run = runs.run(&shell, "pwd > seen");
+    assert_eq!(run.state, workspace_engine::ChatCommandState::Unknown);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        fs::read_to_string(runs.repo.join("seen")).unwrap(),
+        format!("{}\n", runs.repo.display())
+    );
+}
+
 /// Starts a real bash; see
 /// `terminal_zsh_reports_commands_and_loads_the_users_files_once`.
 #[test]

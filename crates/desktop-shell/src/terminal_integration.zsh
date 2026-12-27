@@ -5,12 +5,15 @@
 # The functions come first, so that no alias of the user can change them.
 
 _damaian_preexec() {
+  _damaian_restore_history_expansion
   builtin print -rn -- $'\e]133;C;k=@NONCE@\a' 2>/dev/null >/dev/tty
 }
 
 _damaian_precmd() {
   # First, because every other command replaces it.
   builtin local exit_code=$?
+  # Before the local options below, which would undo it again.
+  _damaian_restore_history_expansion
   # Bytes, not characters: the folder is escaped byte by byte.
   builtin emulate -L zsh -o no_multibyte
   builtin local folder= byte hex
@@ -35,10 +38,27 @@ _damaian_precmd() {
 }
 
 # Puts half-typed text aside until the next prompt. What follows is a command to
-# type, so vi's command mode has to be left as well.
+# type, so vi's command mode has to be left as well. For that one line, `!!` and
+# the like stay as they are: the user approved the text, not what an earlier
+# command would make of it.
 _damaian_push_input() {
-  builtin zle .push-input
+  if [[ -n $BUFFER || $CONTEXT == cont ]]; then
+    builtin zle .push-input
+  fi
   builtin zle -K main
+  # Not the option: zsh has already read it for this line. The third character
+  # starts a comment and stays.
+  if (( ! ${+_damaian_histchars} )); then
+    builtin typeset -g _damaian_histchars=$histchars
+  fi
+  histchars=$'\0\0'${histchars[3]}
+}
+
+_damaian_restore_history_expansion() {
+  if (( ${+_damaian_histchars} )); then
+    histchars=$_damaian_histchars
+    builtin unset _damaian_histchars
+  fi
 }
 
 if (( ${+DAMAIAN_USER_ZDOTDIR} )); then

@@ -148,8 +148,9 @@ pub(crate) fn ended_run_ids(runs: &[ChatCommandRun]) -> Vec<String> {
 }
 
 /// `run` as it is stored: secrets removed, then the output cut to its end.
-/// In this order, so that no part of a secret survives at the cut.
-pub(crate) fn stored_run(run: &ChatCommandRun, scanner: &SecretScanner) -> ChatCommandRun {
+/// In this order, so that no part of a secret survives at the cut. The page is
+/// shown the same, so public.
+pub fn stored_run(run: &ChatCommandRun, scanner: &SecretScanner) -> ChatCommandRun {
     let output = scanner.redact(&run.output).text;
     let excess = output.chars().count().saturating_sub(STORED_OUTPUT_CHARS);
     ChatCommandRun {

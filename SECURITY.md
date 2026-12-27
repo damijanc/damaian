@@ -33,7 +33,9 @@ Assignment-shaped detection (`password=`, `api_key:`, database URL credentials) 
 
 ## Local App Boundary
 
-The desktop shell binds to loopback on the fixed app origin `http://127.0.0.1:4765`. Startup refuses to continue if that port is already occupied. The Tauri capability admits only that origin, as `http://127.0.0.1:4765` and `http://localhost:4765`, and only the `main` window. It grants the bootstrap command, the dialog and updater plugins, and the terminal panel's commands (`terminal_open`, `terminal_write`, `terminal_resize`, `terminal_close`), so the terminal panel is reachable from that origin and from nowhere else.
+The desktop shell binds to loopback on the fixed app origin `http://127.0.0.1:4765`. Startup refuses to continue if that port is already occupied. The Tauri capability admits only that origin, as `http://127.0.0.1:4765` and `http://localhost:4765`, and only the `main` window. It grants the bootstrap command, the dialog and updater plugins, and the terminal's commands (`terminal_open`, `terminal_write`, `terminal_resize`, `terminal_close`, `terminal_run`), so the terminal is reachable from that origin and from nowhere else.
+
+`terminal_run` types one command into the open terminal and watches it. The page names the session and the command. The engine checks again that the command may run, and takes the folder from the session. The command's output is stored, shown in the conversation and written to the audit log only after detected secrets are removed. Its result is information for the user and never an approval.
 
 The desktop API token is never served over HTTP. It is delivered to the webview through a Tauri IPC command (`damaian_desktop_bootstrap`), which only the app's own webview process can invoke, so no local HTTP request against the shell server can retrieve it. Local `/api/*` requests require that token.
 

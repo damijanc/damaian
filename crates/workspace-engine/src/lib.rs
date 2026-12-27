@@ -112,6 +112,7 @@ pub use chat::{
 };
 pub use chat_commands::{
     ChatCommandRun, ChatCommandState, Playable, STORED_OUTPUT_CHARS, playable, runs_for_turn,
+    stored_run,
 };
 pub use checkpoint::{
     CheckpointConversation, CheckpointExclusion, CheckpointFile, CheckpointManifest,

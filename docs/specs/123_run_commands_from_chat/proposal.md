@@ -1,6 +1,6 @@
 # Feature Spec: Run Commands From Chat
 
-Status: In progress (specified, approved by the owner and started 2026-12-27; Tasks 1 and 2 of five in [tasks.md](tasks.md) are done)
+Status: In progress (specified, approved by the owner and started 2026-12-27; Tasks 1 to 3 of five in [tasks.md](tasks.md) are done)
 Order: 123 of 123
 Plan: none. The owner asked for it on 2026-12-27 while reviewing spec 122.
 Depends on: [#46](../46_process_registry_and_orphan_sweep/proposal.md) (process
@@ -168,6 +168,11 @@ reaches the model although the user neither pressed **Play** for it nor asked.
   and 3 and a folder change were reported correctly, half-typed text came back,
   and the history file stayed the usual one. Only zsh, the default on macOS,
   reports at first.
+- **The shell runs the text as shown.** zsh would replace `!!` and the like with
+  an earlier command, which nobody approved, so this is off for that one line. A
+  shell that does not report does not get a command with `!`.
+- **Quitting** asks from Damaian's own menu item and when the window closes. Quit
+  in the Dock and logging out cannot ask. The run is stopped there too.
 - **A shell that does not report** still runs the command when nothing else
   is running or half typed there. The block then says that Damaian cannot see
   when it ends, and shows no result.

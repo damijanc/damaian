@@ -2,21 +2,24 @@
 
 use std::env;
 use std::net::TcpStream;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use desktop_shell::terminal_runs::{self, ChatCommandRun, RunEvent, RunRequest};
 use desktop_shell::{ShellOptions, run_server_with_ready};
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{Manager, Runtime, Url};
-use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 const SHELL_HOST: &str = "127.0.0.1";
 const PREFERRED_SHELL_PORT: u16 = 4765;
 const SETTINGS_MENU_ID: &str = "damaian-settings";
 const CHECK_FOR_UPDATES_MENU_ID: &str = "damaian-check-for-updates";
+const QUIT_MENU_ID: &str = "damaian-quit";
 
 /// Set by the release workflow. A build with no channel is a local developer
 /// build, which is a preview by definition. `option_env!` is evaluated at
@@ -68,6 +71,18 @@ fn main() {
             }
             if event.id() == CHECK_FOR_UPDATES_MENU_ID {
                 check_for_updates(app);
+            }
+            if event.id() == QUIT_MENU_ID {
+                quit(app);
+            }
+        })
+        .on_window_event(|window, event| {
+            // The only window, so closing it quits.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && terminal_runs::terminal_busy()
+            {
+                api.prevent_close();
+                quit(window.app_handle());
             }
         })
         .setup(move |app| {
@@ -137,14 +152,17 @@ fn main() {
             terminal_open,
             terminal_write,
             terminal_resize,
-            terminal_close
+            terminal_close,
+            terminal_run
         ])
         .build(tauri::generate_context!())
         .expect("error while building Damaian desktop app")
         .run(|_app, event| {
             // A normal quit (spec 57 §5.3 step 4, spec 110 D6). A crash or
             // `SIGKILL` never gets here; each host's lifeline covers that.
+            // Every way to quit ends here, also one that could not ask first.
             if let tauri::RunEvent::Exit = event {
+                terminal_runs::stop_all();
                 desktop_shell::shutdown_all_hosts();
             }
         });
@@ -158,10 +176,27 @@ fn damaian_desktop_bootstrap(bootstrap: tauri::State<'_, DesktopBootstrap>) -> D
 /// Streamed pty output/lifecycle messages pushed to the webview over an IPC
 /// channel — the low-latency path that replaced HTTP-per-keystroke.
 #[derive(Clone, Serialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 enum TerminalEvent {
     Output { data: String },
     Exit { code: i32 },
+    Busy { busy: bool },
+    RunOutput { run_id: String, text: String },
+    RunEnded { run: ChatCommandRun },
+}
+
+impl From<RunEvent> for TerminalEvent {
+    fn from(event: RunEvent) -> Self {
+        match event {
+            RunEvent::Busy { busy } => Self::Busy { busy },
+            RunEvent::Output { run_id, text } => Self::RunOutput { run_id, text },
+            RunEvent::Ended { run } => Self::RunEnded { run },
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -183,6 +218,14 @@ fn terminal_open(
     let id = desktop_shell::terminal::open(&cwd, cols, rows, &data_dir)?;
     let receiver = desktop_shell::terminal::take_output(&id)?;
 
+    let run_events = on_output.clone();
+    terminal_runs::attach(
+        &id,
+        Arc::new(move |event| {
+            let _ = run_events.send(event.into());
+        }),
+    );
+
     // Forward pty output to the webview until the shell exits or the channel
     // is gone, then reap the session and report the exit code.
     let forward_id = id.clone();
@@ -194,6 +237,7 @@ fn terminal_open(
             }
         }
         let code = desktop_shell::terminal::close(&forward_id).unwrap_or(-1);
+        terminal_runs::detach(&forward_id);
         let _ = on_output.send(TerminalEvent::Exit { code });
     });
 
@@ -213,9 +257,76 @@ fn terminal_resize(id: String, cols: u16, rows: u16) -> Result<(), String> {
     desktop_shell::terminal::resize(&id, cols, rows)
 }
 
-#[tauri::command]
+/// Not on the main thread, because a program may take a moment to stop.
+#[tauri::command(async)]
 fn terminal_close(id: String) {
     desktop_shell::terminal::close(&id);
+}
+
+/// The click on **Play** (spec 123). Returns the run's id. Not on the main
+/// thread, because a new shell may need seconds for its first prompt.
+#[tauri::command(async)]
+fn terminal_run(
+    id: String,
+    session_id: String,
+    task_id: String,
+    repo: String,
+    command: String,
+) -> Result<String, String> {
+    terminal_runs::start(
+        &id,
+        &RunRequest {
+            session_id,
+            task_id,
+            repo,
+            command,
+        },
+    )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum QuitStep {
+    Quit,
+    Ask,
+    /// The question is already open.
+    Wait,
+}
+
+fn quit_step(command_runs: bool, asking: &AtomicBool) -> QuitStep {
+    if !command_runs {
+        QuitStep::Quit
+    } else if asking.swap(true, Ordering::Relaxed) {
+        QuitStep::Wait
+    } else {
+        QuitStep::Ask
+    }
+}
+
+/// Quits, and asks first while a command runs in the terminal. What runs is
+/// stopped on `RunEvent::Exit`.
+fn quit<R: Runtime>(app: &tauri::AppHandle<R>) {
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    match quit_step(terminal_runs::terminal_busy(), &ASKING) {
+        QuitStep::Quit => app.exit(0),
+        QuitStep::Wait => {}
+        QuitStep::Ask => {
+            let handle = app.clone();
+            app.dialog()
+                .message("A command is still running. Quit and stop it?")
+                .title("Quit Damaian?")
+                .kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancelCustom(
+                    "Quit".to_string(),
+                    "Cancel".to_string(),
+                ))
+                .show(move |confirmed| {
+                    ASKING.store(false, Ordering::Relaxed);
+                    if confirmed {
+                        handle.exit(0);
+                    }
+                });
+        }
+    }
 }
 
 fn build_app_menu<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<R>> {
@@ -261,7 +372,15 @@ fn build_macos_menu<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu
     let hide = PredefinedMenuItem::hide(app, None)?;
     let hide_others = PredefinedMenuItem::hide_others(app, None)?;
     let show_all = PredefinedMenuItem::show_all(app, None)?;
-    let quit = PredefinedMenuItem::quit(app, None)?;
+    // Not the system's item: that one ends the app through `terminate:`, which
+    // reaches `RunEvent::Exit` but never `ExitRequested`, so it cannot ask.
+    let quit = MenuItem::with_id(
+        app,
+        QUIT_MENU_ID,
+        format!("Quit {app_name}"),
+        true,
+        Some("CmdOrCtrl+Q"),
+    )?;
     let app_menu = Submenu::with_items(
         app,
         app_name,
@@ -390,5 +509,96 @@ mod tests {
 
         assert!(error.contains("already in use"));
         assert!(error.contains("4765"));
+    }
+
+    /// A command missing from one of these is refused at run time only.
+    #[test]
+    fn every_desktop_command_is_declared_allowed_and_documented() {
+        let source = include_str!("main.rs");
+        let handler = source
+            .split_once("tauri::generate_handler![")
+            .and_then(|(_, rest)| rest.split_once(']'))
+            .map(|(commands, _)| commands)
+            .expect("the handler's list");
+        let commands: Vec<&str> = handler.split(',').map(str::trim).collect();
+        assert!(commands.contains(&"terminal_run"), "{commands:?}");
+        let capability: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        for command in commands.into_iter().filter(|command| !command.is_empty()) {
+            assert!(
+                include_str!("../build.rs").contains(&format!("\"{command}\"")),
+                "{command} is not in build.rs"
+            );
+            let permission = format!("allow-{}", command.replace('_', "-"));
+            assert!(
+                capability["permissions"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&permission.as_str().into()),
+                "{permission} is not in the capability"
+            );
+            if command.starts_with("terminal_") {
+                assert!(
+                    include_str!("../../../SECURITY.md").contains(&format!("`{command}`")),
+                    "{command} is not in SECURITY.md"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_page_gets_run_events_under_the_names_it_expects() {
+        let json = |event| serde_json::to_value(TerminalEvent::from(event)).unwrap();
+        assert_eq!(
+            json(RunEvent::Busy { busy: true }),
+            serde_json::json!({"type": "busy", "busy": true})
+        );
+        assert_eq!(
+            json(RunEvent::Output {
+                run_id: "run-1".to_string(),
+                text: "hi".to_string(),
+            }),
+            serde_json::json!({"type": "runOutput", "runId": "run-1", "text": "hi"})
+        );
+        let ended = json(RunEvent::Ended {
+            run: ChatCommandRun {
+                run_id: "run-1".to_string(),
+                task_id: "task-1".to_string(),
+                command: "make".to_string(),
+                folder: "/work".to_string(),
+                state: desktop_shell::terminal_runs::ChatCommandState::Passed,
+                exit_code: Some(0),
+                started_at_ms: 1_000,
+                ended_at_ms: Some(3_000),
+                output: "ok".to_string(),
+                files_changed: false,
+            },
+        });
+        assert_eq!(ended["type"], "runEnded");
+        assert_eq!(ended["run"]["runId"], "run-1");
+        assert_eq!(ended["run"]["state"], "passed");
+        assert_eq!(ended["run"]["endedAtMs"], 3_000);
+    }
+
+    /// The system's own Quit item ends the app through `terminate:`, which
+    /// never reaches `ExitRequested`, so nothing could ask first.
+    #[test]
+    fn the_quit_item_is_damaians_own() {
+        let source = include_str!("main.rs");
+        let system_item = ["PredefinedMenuItem", "::quit("].concat();
+        assert!(!source.contains(&system_item));
+        assert!(source.contains("event.id() == QUIT_MENU_ID"));
+    }
+
+    #[test]
+    fn quitting_asks_only_while_a_command_runs_and_only_once() {
+        let asking = AtomicBool::new(false);
+        assert_eq!(quit_step(false, &asking), QuitStep::Quit);
+        assert_eq!(quit_step(true, &asking), QuitStep::Ask);
+        assert_eq!(quit_step(true, &asking), QuitStep::Wait);
+        // The command ended while the question was open.
+        assert_eq!(quit_step(false, &asking), QuitStep::Quit);
+        asking.store(false, Ordering::Relaxed);
+        assert_eq!(quit_step(true, &asking), QuitStep::Ask);
     }
 }

@@ -11,6 +11,7 @@ fn main() {
             "terminal_write",
             "terminal_resize",
             "terminal_close",
+            "terminal_run",
         ]),
     ))
     .expect("failed to run tauri-build");
