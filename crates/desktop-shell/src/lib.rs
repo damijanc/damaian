@@ -44,6 +44,7 @@ mod routes;
 mod session_host;
 mod session_hosts;
 pub mod terminal;
+pub mod terminal_marks;
 mod worker;
 pub mod workers;
 
@@ -63,6 +64,7 @@ pub fn shutdown_all_hosts() {
 mod browser_diagnostics;
 use browser_diagnostics::*;
 mod config_api;
+pub use config_api::enable_chat_commands;
 use config_api::*;
 mod delivery_api;
 use delivery_api::*;
@@ -590,6 +592,7 @@ fn dispatch(
         Route::PullRequestProposalSettled => handle_pull_request_proposal_settled(stream, request),
         Route::TerminalCwd => handle_terminal_cwd(stream, request),
         Route::TerminalRun => handle_terminal_run(stream, request),
+        Route::ChatCommands => handle_chat_commands(stream, request),
         Route::Sessions => handle_sessions(stream, request),
         Route::SessionSearch => handle_session_search(stream, request),
         Route::SessionExport => handle_session_export(stream, request),
@@ -796,6 +799,11 @@ mod delivery_route_tests;
 /// Spec 54 Task 6: attaching images, their permission, and a turn's images.
 #[cfg(test)]
 mod image_route_tests;
+
+/// Spec 123 Task 2: what may run, the stored runs, and the app's say that it
+/// can run them.
+#[cfg(test)]
+mod chat_command_route_tests;
 
 /// Spec 118 Task 6: the skill routes, and a chat request that names a skill.
 #[cfg(test)]

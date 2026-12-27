@@ -358,10 +358,20 @@ fn fence_language(kind: &CodeBlockKind) -> String {
     }
 }
 
+/// The name the highlighter knows a fence tag by. A `run-command` block
+/// (spec 123) holds a shell command; its class keeps the tag, which is how the
+/// page finds it.
+fn syntax_token(lang: &str) -> &str {
+    match lang.trim() {
+        "run-command" => "bash",
+        token => token,
+    }
+}
+
 fn highlight_code_block_html(lang: &str, code: &str) -> String {
     let ss = syntax_set();
     let syntax = ss
-        .find_syntax_by_token(lang.trim())
+        .find_syntax_by_token(syntax_token(lang))
         .unwrap_or_else(|| ss.find_syntax_plain_text());
     let mut generator = ClassedHTMLGenerator::new_with_class_style(
         syntax,
@@ -383,7 +393,7 @@ fn highlight_code_block_ansi(lang: &str, code: &str) -> String {
     let ss = syntax_set();
     let ts = theme_set();
     let syntax = ss
-        .find_syntax_by_token(lang.trim())
+        .find_syntax_by_token(syntax_token(lang))
         .unwrap_or_else(|| ss.find_syntax_plain_text());
     let Some(theme) = ts
         .themes
@@ -445,6 +455,25 @@ mod tests {
         assert!(html.contains("class=\"code-block\""));
         assert!(html.contains("hl-"));
         assert!(html.contains("fn"));
+    }
+
+    /// Spec 123: a block Damaian offers to run is shell text, and keeps its own
+    /// name so the page can find it.
+    #[test]
+    fn a_chat_command_block_is_highlighted_as_a_shell_command() {
+        let command = "export NAME=1 && echo \"$NAME\"";
+        let block = |tag: &str| format!("```{tag}\n{command}\n```");
+
+        let html = render_markdown_to_html(&block("run-command"));
+        assert!(html.contains("class=\"language-run-command\""), "{html}");
+        assert_eq!(
+            html.replace("language-run-command", "language-bash"),
+            render_markdown_to_html(&block("bash"))
+        );
+        assert_eq!(
+            render_markdown_to_ansi(&block("run-command")),
+            render_markdown_to_ansi(&block("bash"))
+        );
     }
 
     #[test]

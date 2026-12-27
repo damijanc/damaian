@@ -9728,6 +9728,322 @@ fn terminal_pty_round_trips_shell_output() {
     );
 }
 
+/// A real shell with a temporary `HOME`, for the ignored tests of what the
+/// terminal reports (spec 123). They never read the user's own shell files.
+struct TestShell {
+    root: PathBuf,
+    id: String,
+    screen: std::sync::mpsc::Receiver<Vec<u8>>,
+    chunks: std::sync::mpsc::Receiver<super::terminal_marks::ShellChunk>,
+}
+
+impl TestShell {
+    fn open(shell: &str, files: &[(&str, &str)], zdotdir: Option<&str>) -> Self {
+        static NUMBER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "terminal-shell-{}-{}",
+            std::process::id(),
+            NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        fs::create_dir_all(root.join("home")).unwrap();
+        // The shell reports the resolved path, and macOS links `/var`.
+        let root = root.canonicalize().unwrap();
+        let home = root.join("home");
+        for (name, content) in files {
+            let path = home.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+        let mut environment = HashMap::from([
+            ("SHELL".to_string(), shell.to_string()),
+            ("HOME".to_string(), home.display().to_string()),
+            ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+            ("LANG".to_string(), "en_US.UTF-8".to_string()),
+        ]);
+        if let Some(folder) = zdotdir {
+            environment.insert(
+                "ZDOTDIR".to_string(),
+                home.join(folder).display().to_string(),
+            );
+        }
+        let id =
+            super::terminal::open_with_environment(&home, 80, 24, &root.join("data"), &environment)
+                .expect("open shell");
+        let screen = super::terminal::take_output(&id).unwrap();
+        let chunks = super::terminal::watch(&id).unwrap();
+        Self {
+            root,
+            id,
+            screen,
+            chunks,
+        }
+    }
+
+    /// Opens a zsh and waits for its first prompt.
+    fn zsh(files: &[(&str, &str)], zdotdir: Option<&str>) -> Self {
+        let shell = Self::open("/bin/zsh", files, zdotdir);
+        assert_eq!(super::terminal::reports_commands(&shell.id), Ok(true));
+        assert!(shell.is_busy(), "busy until the first prompt");
+        shell.wait_until_free();
+        shell
+    }
+
+    fn home(&self) -> PathBuf {
+        self.root.join("home")
+    }
+
+    fn is_busy(&self) -> bool {
+        super::terminal::is_busy(&self.id).unwrap()
+    }
+
+    fn wait_until_free(&self) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while self.is_busy() {
+            assert!(std::time::Instant::now() < deadline, "the shell stays busy");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn type_text(&self, text: &str) {
+        super::terminal::write_input(&self.id, text.as_bytes()).unwrap();
+    }
+
+    /// Waits for one command to start and end. Gives its exit code, its
+    /// output and the folder afterwards.
+    fn next_command(&self) -> (i32, String, PathBuf) {
+        use super::terminal_marks::{OutputTail, ShellChunk, ShellMark};
+        let mut running = false;
+        let mut ended = None;
+        let mut output = OutputTail::default();
+        loop {
+            match self
+                .chunks
+                .recv_timeout(Duration::from_secs(20))
+                .expect("a mark from the shell")
+            {
+                ShellChunk::Mark(ShellMark::CommandStarted) => running = true,
+                ShellChunk::Text(text) if running && ended.is_none() => output.push(&text),
+                ShellChunk::Mark(ShellMark::CommandEnded { exit_code }) if running => {
+                    ended = Some(exit_code);
+                }
+                ShellChunk::Mark(ShellMark::Folder(folder)) => {
+                    if let Some(exit_code) = ended {
+                        return (exit_code, output.text(), folder);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn run(&self, command: &str) -> (i32, String, PathBuf) {
+        self.type_text(&format!("{command}\r"));
+        self.next_command()
+    }
+
+    /// Everything the page would have been sent so far.
+    fn screen(&self) -> String {
+        let bytes: Vec<u8> = self.screen.try_iter().flatten().collect();
+        String::from_utf8_lossy(&bytes).to_string()
+    }
+}
+
+impl Drop for TestShell {
+    fn drop(&mut self) {
+        super::terminal::close(&self.id);
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+const LOGGING_FILES: &[(&str, &str)] = &[
+    (".zshenv", "echo zshenv >> $HOME/loaded\n"),
+    (".zprofile", "echo zprofile >> $HOME/loaded\n"),
+    (".zshrc", "echo zshrc >> $HOME/loaded\nPS1='$ '\n"),
+];
+
+/// Starts a real zsh. Run it, and the other `terminal_` tests below, outside
+/// any sandbox that forbids pseudo-terminals, with
+/// `cargo nextest run -p desktop-shell -E 'test(/terminal/)' --run-ignored only`.
+#[test]
+#[ignore]
+fn terminal_zsh_reports_commands_and_loads_the_users_files_once() {
+    let shell = TestShell::zsh(LOGGING_FILES, None);
+    let home = shell.home();
+
+    assert_eq!(shell.run("echo hi"), (0, "hi\n".into(), home.clone()));
+    assert_eq!(shell.run("printf 'no newline'").1, "no newline");
+    assert_eq!(shell.run("(exit 3)"), (3, String::new(), home.clone()));
+    assert_eq!(
+        shell.run("echo $?").1,
+        "3\n",
+        "the marks must not change what the next command sees"
+    );
+    assert_eq!(
+        shell.run("cd /usr"),
+        (0, String::new(), PathBuf::from("/usr"))
+    );
+    let odd = home.join("a ü%41;b");
+    fs::create_dir(&odd).unwrap();
+    assert_eq!(shell.run("cd ~/a*").2, odd);
+
+    assert_eq!(
+        fs::read_to_string(home.join("loaded")).unwrap(),
+        "zshenv\nzprofile\nzshrc\n"
+    );
+    assert_eq!(
+        shell.run("print -r -- $HISTFILE ${ZDOTDIR-unset}").1,
+        format!("{}/.zsh_history unset\n", home.display())
+    );
+    assert_eq!(
+        shell.run("env | grep -E '^DAMAIAN_USER|133;'").0,
+        1,
+        "nothing of ours is handed to the user's programs"
+    );
+    assert_eq!(
+        fs::read_dir(shell.root.join("data/terminal"))
+            .unwrap()
+            .count(),
+        0,
+        "the folder is not needed after the first prompt"
+    );
+
+    let screen = shell.screen();
+    assert!(screen.contains("hi\r\n"), "{screen:?}");
+    assert!(
+        !screen.contains("\x1b]133;") && !screen.contains("\x1b]7;"),
+        "the page must not see the marks: {screen:?}"
+    );
+}
+
+/// Starts a real zsh; see
+/// `terminal_zsh_reports_commands_and_loads_the_users_files_once`.
+#[test]
+#[ignore]
+fn terminal_zsh_keeps_the_users_own_settings_folder() {
+    let files: Vec<(String, &str)> = LOGGING_FILES
+        .iter()
+        .map(|(name, content)| (format!("my zsh/{name}"), *content))
+        .collect();
+    let mut files: Vec<(&str, &str)> = files.iter().map(|(n, c)| (n.as_str(), *c)).collect();
+
+    let given = TestShell::zsh(&files, Some("my zsh"));
+    files.push((".zshenv", "export ZDOTDIR=\"$HOME/my zsh\"\n"));
+    let chosen_in_zshenv = TestShell::zsh(&files, None);
+
+    // In the second case zsh itself never reads the other folder's `.zshenv`.
+    for (shell, loaded) in [
+        (given, "zshenv\nzprofile\nzshrc\n"),
+        (chosen_in_zshenv, "zprofile\nzshrc\n"),
+    ] {
+        let home = shell.home();
+        assert_eq!(fs::read_to_string(home.join("loaded")).unwrap(), loaded);
+        assert_eq!(
+            shell.run("print -r -- $HISTFILE; env | grep ^ZDOTDIR=").1,
+            format!(
+                "{0}/my zsh/.zsh_history\nZDOTDIR={0}/my zsh\n",
+                home.display()
+            )
+        );
+    }
+}
+
+/// Starts a real zsh; see
+/// `terminal_zsh_reports_commands_and_loads_the_users_files_once`.
+#[test]
+#[ignore]
+fn terminal_zsh_puts_half_typed_text_aside_and_brings_it_back() {
+    for (keys, before_push) in [
+        ("bindkey -e", ""),
+        ("bindkey -v", ""),
+        // Escape leaves insert mode, where letters are commands.
+        ("bindkey -v", "\x1b"),
+    ] {
+        let zshrc = format!("PS1='$ '\n{keys}\n");
+        let shell = TestShell::zsh(&[(".zshrc", &zshrc)], None);
+        shell.type_text(&format!("echo half{before_push}"));
+        // Longer than zsh waits for the rest of an escape sequence.
+        std::thread::sleep(Duration::from_millis(800));
+        shell.type_text("\x1b[9001~echo pushed\r");
+        assert_eq!(shell.next_command().1, "pushed\n", "{keys} {before_push:?}");
+        std::thread::sleep(Duration::from_millis(300));
+        shell.type_text("\r");
+        assert_eq!(shell.next_command().1, "half\n", "{keys} {before_push:?}");
+    }
+}
+
+/// Starts a real zsh; see
+/// `terminal_zsh_reports_commands_and_loads_the_users_files_once`.
+#[test]
+#[ignore]
+fn terminal_zsh_reports_beside_the_users_own_hooks() {
+    let shell = TestShell::zsh(
+        &[(
+            ".zshrc",
+            "PS1='$ '\nmine() { return 7; }\nprecmd_functions=(mine $precmd_functions)\n\
+             precmd() { return 8; }\npreexec() { return 9; }\n",
+        )],
+        None,
+    );
+    assert_eq!(shell.run("(exit 3)").0, 3);
+    assert_eq!(shell.run("true").0, 0);
+}
+
+/// Starts a real zsh; see
+/// `terminal_zsh_reports_commands_and_loads_the_users_files_once`.
+#[test]
+#[ignore]
+fn terminal_zsh_is_busy_while_a_command_runs_and_ends_cleanly() {
+    use std::sync::mpsc::RecvTimeoutError;
+    let shell = TestShell::zsh(&[(".zshrc", "PS1='$ '\n")], None);
+    shell.type_text("sleep 1\r");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(shell.is_busy());
+    assert_eq!(shell.next_command().0, 0);
+    assert!(!shell.is_busy());
+
+    let registry = workspace_engine::ProcessRegistry::open(shell.root.join("data")).unwrap();
+    assert_eq!(registry.entries().unwrap().len(), 1);
+    shell.type_text("exit\r");
+    let end = loop {
+        match shell.chunks.recv_timeout(Duration::from_secs(20)) {
+            Ok(_) => {}
+            Err(end) => break end,
+        }
+    };
+    assert_eq!(end, RecvTimeoutError::Disconnected);
+    let late = super::terminal::watch(&shell.id).unwrap();
+    assert_eq!(
+        late.recv_timeout(Duration::from_secs(1)),
+        Err(RecvTimeoutError::Disconnected),
+        "nothing waits for a shell that is gone"
+    );
+    assert_eq!(super::terminal::close(&shell.id), Some(0));
+    assert!(registry.entries().unwrap().is_empty());
+    assert!(super::terminal::is_busy(&shell.id).is_err());
+}
+
+/// Starts a real bash; see
+/// `terminal_zsh_reports_commands_and_loads_the_users_files_once`.
+#[test]
+#[ignore]
+fn terminal_other_shells_report_nothing_but_know_when_they_are_busy() {
+    let shell = TestShell::open("/bin/bash", &[(".bash_profile", "PS1='$ '\n")], None);
+    assert_eq!(super::terminal::reports_commands(&shell.id), Ok(false));
+    assert!(!shell.root.join("data/terminal").exists());
+    std::thread::sleep(Duration::from_millis(500));
+    shell.wait_until_free();
+    shell.type_text("sleep 1\r");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(shell.is_busy());
+    shell.wait_until_free();
+    assert!(
+        shell
+            .chunks
+            .try_iter()
+            .all(|chunk| matches!(chunk, super::terminal_marks::ShellChunk::Text(_)))
+    );
+}
+
 /// Runs git in `repo` with a fixed identity, so a commit works on a
 /// machine with no global `user.name`.
 fn git_for_test(repo: &std::path::Path, args: &[&str]) -> String {

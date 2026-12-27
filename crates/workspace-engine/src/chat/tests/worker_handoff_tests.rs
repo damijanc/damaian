@@ -36,7 +36,7 @@ fn the_handoff_paragraph_is_appended_when_offered() {
                 ..ChatTurnOptions::default()
             };
             assert_eq!(
-                system_prompt_for_session(mode, &options, true, "/bin/zsh"),
+                system_prompt_for_session(mode, &options, false, true, "/bin/zsh"),
                 format!(
                     "{}\n\n{worktree_task}\n\n{from_the_spec}",
                     system_prompt(mode, user_present, "/bin/zsh")
@@ -57,11 +57,41 @@ fn no_mode_changes_when_handoffs_are_not_offered() {
                 ..ChatTurnOptions::default()
             };
             assert_eq!(
-                system_prompt_for_session(mode, &options, false, "/bin/zsh"),
+                system_prompt_for_session(mode, &options, false, false, "/bin/zsh"),
                 system_prompt(mode, user_present, "/bin/zsh"),
                 "{mode:?}"
             );
         }
+    }
+}
+
+/// Spec 123 requirements 13 and 15, re-typed for the same reason as above.
+/// The mode prompt before it and the handoff paragraphs after it stay as they
+/// were.
+#[test]
+fn the_chat_command_paragraph_is_added_only_for_a_host_that_can_run_one() {
+    let from_the_spec = "When a command is for the user to run, put it in its own fenced block whose opening line is exactly ```run-command, as one line, with real values and without a prompt sign. The user can run it with one click. Use it only when you do not need the result to finish the task: the step is the user's decision (push, merge to main, deploy, publish), it takes too long for you (a full test suite), or it needs the user (a login, a password, starting the app to look at it). Run everything else you need yourself. When the user asks you to do something, do it; do not hand the command back. A command that only explains something goes in an ordinary bash block. No command you write for the user may contain a password, key or token, or print one: read it from the Keychain, a file or a hidden prompt, straight into the program that needs it.";
+    assert_eq!(RUN_COMMAND_PARAGRAPH, from_the_spec);
+
+    for mode in ALL_MODES {
+        let options = ChatTurnOptions {
+            synchronous_user_present: true,
+            question_route_available: true,
+            ..ChatTurnOptions::default()
+        };
+        let base = system_prompt(mode, true, "/bin/zsh");
+        assert_eq!(
+            system_prompt_for_session(mode, &options, true, false, "/bin/zsh"),
+            format!("{base}\n\n{from_the_spec}"),
+            "{mode:?}"
+        );
+        assert_eq!(
+            system_prompt_for_session(mode, &options, true, true, "/bin/zsh"),
+            format!(
+                "{base}\n\n{from_the_spec}\n\n{WORKTREE_TASK_PARAGRAPH}\n\n{WORKER_HANDOFF_PARAGRAPH}"
+            ),
+            "{mode:?}"
+        );
     }
 }
 

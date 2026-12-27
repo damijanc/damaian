@@ -1,4 +1,5 @@
 use crate::audit::escape_json;
+use crate::chat_commands::{ChatCommandRun, ChatCommandState};
 use crate::clarification::{
     AskUserInput, PendingDecision, PendingQuestionRef, QuestionState, validate_answer,
 };
@@ -11,6 +12,7 @@ use crate::images::{ImageProvenance, ImageRef};
 use crate::mode::SessionMode;
 use crate::model::{TokenUsage, UsageSource};
 use crate::plan::TaskPlan;
+use crate::process_registry::ProcessIdentity;
 use crate::protected_paths::{
     ProtectedPath, ProtectedPathAction, ProtectedPathSource, TASK_PROTECTED_PATHS_EVENT,
     TaskProtectedPaths, TaskProtectedPathsEvent,
@@ -4568,6 +4570,106 @@ impl SessionStore {
             .into_iter()
             .filter(|event| event.event_type == "turn_notice")
             .filter_map(|event| serde_json::from_value::<TurnNotice>(event.payload).ok())
+            .collect())
+    }
+
+    /// Records where one run of a chat command stands (spec 123): once when it
+    /// starts and once when it ends, under the same `run_id`.
+    ///
+    /// `scanner` redacts before anything is cut or written. A run can outlast
+    /// its session, so a deleted session refuses it rather than coming back as
+    /// a log with one event. A running one also names this process, which is
+    /// how a reader tells it from one a crash cut off.
+    pub fn append_chat_command_run(
+        &self,
+        session_id: &str,
+        run: &ChatCommandRun,
+        scanner: &SecretScanner,
+    ) -> Result<()> {
+        let mut payload = serde_json::to_value(crate::chat_commands::stored_run(run, scanner))
+            .map_err(|error| ClientError::Io(format!("chat command serialization: {error}")))?;
+        if run.state == ChatCommandState::Running
+            && let Some(owner) = ProcessIdentity::of(std::process::id())
+        {
+            payload["ownerPid"] = owner.pid.into();
+            payload["ownerStartTimeUs"] = owner.start_time_us.into();
+        }
+        let mut lock = SessionLogLock::acquire(&self.session_lock_path(session_id))?;
+        if self.read_session(session_id)?.is_none() {
+            return Err(ClientError::InvalidInput(format!(
+                "Unknown session: {session_id}"
+            )));
+        }
+        self.append_session_event_locked(
+            session_id,
+            "chat_command_run",
+            &payload.to_string(),
+            &mut lock,
+        )
+    }
+
+    /// Every chat command run of the session in the order they started, each
+    /// as its last record says. One recorded as running reads as stopped when
+    /// the process that ran it is gone.
+    pub fn read_chat_command_runs(&self, session_id: &str) -> Result<Vec<ChatCommandRun>> {
+        let Ok(content) = fs::read_to_string(self.session_log_path(session_id)) else {
+            return Ok(Vec::new());
+        };
+        let mut runs: Vec<ChatCommandRun> = Vec::new();
+        for event in active_events(&content) {
+            if event.event_type != "chat_command_run" {
+                continue;
+            }
+            let owner_number = |key: &str| event.payload.get(key).and_then(|value| value.as_u64());
+            let owner = owner_number("ownerPid")
+                .and_then(|pid| u32::try_from(pid).ok())
+                .zip(owner_number("ownerStartTimeUs"))
+                .map(|(pid, start_time_us)| ProcessIdentity { pid, start_time_us });
+            let Ok(mut run) = serde_json::from_value::<ChatCommandRun>(event.payload.clone())
+            else {
+                continue;
+            };
+            if run.state == ChatCommandState::Running
+                && !owner.is_some_and(|owner| ProcessIdentity::of(owner.pid) == Some(owner))
+            {
+                run.state = ChatCommandState::Stopped;
+            }
+            match runs.iter_mut().find(|known| known.run_id == run.run_id) {
+                Some(known) => *known = run,
+                None => runs.push(run),
+            }
+        }
+        Ok(runs)
+    }
+
+    /// Records that the request of `task_id` carried these runs, so that no
+    /// later one does. Writes nothing for a request without any.
+    pub fn append_chat_command_runs_sent(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        run_ids: &[String],
+    ) -> Result<()> {
+        if run_ids.is_empty() {
+            return Ok(());
+        }
+        let payload = serde_json::json!({"taskId": task_id, "runIds": run_ids});
+        self.append_session_event(session_id, "chat_command_runs_sent", &payload.to_string())
+    }
+
+    /// The runs a request has already carried. A rewind to before that request
+    /// makes them unsent again, like the message that carried them.
+    pub fn read_chat_command_runs_sent(&self, session_id: &str) -> Result<HashSet<String>> {
+        let Ok(content) = fs::read_to_string(self.session_log_path(session_id)) else {
+            return Ok(HashSet::new());
+        };
+        Ok(active_events(&content)
+            .into_iter()
+            .filter(|event| event.event_type == "chat_command_runs_sent")
+            .filter_map(|event| {
+                serde_json::from_value::<Vec<String>>(event.payload.get("runIds")?.clone()).ok()
+            })
+            .flatten()
             .collect())
     }
 

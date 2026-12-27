@@ -139,6 +139,8 @@ pub(crate) fn refuse_terminal_stdin(is_terminal: bool) -> Result<(), String> {
 pub(crate) struct Handover {
     pub(crate) api_key: String,
     pub(crate) token: String,
+    /// Whether this app can run a chat command in its terminal (spec 123).
+    pub(crate) chat_commands: bool,
 }
 
 impl std::fmt::Debug for Handover {
@@ -176,13 +178,32 @@ pub(crate) fn parse_handover(line: &[u8]) -> Result<Handover, String> {
     else {
         return Err(MALFORMED.to_string());
     };
+    // Written only by an app that can run one, so absent means it cannot.
+    let chat_commands = match fields.remove("chatCommands") {
+        None => false,
+        Some(Value::Bool(chat_commands)) => chat_commands,
+        Some(_) => return Err(MALFORMED.to_string()),
+    };
     if !fields.is_empty() {
         return Err("the handover line has an unexpected field".to_string());
     }
     if token.len() != TOKEN_HEX_LEN || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("the control token is not 64 hex characters".to_string());
     }
-    Ok(Handover { api_key, token })
+    Ok(Handover {
+        api_key,
+        token,
+        chat_commands,
+    })
+}
+
+/// The line [`parse_handover`] reads, without its newline.
+pub(crate) fn handover_line(api_key: &str, token: &str, chat_commands: bool) -> String {
+    let mut line = json!({"apiKey": api_key, "token": token});
+    if chat_commands {
+        line["chatCommands"] = true.into();
+    }
+    line.to_string()
 }
 
 /// `<data_dir>/<workers|hosts>/<16 hex of sha256(id)>.sock`.
@@ -454,7 +475,7 @@ pub(crate) fn start_host(launch: HostLaunch<'_>) -> Result<StartedHost, String> 
         abandon(child);
         return Err(format!("the {noun} exited as it started"));
     };
-    let handover = json!({"apiKey": launch.api_key, "token": token}).to_string();
+    let handover = handover_line(launch.api_key, &token, crate::chat_commands_enabled());
     if stdin
         .write_all(handover.as_bytes())
         .and_then(|()| stdin.write_all(b"\n"))

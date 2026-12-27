@@ -208,6 +208,7 @@ impl ChatOrchestrator {
         // for protected paths (spec 98 §2.1).
         let is_direct_user_task =
             existing_task.is_none() && self.session_store.worker_record(&session.id)?.is_none();
+        let is_users_message = existing_task.is_none() && notice.is_none();
         let (position, mut task) = match existing_task {
             Some((task, position)) => {
                 // This is a public entry point, so it must not be usable to
@@ -472,6 +473,14 @@ impl ChatOrchestrator {
             prompt,
             explicit_paths,
         )?;
+        // Spec 123 requirement 9: only the user's own message carries what they
+        // ran. A turn Damaian starts leaves it for the message that follows.
+        let command_runs = if self.chat_commands && is_users_message {
+            crate::chat_commands::runs_for_turn(&self.session_store, &session.id)?
+        } else {
+            Vec::new()
+        };
+        let sent_runs = crate::chat_commands::ended_run_ids(&command_runs);
         let mut context = self.context_manager.build_context_with_skill(
             ContextRequest {
                 repository_root,
@@ -489,6 +498,7 @@ impl ChatOrchestrator {
                 conversation_summary: conversation.summary.as_ref(),
                 external_references: &external_references,
                 memory: &recalled,
+                command_runs: &command_runs,
             },
             selected_skill.as_ref(),
         )?;
@@ -529,6 +539,7 @@ impl ChatOrchestrator {
             ModelMessage::system(system_prompt_for_session(
                 mode,
                 &options,
+                self.chat_commands,
                 offer_handoffs,
                 &self.config.shell,
             )),
@@ -554,6 +565,7 @@ impl ChatOrchestrator {
                 prompt_conversation,
                 conversation.summary.clone(),
                 recalled,
+                sent_runs,
                 messages,
                 turn_notes,
                 options,
@@ -576,6 +588,8 @@ impl ChatOrchestrator {
         // returned above, and a declined review never reaches here.
         self.record_memory_recall(&context.manifest, &recalled)?;
         self.record_images_included(&session.id, &task.id, &options.images)?;
+        self.session_store
+            .append_chat_command_runs_sent(&session.id, &task.id, &sent_runs)?;
 
         self.run_agentic_turn(
             repository_root,

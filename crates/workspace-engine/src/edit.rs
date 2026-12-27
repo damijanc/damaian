@@ -755,6 +755,7 @@ impl EditOrchestrator {
                 external_references: &[],
                 // A one-shot edit has no turn to recall for (spec 30 C5).
                 memory: &[],
+                command_runs: &[],
             },
             skill.as_ref(),
         ) {

@@ -2382,6 +2382,7 @@ impl ChatOrchestrator {
                 // spec 30 Task 4).
                 external_references: &[],
                 memory: &[],
+                command_runs: &[],
             },
             selected_skill.as_ref(),
         )?;
@@ -2398,6 +2399,7 @@ impl ChatOrchestrator {
             ModelMessage::system(system_prompt_for_session(
                 SessionMode::Code,
                 &options,
+                self.chat_commands,
                 offer_handoffs,
                 &self.config.shell,
             )),
@@ -2418,6 +2420,7 @@ impl ChatOrchestrator {
                 context,
                 prompt_conversation,
                 conversation.summary.clone(),
+                Vec::new(),
                 Vec::new(),
                 messages,
                 turn_notes,

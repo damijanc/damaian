@@ -210,6 +210,8 @@ pub struct ChatOrchestrator {
     /// Set only for the MCP server's clone (spec 52 D8): semantic search must
     /// use an embedding model already on disk and never download one.
     mcp_server_mode: bool,
+    /// See [`Self::enable_chat_commands`].
+    chat_commands: bool,
 }
 
 impl ChatOrchestrator {
@@ -263,6 +265,7 @@ impl ChatOrchestrator {
             delivery: None,
             allow_loopback_fetch: false,
             mcp_server_mode: false,
+            chat_commands: false,
         }
     }
 
@@ -271,6 +274,14 @@ impl ChatOrchestrator {
     /// must never download one. Agent turns use an unmarked orchestrator.
     pub(crate) fn enable_mcp_server_mode(&mut self) {
         self.mcp_server_mode = true;
+    }
+
+    /// Marks a host whose user can run a `run-command` block with one click
+    /// (spec 123): the model is told about the block, and the user's next
+    /// message carries what they ran. The command line tool never calls this,
+    /// so its requests stay as they were.
+    pub fn enable_chat_commands(&mut self) {
+        self.chat_commands = true;
     }
 
     /// Lets the eval harness and integration tests fetch the `127.0.0.1` stub
@@ -427,6 +438,10 @@ const PREPLAN_PLAN_REQUIRED_NOTE: &str = "Your pre-plan exploration budget is sp
 /// instruction and the next model call cannot make the engine hand out another
 /// exploration pass.
 const PREPLAN_PLAN_REQUIRED_MESSAGE_KIND: &str = "preplan_plan_required";
+
+/// What the model is told about a `run-command` block, verbatim from spec 123
+/// (requirements 13 and 15). Sent only by a host with a terminal to run it in.
+pub const RUN_COMMAND_PARAGRAPH: &str = "When a command is for the user to run, put it in its own fenced block whose opening line is exactly ```run-command, as one line, with real values and without a prompt sign. The user can run it with one click. Use it only when you do not need the result to finish the task: the step is the user's decision (push, merge to main, deploy, publish), it takes too long for you (a full test suite), or it needs the user (a login, a password, starting the app to look at it). Run everything else you need yourself. When the user asks you to do something, do it; do not hand the command back. A command that only explains something goes in an ordinary bash block. No command you write for the user may contain a password, key or token, or print one: read it from the Keychain, a file or a hidden prompt, straight into the program that needs it.";
 
 /// Damaian's own handoff instruction, verbatim from spec 57 §5.0. It is what
 /// makes *Start worker* appear without any repository's `AGENTS.md` teaching

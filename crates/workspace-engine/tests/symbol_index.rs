@@ -3275,6 +3275,7 @@ impl Repo {
                 conversation_summary: None,
                 external_references: &[],
                 memory: &[],
+                command_runs: &[],
             })
             .expect("the symbols assembly should run")
     }

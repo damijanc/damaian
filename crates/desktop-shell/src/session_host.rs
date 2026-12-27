@@ -80,7 +80,14 @@ fn run_session_host(args: &[String]) -> Result<(), String> {
     refuse_terminal_stdin(std::io::stdin().is_terminal())?;
     // The handover's key is unused: a session's requests name their own
     // provider, so every key comes on a later line, as the request needs it.
-    let Handover { api_key: _, token } = read_handover(&mut std::io::stdin().lock())?;
+    let Handover {
+        api_key: _,
+        token,
+        chat_commands,
+    } = read_handover(&mut std::io::stdin().lock())?;
+    if chat_commands {
+        crate::enable_chat_commands();
+    }
     KEYS_FROM_SHELL_ONLY.store(true, Ordering::Relaxed);
     // The routes this host runs load their config the way the shell does, so
     // it must arrive at the shell's data directory; anything else would read

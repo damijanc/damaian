@@ -1,6 +1,7 @@
 # Spec 123 tasks
 
 **Planned:** 2026-12-27
+**Started:** 2026-12-27
 
 Implementation plan for [`proposal.md`](proposal.md), approved by the owner on
 2026-12-27.
@@ -19,7 +20,7 @@ stores the result, so the page holds no policy.
 - Only a click starts a command. The engine checks the policy again at the click.
 - The mark is exactly `run-command`. Nothing guesses from a command's text whom
   it is for.
-- No model call except when the user asks for one.
+- The end of a run starts no model call. Only the user's next message carries it.
 - Whatever is stored or sent to the model passes `SecretScanner::redact` first.
 - Command output enters the DOM through `textContent`.
 - The user's shell files and history are never changed by Damaian.
@@ -47,8 +48,8 @@ in the task named.
 
 | Task | State | Durable result |
 |---|---|---|
-| 1 · The terminal reports its commands (req 4, 5, 8) | Not started | |
-| 2 · What may run, and the stored result (req 1–3, 9, 11, 12) | Not started | |
+| 1 · The terminal reports its commands (req 4, 5, 8) | Done 2026-12-27 | `MarkReader`, `OutputTail`, the zsh integration, `is_busy` and `reports_commands`. The page gets the same bytes as before, because the marks are taken out first. Local checks passed: 14 new tests, 6 new ignored ones with a real zsh or bash and a temporary `HOME`, and the older round-trip test; the fast checks; clippy for `desktop-shell`. The workspace checks are left to CI. **Deviations:** (1) The folder mark is `OSC 7;k=<nonce>;file://<escaped path>`. Without the nonce, a command's output could fake the terminal's folder and so the project the next command runs in. An ordinary `OSC 7` stays text. (2) The integration folder is removed at the first prompt, or with the session if that comes first. Quitting drops no session, so it would otherwise be left behind each time. (3) Added `terminal::watch(id)`, which gives the chunks from now on beside the page's output and closes when the shell ends, and `MarkReader::finish`, which gives what was held back at the end. (4) The push widget also leaves vi's command mode, where the command that follows would be read as keys. **Found:** zsh prints its missing-newline marker (`%`, spaces, `\r \r`) before `precmd`, so before the end mark. `OutputTail` removes it; the raw chunks still have it. **For Task 3:** `CommandEnded` also comes without a start, at the first prompt and after an empty line, so a run ends at the first end after its own start. The folder follows the end mark, and nothing keeps the latest folder yet: `ShellReports::record` in `terminal.rs` is the place. A zsh whose settings replace it with another program, or overwrite `precmd_functions`, never reports and stays busy, so the ten-second limit applies there. |
+| 2 · What may run, and the stored result (req 1–3, 9, 11, 12, 15) | Done 2026-12-27 | `playable`, the stored runs, `runs_for_turn` and its context item, the route, `chatCommandRuns`, `RUN_COMMAND_PARAGRAPH` and the `run-command` colouring. Local checks passed: 25 new tests; the engine's chat, context, session, hook, map and symbol suites; the `desktop-shell` suite, where four tests with a one-second limit failed while the machine was busy and passed twice on their own; the deterministic eval tier; the fast checks; clippy for both crates. The workspace checks are left to CI. **Deviations:** (1) `append_chat_command_run` also takes the `SecretScanner`, because the store has none and the user's own patterns must count. It redacts the command and the folder too, and refuses a session that was deleted meanwhile. (2) What a message already carried is recorded as its own event, `chat_command_runs_sent`, instead of being read from the last user message. Notes typed during a turn, turns Damaian starts and declined context reviews write user messages too and would have used a run up unseen. A run sent while running comes again once it has ended. (3) A `Running` record names the process that wrote it. It reads as `Stopped` once that process is gone, because turns run in other processes than the terminal and must tell a live run from a crashed one. (4) The host says that it can run a block with `desktop_shell::enable_chat_commands()`, which also reaches session hosts and workers through the handover. **Nothing calls it yet**, so the model is not told about a button that does not exist; Task 4 does. **For Task 3:** write `Running` from the app's own process, and again under the same `run_id` at the end. Check `playable` at the click with the folder the run uses. Give the output unredacted and uncut; the store does both. The audit entry is still to do. **For Task 4:** `playable` takes the text exactly as given, so remove the line break that ends a code block first. The route answers a plain array in the order asked. The context view gets items of the kind `command_run` in the category `pinned`. **Known limits:** a run counts as sent once its request goes out, also when the provider then fails, and also when it was left out for lack of context space, which the context view shows. |
 | 3 · Starting and watching a run (req 3–5, 8, 10–13) | Not started | |
 | 4 · The command block in the conversation (req 1, 2, 6–11, 13, 14) | Not started | |
 | 5 · Try it in the app, documentation and close-out | Not started | |
@@ -91,20 +92,20 @@ How it works (tried on 2026-12-27 with the owner's own settings):
 
 Steps:
 
-- [ ] Tests for `MarkReader`: a mark split at every byte position gives the same
+- [x] Tests for `MarkReader`: a mark split at every byte position gives the same
       result as in one piece; a mark without the nonce, or with a wrong one, is
       passed on as text; marks are not passed on as text; a folder with spaces
       and `ü` survives.
-- [ ] Tests for `OutputTail`: colours and cursor sequences are removed;
+- [x] Tests for `OutputTail`: colours and cursor sequences are removed;
       `10%\r50%\r100%\n` gives `100%`; 5 MB of input keeps at most
       `OUTPUT_TAIL_BYTES` and starts at a whole line; a character split across
       two pushes is whole.
-- [ ] Implement both, and see the tests pass.
-- [ ] The integration file and its loading in `open`. `is_busy` is true between
+- [x] Implement both, and see the tests pass.
+- [x] The integration file and its loading in `open`. `is_busy` is true between
       `CommandStarted` and `CommandEnded`, and before the first prompt. For a
       shell that does not report, compare the terminal's foreground process group
       (`MasterPty::process_group_leader`) with the shell's.
-- [ ] Ignored tests with a real zsh and a temporary `HOME` holding a `.zshenv`,
+- [x] Ignored tests with a real zsh and a temporary `HOME` holding a `.zshenv`,
       `.zprofile` and `.zshrc`: each is loaded once; `HISTFILE` is the user's;
       `echo hi`, `(exit 3)` and `cd /usr` report 0, 3 and `/usr`; half-typed text
       comes back; a `.zshrc` with `bindkey -v` works; `exit` ends the session
@@ -113,7 +114,7 @@ Steps:
 Checks: `cargo nextest run -p desktop-shell -E 'test(/terminal/)'`, then the same
 with `--run-ignored only` on a Mac.
 
-## Task 2 · What may run, and the stored result (req 1–3, 9, 11, 12)
+## Task 2 · What may run, and the stored result (req 1–3, 9, 11, 12, 15)
 
 Files: create `workspace-engine/src/chat_commands.rs`; modify
 `workspace-engine/src/{session,lib}.rs`, `workspace-engine/src/render.rs`,
@@ -122,14 +123,14 @@ Files: create `workspace-engine/src/chat_commands.rs`; modify
 Produces:
 
 ```rust
-pub enum Playable { Yes, No { reason: Option<String> } } // reason only for a blocked command
-pub fn playable(policy: &CommandPolicy, command: &str, folder: &Path) -> Playable;
+pub enum Playable { Yes, No { reason: Option<String> } } // reason: blocked, or holds a credential
+pub fn playable(policy: &CommandPolicy, scanner: &SecretScanner, command: &str, folder: &Path) -> Playable;
 pub enum ChatCommandState { Running, Passed, Failed, Stopped, Unknown }
 pub struct ChatCommandRun { run_id, task_id, command, folder, state, exit_code: Option<i32>,
     started_at_ms, ended_at_ms: Option<u128>, output: String, files_changed: bool }
 pub const STORED_OUTPUT_CHARS: usize = 8_000;
 // SessionStore
-pub fn append_chat_command_run(&self, session_id: &str, run: &ChatCommandRun) -> Result<()>;
+pub fn append_chat_command_run(&self, session_id: &str, run: &ChatCommandRun, scanner: &SecretScanner) -> Result<()>;
 pub fn read_chat_command_runs(&self, session_id: &str) -> Result<Vec<ChatCommandRun>>;
 ```
 
@@ -137,22 +138,29 @@ Route: `POST /api/chat-commands` with `repo` and `commands` (a JSON array of
 strings), answering one `{ "playable": bool, "reason": string|null }` for each.
 The session payload gains `chatCommandRuns`.
 
-- [ ] Tests for `playable`. Yes: `git push`, `git merge feature`,
+- [x] Tests for `playable`. Yes: `git push`, `git merge feature`,
       `sort < in.txt > out.txt`, the owner's `for i in {1..10}; …` example. No:
       two lines, `git checkout <name>`, a text starting with `$ `, a tab or escape
       character, U+202E, an empty text. No with a reason: `git reset --hard`, and
-      a command on the user's block list. A command that needs approval is
+      a command on the user's block list, and one with a planted key
+      ("It contains a credential"). A command that needs approval is
       playable, because the click is the approval.
-- [ ] Implement it. A placeholder is
+- [x] Implement it. A placeholder is
       `<[A-Za-z](?:[A-Za-z0-9 _./-]*[A-Za-z0-9])?>`. Blocked is what
       `classify_at` says.
-- [ ] Tests for the store: the last record of a `run_id` wins; a run without an
+- [x] Tests for the store: the last record of a `run_id` wins; a run without an
       end reads as `Stopped`; the output is redacted before it is cut to its last
       `STORED_OUTPUT_CHARS`, tried with a planted secret across the cut; an older
-      log reads unchanged; no model history contains a run.
-- [ ] Implement it as its own session event, like `turn_notice`.
-- [ ] The route and the payload field, with route tests.
-- [ ] `RUN_COMMAND_PARAGRAPH` beside `WORKER_HANDOFF_PARAGRAPH`, verbatim:
+      log reads unchanged.
+- [x] Implement it as its own session event, like `turn_notice`.
+- [x] Runs in the next request (requirement 9): `chat_commands::runs_for_turn`
+      gives the runs that ended and were not sent yet, and those still running.
+      They go into the repository context as items marked untrusted, the
+      whole stored output for a failed run and its last 10 lines otherwise. Tests
+      with a recorded request: in the next one, not in the one after, not in
+      another session, and a request without runs stays byte-identical.
+- [x] The route and the payload field, with route tests.
+- [x] `RUN_COMMAND_PARAGRAPH` beside `WORKER_HANDOFF_PARAGRAPH`, verbatim:
 
       > When a command is for the user to run, put it in its own fenced block whose
       > opening line is exactly ```run-command, as one line, with real values and
@@ -162,13 +170,16 @@ The session payload gains `chatCommandRuns`.
       > (a full test suite), or it needs the user (a login, a password, starting
       > the app to look at it). Run everything else you need yourself. When the
       > user asks you to do something, do it; do not hand the command back. A
-      > command that only explains something goes in an ordinary bash block.
+      > command that only explains something goes in an ordinary bash block. No
+      > command you write for the user may contain a password, key or token, or
+      > print one: read it from the Keychain, a file or a hidden prompt, straight
+      > into the program that needs it.
 
       It is sent only when the host can run such a block, so that the command
       line tool's requests stay byte-identical. It goes before the worker
       paragraphs, which a test expects last. Test both hosts, and run
       `cargo run -p eval-harness -- run --tier deterministic`.
-- [ ] `render.rs` colours `run-command` as `bash` and keeps the class
+- [x] `render.rs` colours `run-command` as `bash` and keeps the class
       `language-run-command`. Test both.
 
 Checks: `cargo nextest run -p workspace-engine chat_command`,
@@ -218,7 +229,7 @@ Checks: `cargo nextest run -p desktop-shell terminal_run`,
 ## Task 4 · The command block in the conversation (req 1, 2, 6–11, 13, 14)
 
 Files: `desktop-shell/static/{app.js,style.css}`, `desktop-shell/src/tests.rs`,
-`docs/UI_STYLE_GUIDE.md`.
+`desktop-app/src/main.rs`, `docs/UI_STYLE_GUIDE.md`.
 
 Consumes the route, the events and `chatCommandRuns`. A block belongs to a run
 when the message's task and the command's text are the same; the latest run is
@@ -240,12 +251,16 @@ shown.
       fit it when the panel first opens.
 - [ ] While `busy` is true, every **Play** is disabled with the title "The
       terminal is busy". This includes something the user started.
-- [ ] **Look at the failure**, and the same in a ⋮ menu after a success, sends
-      the command, exit code and stored output as an ordinary user message.
+- [ ] **Look at the failure**, and the same in a ⋮ menu after a success, sends "Look at why this
+      failed." (or "Look at this result.") as an ordinary user message. The engine
+      adds the run itself, so the page never sends output.
 - [ ] **+** asks first while the terminal is busy.
 - [ ] Runs go on when the user opens another session, and show their state when
       they come back or after a reload. Nothing starts by itself.
 - [ ] Without the desktop app there is only **Copy**.
+- [ ] Call `desktop_shell::enable_chat_commands()` in `desktop-app/src/main.rs`,
+      beside `enable_session_hosts` and so before any host starts. From then on
+      the model is told about `run-command` blocks and gets the runs.
 - [ ] Approval cards and activity rows (`.activity-command`) never get **Play**:
       a source test that `attachCommandBlocks` has one caller and looks only at
       code blocks in an assistant message's own text. An engine test with
@@ -266,7 +281,7 @@ Checks: `node --check crates/desktop-shell/static/app.js`, `npm run lint:web`,
       with 1, one longer than a lowered `command_timeout_secs`, a program that
       asks for input, half-typed text, and a terminal in another project. Record
       what was seen here.
-- [ ] Acceptance 9 with a live model, each of its three questions five times.
+- [ ] Acceptance 9 with a live model, each of its four questions five times.
       Record how often the mark was forgotten or used wrongly. If it is more than
       one in five, change the paragraph and repeat.
 - [ ] `docs/USER_GUIDE.md` ("Terminal", which says that commands are entered by

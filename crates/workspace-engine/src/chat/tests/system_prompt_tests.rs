@@ -112,7 +112,7 @@ fn the_skill_sentence_is_added_only_when_a_skill_is_active() {
             ..ChatTurnOptions::default()
         };
         assert_eq!(
-            system_prompt_for_session(mode, &options, false, "/bin/zsh"),
+            system_prompt_for_session(mode, &options, false, false, "/bin/zsh"),
             system_prompt(mode, true, "/bin/zsh"),
             "{mode:?}: no skill must change nothing"
         );
@@ -121,7 +121,7 @@ fn the_skill_sentence_is_added_only_when_a_skill_is_active() {
             skill: Some("code-review".to_string()),
             ..options
         };
-        let prompt = system_prompt_for_session(mode, &with_skill, false, "/bin/zsh");
+        let prompt = system_prompt_for_session(mode, &with_skill, false, false, "/bin/zsh");
         assert!(
             prompt.ends_with(crate::skills::SKILL_INSTRUCTION_PARAGRAPH),
             "{mode:?}: {prompt}"

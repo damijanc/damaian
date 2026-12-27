@@ -310,6 +310,7 @@ fn a_required_item_that_does_not_fit_is_an_error() {
         conversation_summary: None,
         external_references: &[],
         memory: &[],
+        command_runs: &[],
     });
     assert!(
         matches!(&direct, Err(ClientError::InvalidInput(message)) if message.contains(&limit.to_string())),
@@ -553,6 +554,7 @@ fn assemble_with_limit(
             conversation_summary: None,
             external_references: &[],
             memory: &[],
+            command_runs: &[],
         })
         .expect("the assembly should succeed")
 }
@@ -2915,6 +2917,7 @@ fn assemble_with_references(
             conversation_summary: None,
             external_references,
             memory: &[],
+            command_runs: &[],
         })
         .expect("the assembly should succeed")
 }

@@ -1,0 +1,580 @@
+# Spec 122 tasks
+
+**Planned:** 2026-12-27
+**Started:** not started
+
+Implementation plan for [`proposal.md`](proposal.md), whose design the owner
+approved on 2026-12-27. What exists today and the decisions D1–D21 are in
+[`context.md`](context.md).
+
+**Goal:** Damaian finds out how a project is installed, started and checked, runs
+those checks, and reports each part of the project honestly.
+
+**Approach:** the repository map learns subprojects. A collector reads declared
+facts without a model. When a task first changes a subproject, a short step gives
+the facts to the model, which proposes a setup through a tool. The engine verifies
+each command's source and stores the setup. Verification and the completion gate
+then read that setup through the declared floor that spec 109 built.
+
+## Global constraints
+
+- One task, one session (AGENTS.md). Agents do not commit or push unasked.
+- **Nothing is tested before the first change.**
+- **A setup authorises nothing.** Every command goes through the command policy,
+  each time. No task widens an allow-list or lowers a risk class.
+- **A single repository without a setup behaves as today:** its requests to the
+  model stay byte-identical, except for what Task 2 corrects and the moment a
+  setup is worked out.
+- No subproject wording appears for a single repository, also with another one
+  nested in it.
+- Text from a repository (notes, sources, commands) is data in the prompt and
+  enters the DOM through `textContent`.
+- No value from a Compose or `.env` file reaches the facts, a setup or the audit
+  log.
+- The gate and recovery read only stored state. They never collect facts, call a
+  model or store a command proposal.
+- **Nothing half-built reaches a user.** The setup step stays off, behind one
+  constant that tests can turn on, until the end of Task 8. Before that it would
+  cost a request that brings nothing, or report stopped containers as a failure.
+- **Tests never start a real container.** A fixture puts a scripted `docker` in a
+  folder of its own at the front of `PATH`.
+- Never name the owner's own projects or workspaces.
+- **Checks:** those named in each task, plus
+  `scripts/quality-gate.sh fmt node lint typos deny`,
+  `cargo clippy -p <crate> --all-targets --locked -- -D warnings` for each crate
+  touched, and `npm run specs:check`. A task that changes prompts, tools or
+  verification also runs
+  `cargo run -p eval-harness -- run --tier deterministic`. The workspace checks
+  stay with CI.
+
+## Order
+
+1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 11. Tasks 2 and 3 can swap places. Each of
+Tasks 1, 2 and 3 is useful without the later ones.
+
+- Tasks 1 to 8 do not touch `app.js`. Tasks 9 and 10 do, so neither runs beside
+  #54 Task 7, #117 Task 6, #120 Task 6, #123 Task 4 or any task of #119.
+- Task 9 needs #123 Done, for the play button, and #120 Done, for the labels in the
+  patch panel.
+- Task 3 edits `chat/prompt.rs`, as #123 Task 2 does, so it starts after that one
+  is merged.
+
+## Planning decisions
+
+The proposal left these open. They continue the numbering of `context.md`.
+
+| # | Decision | Why |
+|---|---|---|
+| D22 | The setup is worked out **after the patch is applied and before its checks run**, in a short step of its own (`setup step`). It offers only tools that read, plus `propose_setup` and `select_tests` | The engine knows then which subprojects changed. It costs a request only when a setup is missing. A tool offered from the start would cost tokens in every session and could be ignored |
+| D23 | The model names the related tests with a tool, `select_tests`. When it has not by the time the checks are due, the setup step asks once. After that the engine goes on without | The engine cannot guess which tests belong to a change in any language. Asking once keeps a model that ignores tools from blocking the task |
+| D24 | The way to run some of the tests is a command with one placeholder, `<tests>`. The engine fills it in, with each value quoted | File names suit PHPUnit, pytest and Vitest. Cargo, Gradle and .NET take test names |
+| D25 | A related run is an ordinary `CheckId` with the filled-in command | The gate, the evidence rules and the reports already work by `CheckId` |
+| D26 | Running "only the failing tests" again repeats the related command unless the failing tests can be named (Cargo today) | Parsers for other tools are part 4. The related command is already narrow |
+| D27 | Saved setups are files in the data directory, not lines in `user.conf` | A setup is nested and changes with every new measurement. A file of its own is out of reach of repository configuration and profiles |
+
+## Review focus
+
+Conditions the spec implies and that are most likely to go wrong. Each has a test
+in the task named.
+
+1. One subproject's checks pass and another one's files were never checked (Task 1).
+2. The user's own `ignore_patterns` leaves out `.git/` (Task 1).
+3. A test name or file name with a space, a quote or `$(…)` (Task 6).
+4. Damaian restarts between the setup step and the checks (Task 7).
+5. A test's output names a changed file only through its path inside the container,
+   such as `/app/src/Invoice.php` (Task 8).
+
+## Progress
+
+| Task | State | Durable result |
+|---|---|---|
+| 1 · Subprojects, and a report that says what was not checked (req 1, 2, 4, 13) | Not started | |
+| 2 · Detection runs the right command (req 18, 27) | Not started | |
+| 3 · Instructions across the project (req 3, 5, 29) | Not started | |
+| 4 · Collecting the facts (req 7, 29) | Not started | |
+| 5 · The setup, its sources and where it is kept (req 6, 9, 17, 22, 24) | Not started | |
+| 6 · The model proposes a setup and picks tests (req 8, 10, 11, 14) | Not started | |
+| 7 · A setup's checks decide (req 12–14, 26) | Not started | |
+| 8 · When a check fails or cannot run (req 14–16, 19, 20) | Not started | |
+| 9 · Labels, offers and the full suite in the conversation (req 4, 13, 14, 20, 21, 25, 28, 29) | Not started | |
+| 10 · Settings (req 14, 23) | Not started | |
+| 11 · Real projects, documentation and close-out (acceptance 10) | Not started | |
+
+## Task 1 · Subprojects, and a report that says what was not checked (req 1, 2, 4, 13)
+
+Today a change that breaks one repository reads "Verification complete" when
+another one's checks pass (`context.md` §3). This task ends that, before any setup
+exists.
+
+Files: `workspace-engine/src/{repository_map,indexer,tree_walk,verification,completion}.rs`,
+`workspace-engine/src/chat/verify.rs`,
+`workspace-engine/tests/{repository_map,verification_verdict}.rs`.
+
+Produces:
+
+```rust
+// repository_map.rs
+RootEvidence::Repository                       // a nested repository
+pub struct ProjectRoot { /* … */ pub subproject: bool }   // serde default false
+impl RepositoryMap {
+    pub fn subprojects(&self) -> Vec<&ProjectRoot>;
+    /// The subproject that holds `path`, or `None` for the parent's own files.
+    pub fn subproject_for(&self, path: &str) -> Option<&ProjectRoot>;
+}
+// verification.rs
+pub enum SubprojectState { Passed, Failed, NotChecked, NotFinished, Declined }
+pub struct SubprojectResult { pub path: String, pub files: Vec<String>, pub state: SubprojectState,
+    pub checks: Vec<CheckId> }
+// VerificationReport gains `subprojects: Vec<SubprojectResult>`, left out when empty
+```
+
+- [ ] Tests for the map: a parent without Git and three repositories gives three
+      subprojects, one of them without a manifest; a root inside one stays a root
+      and `subproject_for` names the repository; `vendor/x/.git` and one below
+      `MAX_ROOT_DEPTH` do not count; a `.git` **file** does not count; the same
+      with the user's `ignore_patterns` set to only `*.log`; the opened folder in a
+      Git work tree gives none.
+- [ ] Implement it. The walk reports each `.git` directory whether or not a pattern
+      ignores it, and never enters it. Raise `REPOSITORY_MAP_SCHEMA_VERSION`, and
+      let the fingerprint change when a `.git` directory comes or goes.
+- [ ] Tests for the report, in a parent folder: PHP and TypeScript changed and only
+      the web check passed gives `api` `NotChecked` with its files, and a headline
+      that does not say "Verification complete" but "Checked in part: web passed,
+      api was not checked"; one failed check makes the task not done and names its
+      subproject; documentation alone is not listed; one touched subproject is
+      named once; the parent's own files are listed under the parent folder's name;
+      a single repository renders exactly as before.
+- [ ] Implement it in `VerificationReport::build`, `summary` and `render`, with
+      `subproject_for` on each changed file and each check's directory. "Not checked"
+      is not a `CompletionReason`: it does not hold the task back.
+- [ ] A report stored before this task still loads.
+
+Checks: `cargo nextest run -p workspace-engine -E 'test(/subproject/) + binary(repository_map) + binary(verification_verdict) + binary(verification_loop)'`.
+
+## Task 2 · Detection runs the right command (req 18, 27)
+
+Files: `workspace-engine/src/{command_policy,repository_map}.rs`.
+
+- [ ] Tests, then `detect_in`: `pnpm-lock.yaml`, `yarn.lock` and `bun.lock` or
+      `bun.lockb` give `pnpm run test`, `yarn run test` and `bun run test`; no lock
+      file means npm; the lock file nearest above the package counts, up to the
+      opened folder or the subproject. `gradlew` and `mvnw`, looked for the same
+      way, give `./gradlew test` and `./mvnw test`, or the relative path to them.
+      `build.gradle.kts` joins `PROJECT_MANIFESTS`.
+- [ ] `restricted_to` drops `npm test` beside `npm run test` by the name
+      `test-shortcut`, as today. The other managers get no shortcut.
+- [ ] `bower_components` joins `VENDOR_DIRECTORIES`.
+- [ ] Tests, then network marks for: `composer install|update|require`,
+      `cargo add|install|fetch|update`, `bundle install|update`, `gem install`,
+      `dotnet restore|add`, `go get|install`, `go mod download`, `npm ci`,
+      `yarn` alone, `pnpm i`, `bun install|add`, and `pip3 install`. They name the
+      program in command position with `runs_program`, so `echo composer install`
+      is not marked and `cd api && composer install` is. Nothing marked today loses
+      its mark.
+- [ ] Check that a mark only adds a question: for every command above, the risk is
+      the same as before or higher.
+
+Checks: `cargo nextest run -p workspace-engine -E 'test(/detect|network|manifest/) + binary(/command_rule/)'`.
+
+## Task 3 · Instructions across the project (req 3, 5, 29)
+
+Files: `workspace-engine/src/{context_manager,repository_map}.rs`,
+`workspace-engine/src/chat/prompt.rs`, `workspace-engine/tests/context_assembly.rs`.
+
+- [ ] Tests on the assembled context of a parent with an `AGENTS.md` and three
+      repositories, two of them with one: every subproject's path is present; the
+      opening of each `AGENTS.md` is there, at most 1,200 characters, cut at a
+      line; the parent's file comes first and whole; a file already collected in
+      full is not repeated as an opening; with a small budget the openings go
+      first, then nothing else changes; with 14 subprojects all paths fit; an
+      `AGENTS.md` on a restricted path is neither read nor quoted.
+- [ ] Implement the openings as a context item of their own, `SubprojectOverview`,
+      in the `Instructions` category, ranked below every `AgentInstruction`.
+- [ ] `SUBPROJECTS_PARAGRAPH` in the system prompt, only with subprojects:
+
+      > The opened folder holds several repositories, listed as subprojects. The
+      > user sees one project: never ask them to choose one unless you cannot tell
+      > which they mean. Work out which subprojects the task concerns and name them
+      > in the plan. Before changing one, read its AGENTS.md in full, and that of
+      > any other whose opening bears on the task. Follow any order they give for
+      > work across repositories. A subproject's own rules apply only to files
+      > inside it; the parent folder's AGENTS.md applies to all of them.
+
+- [ ] Acceptance 5: a single repository's request is byte-identical, also with a
+      repository nested in it.
+- [ ] An eval scenario `subproject_order.toml` with a fixture `several-repositories`
+      (an API contract, a PHP backend, a TypeScript client; Tasks 7 and 8 use it
+      too): the parent's `AGENTS.md` and the order it gives are in the request.
+
+Checks: `cargo nextest run -p workspace-engine -E 'binary(context_assembly) + test(/subproject|system_prompt/)'`.
+
+## Task 4 · Collecting the facts (req 7, 29)
+
+Files: create `workspace-engine/src/project_facts.rs` and
+`workspace-engine/tests/project_facts.rs`; modify `workspace-engine/src/lib.rs`.
+
+Produces:
+
+```rust
+pub enum FactKind { Script, Target, ComposeService, CiCommand, Wrapper, LockFile, Manifest, DocumentedCommand }
+pub struct ProjectFact {
+    pub kind: FactKind,
+    pub source: String,            // path inside the opened folder
+    pub directory: String,         // where the command runs, "" for the root
+    pub name: String,              // script, target or service name
+    pub detail: String,            // recipe, script text or build folder, redacted
+}
+pub struct ProjectFacts { pub subproject: String, pub facts: Vec<ProjectFact>, pub cut: Vec<String> }
+pub fn collect_facts(root: &Path, map: &RepositoryMap, subproject: &str, scanner: &SecretScanner,
+    policy: &PathPolicy) -> ProjectFacts;
+impl ProjectFacts { pub fn render_for_model(&self, max_tokens: usize) -> String; }
+```
+
+Limits: 60 files, 256 KiB for one file, 2 MiB together, two seconds. What was cut
+off is named in `cut` and in the rendered text.
+
+- [ ] One fixture per language with its expected facts (acceptance 9): PHP,
+      TypeScript, JavaScript, Python, Java, Kotlin, C#, Rust and Go. New manifests
+      here are `composer.json`, `*.csproj`, `*.sln`, `requirements.txt`, `setup.cfg`
+      and `tox.ini`. They are facts only: they do not make a directory a root.
+- [ ] Readers for: scripts in `package.json` and `composer.json`; `Makefile` and
+      `justfile` targets with their recipes; Compose files, giving service names,
+      build folders and the file; `run:` lines of GitHub workflows and `script:`
+      lines of `.gitlab-ci.yml`; lock files; `gradlew` and `mvnw`; and commands in
+      code blocks of `README.md`, `CONTRIBUTING.md` and `AGENTS.md`.
+- [ ] No YAML library: Compose and CI files need a few keys by indentation. A file
+      that does not fit that shape gives its name and no more, and the model can
+      read it.
+- [ ] **Which files:** the subproject's; the files of the parent folder and its
+      `docs/`; and the Compose files, `Makefile` and `justfile` of sibling
+      subprojects, each with its own source. So a backend's facts include both its
+      own Compose file and the sibling that really runs it (acceptance 4).
+- [ ] Safety tests: a planted secret in a recipe is removed; no value from
+      `environment:`, `env_file:` or `.env` appears, also not in `Debug` output; a
+      restricted file is not opened; a link that leaves the opened folder is not
+      followed; an endless line and invalid UTF-8 do no harm.
+
+Checks: `cargo nextest run -p workspace-engine -E 'binary(project_facts) + test(/project_facts/)'`.
+
+## Task 5 · The setup, its sources and where it is kept (req 6, 9, 17, 22, 24)
+
+Files: create `workspace-engine/src/project_setup.rs` and
+`workspace-engine/tests/project_setup.rs`; modify
+`workspace-engine/src/{lib,session,data_schema,validation}.rs`.
+
+Produces:
+
+```rust
+pub enum SetupPart { Install, Start, Check, RelatedTests }
+pub enum CheckKind { Tests, Lint, Types, Build }
+pub enum RunsIn { Mac, Docker { service: Option<String> } }
+pub enum CommandOrigin { Declared, Combined, Suggested, User }
+pub struct SetupCommand {
+    pub part: SetupPart,
+    pub kind: Option<CheckKind>,        // for Check and RelatedTests
+    pub command: String,                // RelatedTests holds `<tests>` once
+    pub directory: String,
+    pub covers: Vec<String>,            // globs inside `directory`; empty means all
+    pub runs_in: RunsIn,
+    pub sources: Vec<String>,
+    pub origin: CommandOrigin,          // set by the engine, never by the model
+}
+pub struct ProjectSetup { pub subproject: String, pub commands: Vec<SetupCommand>, pub notes: Vec<String>,
+    pub source_hashes: BTreeMap<String, String> }
+pub fn verify_sources(root: &Path, facts: &ProjectFacts, setup: ProjectSetup) -> Result<ProjectSetup>;
+
+pub struct CommandHistory { pub passed_once: bool, pub last_full_ms: Option<u64> }
+pub struct SetupStore;                  // <data_dir>/setups/<repository_id>.json
+impl SetupStore {
+    pub fn saved(&self, repository_id: &str) -> Result<Vec<ProjectSetup>>;
+    pub fn save(&self, repository_id: &str, setup: &ProjectSetup) -> Result<()>;
+    pub fn remove(&self, repository_id: &str, subproject: &str) -> Result<()>;
+    pub fn history(&self, repository_id: &str, check: &CheckId) -> Result<CommandHistory>;
+    pub fn record_run(&self, repository_id: &str, check: &CheckId, passed: bool, full_ms: Option<u64>) -> Result<()>;
+}
+// session.rs: the setup in force for a session, as events
+pub fn append_project_setup(&self, session_id: &str, setup: &ProjectSetup) -> Result<()>;
+pub fn append_setup_declined(&self, session_id: &str, subproject: &str) -> Result<()>;
+/// The session's own setup, else the saved one.
+pub fn setup_in_force(&self, session_id: &str, store: &SetupStore, subproject: &str) -> Result<Option<ProjectSetup>>;
+```
+
+- [ ] Tests for `verify_sources`: a script, a target and a command that is in the
+      named file are `Declared`; `docker compose exec backend vendor/bin/phpunit`
+      from a Compose service and a `composer.json` script is `Combined` and names
+      both; a command that is not in the file named is `Suggested` (acceptance 6),
+      also when the model says otherwise; a source outside the opened folder is
+      refused; so is a directory outside it.
+- [ ] Bounds with tests: 20 commands, 1,000 characters each, 10 notes of 300
+      characters. More is refused with a message the model can act on. A command
+      with a line break, or with a credential the scanner finds, is refused.
+- [ ] The store: written with a temporary file and a rename, redacted, and readable
+      by an older Damaian as "no setup". History is kept for a command that is not
+      saved only in the session.
+- [ ] **Remembered without asking** when every command is `Declared` and its source
+      is an `AGENTS.md`, the parent's included. One `turn_notice`: "Damaian will
+      use the checks from AGENTS.md for `api`."
+- [ ] **Change:** `source_hashes` finds a changed source. A command it still
+      supports stays. One it no longer does is dropped, so the next task works it
+      out again. A `User` command stays, with a notice.
+- [ ] Trust tests (acceptance 8): a `setups` key or file in a repository or a
+      profile changes nothing; a saved command that the policy blocks is still
+      blocked; approving a `make` target shows "Runs in Docker" on the card when the
+      setup says so, through the proposal's reasons.
+
+Checks: `cargo nextest run -p workspace-engine -E 'binary(project_setup) + binary(data_schema) + test(/project_setup/)'`.
+
+## Task 6 · The model proposes a setup and picks tests (req 8, 10, 11, 14)
+
+Files: create `workspace-engine/src/chat/setup_step.rs`; modify
+`workspace-engine/src/chat/{mod,verify,tool_definitions,tool_decoding,tool_offer,dispatch,tools,actions,prompt}.rs`,
+`workspace-engine/src/{mode,session}.rs`; create `workspace-engine/tests/setup_step.rs`.
+
+Consumes Tasks 4 and 5. Produces the tools `propose_setup` (one subproject's
+commands, notes and sources, without `origin`) and `select_tests`
+(`{ subproject, tests: [string] }`, at most 50), the session event
+`TestsSelected { task_id, subproject, tests }`, and:
+
+```rust
+/// Works out what is missing for the touched subprojects before their checks run.
+fn run_setup_step(&self, repository_root: &Path, session: &Session, task: &Task, touched: &[String],
+    model_adapter: &mut dyn ModelAdapter, sink: &mut TurnSink<'_>) -> Result<()>;
+/// `None` when a value cannot be passed safely.
+pub fn fill_related(command: &str, tests: &[String]) -> Option<String>;
+```
+
+- [ ] Tests for `fill_related`: a plain path stays as it is; a space or a quote is
+      quoted; `$(…)`, a backtick or a line break inside a value cannot run; a value
+      that starts with `-` is refused; no tests gives `None`.
+- [ ] Tests for when the step runs, with recorded requests: after the first applied
+      patch in a subproject without a setup, before its checks; for each touched
+      subproject once; not for a question, an opened project, documentation alone,
+      or a subproject that has a setup and tests; not in Ask, Plan or Review mode; not
+      again in the session after the model proposed nothing.
+- [ ] Implement it with the ordinary turn loop and a `ToolOffer` limited to reading,
+      searching and the two tools, at most six rounds, inside the task's token
+      budget and stoppable. A call that would ask the user is refused with "Not
+      available while working out the setup". The step adds one activity row,
+      "Working out how `api` is checked", and no message.
+- [ ] Its prompt gives the facts of Task 4, the changed files and these rules:
+      prefer what the project declares; name the source file of each command; say
+      which files a check covers when languages share a directory; say Docker when
+      the command ends up in a container; use no command you cannot find a reason
+      for; leave out what is unknown.
+- [ ] Outside that step, `select_tests` is offered only when a setup with related
+      tests is in force, and the setup's lines join the repository context (at most
+      400 tokens for one subproject, notes included), marked as data.
+- [ ] A saved setup and no selected tests: the step asks once for tests only. Tests
+      the task itself wrote or changed count as selected when the setup's `covers`
+      matches them.
+- [ ] A model without tool calls gets no step and today's detection.
+- [ ] A restart during the step runs it again and loses nothing.
+
+Checks: `cargo nextest run -p workspace-engine -E 'binary(setup_step) + test(/setup_step|fill_related|tool_list/)'`,
+and the deterministic eval tier.
+
+## Task 7 · A setup's checks decide (req 12–14, 26)
+
+Files: `workspace-engine/src/{verification,completion,config,workspace_engine,recovery,worker_progress}.rs`,
+`workspace-engine/src/chat/verify.rs`, `docs/CONFIGURATION.md`;
+create `workspace-engine/tests/setup_checks.rs`.
+
+Produces:
+
+```rust
+pub struct SetupCheck { pub check: CheckId, pub kind: CheckKind, pub scope: CheckScope,
+    pub covers: Vec<String>, pub asks_every_time: bool }
+pub enum CheckScope { Related, Full }
+// DeclaredFloor gains `setup_checks: Vec<SetupCheck>`; DeclaredSource gains `Setup`
+/// What the engine runs by itself, and what it only offers.
+pub fn plan_setup_checks(setup: &ProjectSetup, changed: &[String], tests: &[String],
+    history: &dyn Fn(&CheckId) -> CommandHistory, quick_limit_ms: u64) -> (Vec<SetupCheck>, Vec<OfferedCheck>);
+pub struct OfferedCheck { pub check: CheckId, pub last_ms: Option<u64> }
+```
+
+Config: `quick_check_secs`, default 120, allowed 0 to 3600, user and admin only.
+
+- [ ] A table test for `plan_setup_checks`: related tests selected → related runs,
+      full suite offered; full suite last took 120 s → it runs and the related run is
+      left out; 121 s or never run → offered; lint never run → runs; lint last took
+      121 s → offered; no way to run some tests → only the full suite, by the same
+      rule; `quick_check_secs = 0` → no full suite by itself.
+- [ ] Tests for files: PHP and TypeScript in one directory with `covers`
+      (acceptance 11); a file no setup check covers keeps its detected checks;
+      **Project checks** and an approved plan's checks still apply.
+- [ ] Implement it: `floor_checks_with_declared`, `propose_completion_checks` and
+      `propose_scoped_checks` leave out detected checks for the files a setup
+      covers. One function decides it for all three.
+- [ ] A check that asks every time runs at completion and after a repair, not after
+      each patch. That is any Docker check, and any check when the opened folder
+      is not in a Git work tree.
+- [ ] The gate and recovery read the setup in force and the selected tests from
+      storage, beside `with_project_checks`. Test: settle after a restart gives the
+      same required set.
+- [ ] A full suite that was not run is never a `CompletionReason`. The report
+      carries `offered: Vec<OfferedCheck>`, and the text says "The full test suite
+      was not run" with the command. After a related run it never says that all
+      tests passed.
+- [ ] Every finished run records its history. A related run does not set
+      `last_full_ms`. A stopped or timed-out run records nothing and reads "not
+      finished".
+- [ ] **Workers:** a worker uses the setup of the project it was started from,
+      found through its worker record, without its Docker checks. Its report says
+      "Left out: runs in Docker, which uses the main checkout".
+- [ ] Acceptance 3 with the `several-repositories` fixture: one subproject touched
+      runs only its checks; all three touched reports each, in order; the backend
+      failing leaves the task not done.
+
+Checks: `cargo nextest run -p workspace-engine -E 'binary(setup_checks) + binary(verification_loop) + binary(completion_settlement) + binary(crash_recovery) + test(/floor|config_reference/)'`,
+and the deterministic eval tier.
+
+## Task 8 · When a check fails or cannot run (req 14–16, 19, 20)
+
+Files: create `workspace-engine/src/check_failure.rs`; modify
+`workspace-engine/src/{verification,provenance,command_runner}.rs`,
+`workspace-engine/src/chat/{verify,pending,repair}.rs`; create
+`workspace-engine/tests/setup_failures.rs`.
+
+Produces:
+
+```rust
+pub enum FailureStep {
+    Prepare { commands: Vec<SetupCommand> },    // offer Install and Start, then run again
+    RunAgain,
+    Unreliable,                                 // passed the second time
+    Repair { files: Vec<String> },              // the output names a changed file
+    AskUser,                                    // Try to fix, or Leave them
+}
+pub fn next_step(run: &FailedRun, history: &CommandHistory, prepared: bool, ran_again: bool) -> FailureStep;
+/// Changed files that the output names, also through a container's path.
+pub fn named_changed_files(output: &str, changed: &[String]) -> Vec<String>;
+pub struct MissingTool { pub program: String, pub hint: Option<String> }
+```
+
+- [ ] A table test for `next_step`, one row for each row of requirement 14's table
+      and for: never passed before and Start not run → `Prepare`; prepared and still
+      failing → `RunAgain`; a stopped run → neither passed nor failed. A baseline of
+      spec 102, where one exists, is asked first.
+- [ ] Tests for `named_changed_files`: `src/Invoice.php:42`, `/app/src/Invoice.php`
+      and `./src/Invoice.php` name `api/src/Invoice.php`; `Invoice.php` alone does
+      only when no other project file has that name; `OtherInvoice.php` does not.
+- [ ] `Prepare` uses the check card (`pause_for_check_batch`) with the title "The
+      checks may need something first" and the setup's commands with their sources.
+      Declining goes on without that check. Each command is offered once a session.
+- [ ] `UnavailableInfrastructure` for a live check: only when the setup says Docker
+      and the output holds Docker's or Compose's own message. Extend
+      `docker_diagnostic` to be asked by setup, so a `make` target gets it too, and
+      add "service … is not running". Then Start is offered, also when the check
+      has passed before.
+- [ ] A Docker check that is stopped or times out says "Tests may still be running
+      in the container", with the service name when it is known.
+- [ ] `Repair` is one exception in `provenance::repair_targets`, for a setup check
+      without a baseline whose second run also failed and named a changed file.
+      Every other unknown failure stays without a repair.
+- [ ] `AskUser` settles the task as not done, with two engine-owned actions,
+      `TryToFix` (runs `run_repair_turn` once) and `LeaveFailing` (records the choice, so
+      the gate accepts that failure as it accepts one that existed before). Reload
+      keeps both.
+- [ ] Exit code 127, or `MissingExecutable`: "`composer` is not installed", with
+      `brew install composer`. A small table: php, composer, node, pnpm, yarn, bun,
+      python3, java, gradle, maven, dotnet, go, docker. Another program is named
+      without a hint.
+- [ ] No tests: a setup without a `Tests` check runs its best other check and says
+      "No test covers this change".
+- [ ] Acceptance 1, 2 and 7 with a scripted `docker`, `pnpm` and `composer`,
+      stopped containers and missing dependencies included. No wording says that
+      the change failed when a check could not run.
+- [ ] Acceptance 4 and 13 as eval scenarios, `misleading_compose_file.toml` and
+      `instructions_above.toml`: the setup uses the sibling's `Makefile` target, and
+      a check named only in the parent's `AGENTS.md` runs with that file as its
+      source.
+- [ ] Turn the setup step on.
+
+Checks: `cargo nextest run -p workspace-engine -E 'binary(setup_failures) + binary(/repair_/) + test(/check_failure|docker/)'`,
+and the deterministic eval tier.
+
+## Task 9 · Labels, offers and the full suite in the conversation (req 4, 13, 14, 20, 21, 25, 28, 29)
+
+Needs #120 and #123 Done.
+
+Files: `desktop-shell/static/{app.js,style.css}`,
+`desktop-shell/src/{routes,lib,desktop_api,session_api,terminal_runs}.rs`, `desktop-shell/src/tests.rs`,
+`workspace-engine/src/chat/{setup_step,verify}.rs`, `docs/UI_STYLE_GUIDE.md`.
+
+Produces `POST /api/project-setup/save`, `/dismiss` and `/draft-instructions`, each
+with `repo`, `session` and `subproject`, and `taskOffers` in the session payload:
+`{ kind: "saveSetup" | "draftInstructions" | "writeTest", subproject }`.
+
+- [ ] One line for each touched subproject in the report, from
+      `report.subprojects`. With one touched, its name appears once. The page
+      decides nothing: every word comes from the engine.
+- [ ] Changed files and plan steps carry the subproject's name in the patch panel
+      and the plan. A file of the parent folder carries the parent's name, and,
+      without Git there, "Git cannot undo this change".
+- [ ] The approval card of a setup command shows its source and "Runs in Docker".
+      A `Suggested` one reads "Suggested by the model, not found in the project".
+- [ ] **The full suite** is a command block of #123 in the report, with "Last run:
+      47 min" when known, and a copy button. When its run ends, the engine records
+      the duration, and the result counts as a check only if no file changed
+      meanwhile. It starts no model call. Test acceptance 12: a run longer than
+      `command_timeout_secs` ends as passed, and the task was complete before it.
+- [ ] **Save** and **Not now**, once a session, after a task whose setup check
+      passed. After **Save**, the offer to draft an `AGENTS.md`, unless the
+      subproject has one or the parent's names its path or directory name. The
+      draft is an ordinary task that ends in a patch.
+- [ ] The offer to write a test, when no test covered the change.
+- [ ] No offer blocks: typing a message works, and leaves the offer in place.
+      Reload shows the same state.
+- [ ] Look at it with `serves_the_ui_for_manual_inspection` on its own port and data
+      directory, stopped by PID: one repository, three repositories, a narrow
+      window, keyboard only.
+
+Checks: `node --check crates/desktop-shell/static/app.js`, `npm run lint:web`,
+`cargo nextest run -p desktop-shell -E 'test(/project_setup|task_offer|app_js/)'`.
+
+## Task 10 · Settings (req 14, 23)
+
+Files: `desktop-shell/static/{app.js,index.html,style.css}`,
+`desktop-shell/src/{routes,lib,config_api}.rs`, `damaian-cli/src/main.rs`.
+
+Produces `GET /api/project-setup?repo=` and `POST /api/project-setup` (one
+subproject's setup, or its removal), and `damaian project-setup <repo>`, which
+prints the setups, their sources and whether each command has worked.
+
+- [ ] **Settings › General › Project setup**, above **Project checks**: for each
+      subproject its commands, where each runs, its source, and "Worked here" or "Not
+      run yet". **Edit** and **Remove**. Without a setup: "Damaian works this out
+      the first time it changes this project."
+- [ ] An edited command becomes `User` and keeps its place when a new proposal
+      comes. The route validates it like a proposal: same bounds, same refusals.
+- [ ] "Run the full test suite by itself when it takes at most … minutes" for
+      `quick_check_secs`.
+- [ ] Route tests, with a repository that is not the one selected, a directory
+      outside the project, and a blocked command, which is stored and still
+      blocked when it would run.
+
+Checks: `npm run lint:web`, `cargo nextest run -p desktop-shell project_setup`,
+`cargo nextest run -p damaian-cli project_setup`.
+
+## Task 11 · Real projects, documentation and close-out (acceptance 10)
+
+- [ ] With the owner's OK and key, and in copies with a data directory of their own:
+      one public PHP project that uses Docker and one public TypeScript project.
+      Ask before downloading either. Each gets one small change. Record here: the
+      proposed setup, whether each source was right, what ran, tokens for the
+      setup step, and what went wrong.
+- [ ] The owner's own multi-repository workspace, by the owner or beside them.
+      Record only what a reader needs, without names.
+- [ ] Repeat what `context.md` §3 found with the small made-up workspace. Each
+      "Does not" that this spec covers now works.
+- [ ] Check every acceptance criterion against a named test or a recorded run.
+- [ ] `docs/USER_GUIDE.md`: several repositories in one folder, how Damaian finds a
+      project's checks, related tests and the full suite, saving a setup.
+      `docs/TROUBLESHOOTING.md`: containers not running, a missing tool, "not
+      checked", an unreliable test. `SECURITY.md`: a setup authorises nothing and a
+      repository cannot write one. Say which languages were tried with a real
+      project, and call no other one supported.
+- [ ] `CHANGELOG.md`: remove the Unreleased item. Status line, README row, "What to
+      build next", header dates, this table, and every `Depends on:` that names
+      this spec.
+- [ ] After CI passes, record the gate result.

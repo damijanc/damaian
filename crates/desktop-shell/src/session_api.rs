@@ -195,6 +195,12 @@ pub(crate) fn handle_session(stream: &mut dyn Write, request: &Request) -> Resul
         .session_store
         .read_turn_notices(&session_id)
         .map_err(|error| error.to_string())?;
+    // Spec 123: what the user ran from this conversation, so each block shows
+    // its result again.
+    let chat_command_runs = engine
+        .session_store
+        .read_chat_command_runs(&session_id)
+        .map_err(|error| error.to_string())?;
     // The skill the user chose for a task that is still open, for the composer's
     // chip (spec 118 §5.4). One the model loaded was nobody's choice.
     let open_task = task_control
@@ -216,7 +222,7 @@ pub(crate) fn handle_session(stream: &mut dyn Write, request: &Request) -> Resul
         200,
         "application/json",
         &format!(
-            "{{\"session\":{},\"messages\":[{}],\"tasks\":[{}],\"conversationView\":{},\"contextState\":{{\"pins\":{},\"restrictedPaths\":{}}},\"verification\":{},\"taskControl\":{},\"workerReturns\":{},\"patches\":{},\"turnNotices\":{},\"activeSkill\":{}}}",
+            "{{\"session\":{},\"messages\":[{}],\"tasks\":[{}],\"conversationView\":{},\"contextState\":{{\"pins\":{},\"restrictedPaths\":{}}},\"verification\":{},\"taskControl\":{},\"workerReturns\":{},\"patches\":{},\"turnNotices\":{},\"chatCommandRuns\":{},\"activeSkill\":{}}}",
             session_json(&session, engine.session_store.session_mode(&session.id)),
             messages_json(&messages, &question_states),
             task_states_json_with_outcomes(
@@ -239,6 +245,7 @@ pub(crate) fn handle_session(stream: &mut dyn Write, request: &Request) -> Resul
             worker_returns_json(&engine, &worker_returns),
             serde_json::to_string(&patches).unwrap_or_else(|_| "[]".to_string()),
             serde_json::to_string(&turn_notices).unwrap_or_else(|_| "[]".to_string()),
+            serde_json::to_string(&chat_command_runs).unwrap_or_else(|_| "[]".to_string()),
             serde_json::json!(active_skill)
         ),
     )

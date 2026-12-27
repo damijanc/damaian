@@ -2,6 +2,7 @@
 //! provider keys, permission profiles, repository config, hooks and MCP.
 
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) fn handle_config(stream: &mut dyn Write, request: &Request) -> Result<(), String> {
     let repo = request.param("repo");
@@ -619,10 +620,28 @@ fn mcp_token_resolver() -> McpTokenResolver {
     McpTokenResolver::new(resolve_mcp_token)
 }
 
+static CHAT_COMMANDS: AtomicBool = AtomicBool::new(false);
+
+/// Says that this process belongs to an app that can run a chat command in its
+/// terminal (spec 123): the model is told about `run-command` blocks, and the
+/// user's next message carries what they ran. Called once at start, before any
+/// host starts, because the hosts and workers learn it from the handover. The
+/// shell in a browser never calls it.
+pub fn enable_chat_commands() {
+    CHAT_COMMANDS.store(true, Ordering::Relaxed);
+}
+
+pub(crate) fn chat_commands_enabled() -> bool {
+    CHAT_COMMANDS.load(Ordering::Relaxed)
+}
+
 pub(crate) fn configure_chat_integrations(engine: &mut WorkspaceEngine) {
     engine
         .chat_orchestrator
         .set_mcp_token_resolver(mcp_token_resolver());
+    if chat_commands_enabled() {
+        engine.chat_orchestrator.enable_chat_commands();
+    }
     // The model's `propose_pull_request` prepares through the same delivery
     // engine the routes use; under test it gets the routes' fake-or-missing
     // `gh`, so no shell test can reach the real one.

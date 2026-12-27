@@ -48,6 +48,7 @@ pub(crate) enum Route {
     PullRequestProposalSettled,
     MergePreparation,
     TerminalCwd,
+    ChatCommands,
     TerminalRun,
     Sessions,
     SessionSearch,
@@ -233,6 +234,7 @@ pub(crate) const ROUTES: &[(&str, &str, Route)] = &[
     ("GET", "/api/merge-preparation", Route::MergePreparation),
     ("GET", "/api/terminal-cwd", Route::TerminalCwd),
     ("POST", "/api/terminal-run", Route::TerminalRun),
+    ("POST", "/api/chat-commands", Route::ChatCommands),
     ("GET", "/api/sessions", Route::Sessions),
     ("GET", "/api/session-search", Route::SessionSearch),
     ("GET", "/api/session-export", Route::SessionExport),
@@ -536,6 +538,8 @@ impl Route {
             | Route::PullRequest
             | Route::MergePreparation
             | Route::TerminalCwd
+            // Spec 123: says which commands may get a Play button. Runs none.
+            | Route::ChatCommands
             | Route::TerminalRun
             | Route::Sessions
             | Route::SessionSearch

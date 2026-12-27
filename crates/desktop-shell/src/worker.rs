@@ -74,7 +74,14 @@ fn run_worker(args: &[String]) -> Result<(), String> {
         data_dir,
     } = parse_worker_args(args)?;
     refuse_terminal_stdin(std::io::stdin().is_terminal())?;
-    let Handover { api_key, token } = read_handover(&mut std::io::stdin().lock())?;
+    let Handover {
+        api_key,
+        token,
+        chat_commands,
+    } = read_handover(&mut std::io::stdin().lock())?;
+    if chat_commands {
+        crate::enable_chat_commands();
+    }
     let (config, _) = load_worker_config(&data_dir, None)?;
     let (registry, audit) =
         ProcessRegistry::open_with_audit(&config).map_err(|error| error.to_string())?;

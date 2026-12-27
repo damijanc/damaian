@@ -1,11 +1,13 @@
 use super::*;
 
-/// `system_prompt` plus the handoff paragraph when the session is offered
-/// handoffs. `system_prompt` itself never changes, which is how the setting
-/// being off stays byte-for-byte off (spec 57 requirement 1).
+/// `system_prompt` plus the paragraphs for what the host and the session can
+/// do: run a command with one click (spec 123), and hand work off.
+/// `system_prompt` itself never changes, which is how either being off stays
+/// byte-for-byte off (spec 57 requirement 1, spec 123 requirement 13).
 pub(super) fn system_prompt_for_session(
     mode: SessionMode,
     options: &ChatTurnOptions,
+    can_run_commands: bool,
     offer_handoffs: bool,
     shell: &str,
 ) -> String {
@@ -20,6 +22,10 @@ pub(super) fn system_prompt_for_session(
     if options.skill.is_some() {
         prompt.push_str("\n\n");
         prompt.push_str(crate::skills::SKILL_INSTRUCTION_PARAGRAPH);
+    }
+    if can_run_commands {
+        prompt.push_str("\n\n");
+        prompt.push_str(RUN_COMMAND_PARAGRAPH);
     }
     if offer_handoffs {
         format!("{prompt}\n\n{WORKTREE_TASK_PARAGRAPH}\n\n{WORKER_HANDOFF_PARAGRAPH}")

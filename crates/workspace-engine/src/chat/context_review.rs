@@ -17,6 +17,7 @@ impl ChatOrchestrator {
         conversation: PromptConversation,
         summary: Option<ConversationSummary>,
         recalled_memory: Vec<RecalledMemory>,
+        chat_command_runs: Vec<String>,
         messages: Vec<ModelMessage>,
         turn_notes: TurnNotesState,
         turn_options: ChatTurnOptions,
@@ -63,6 +64,7 @@ impl ChatOrchestrator {
                 summary,
                 summary_removed: false,
                 recalled_memory,
+                chat_command_runs,
             }),
         })?;
         self.note_pending_approvals(
@@ -315,6 +317,11 @@ impl ChatOrchestrator {
         // manifest rows, so neither is recorded.
         self.record_memory_recall(&plan.manifest, &recalled_memory)?;
         self.record_images_included(&pending.session.id, &task.id, &pending.turn_options.images)?;
+        self.session_store.append_chat_command_runs_sent(
+            &pending.session.id,
+            &task.id,
+            &review.chat_command_runs,
+        )?;
 
         let verification_turn = pending.turn_options.verification_turn;
         let segment_pause = pending.segment.clone();

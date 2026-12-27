@@ -55,6 +55,34 @@ several. It was read, not run.
   specs, then backend, then web client. That file is on no other repository's
   path, so today it is not loaded while the backend is being changed.
 
+### What a small made-up workspace showed
+
+Run on 2026-12-27 with a current build and a stand-in model that recorded each
+request. The parent folder was not in Git. It held an `AGENTS.md`, `docs/`, and
+three repositories: an API contract, a PHP backend and a TypeScript client.
+
+**Works today**
+
+- The parent's `AGENTS.md`, the matching document and the `AGENTS.md` of each
+  repository whose files were collected all reach the model, the parent's first.
+- One patch across all three repositories and the parent's `docs/` applies.
+- A command with a directory, such as `git status` in the backend, runs there.
+
+**Does not**
+
+- **A broken repository can go unmentioned.** A change broke the backend's own
+  test and left the client's passing. The report said "Verification complete: 1
+  check passed". It listed the backend's file as changed, but not that nothing
+  had checked it. `composer.json`, the `Makefile` and the parent's `AGENTS.md`
+  all named the backend's test. The stand-in model did not run it, as a real one
+  might have, but the engine did not notice either. Requirement 13 answers this.
+- **`read_git_status` returns an empty text** for the parent folder instead of an
+  error, so the model can read it as "nothing changed". The diff and log tools
+  do report an error.
+- The backend's `final class` and its `public function` are not found as symbols.
+- A worker cannot start from the parent, because `create_worker_worktree` needs
+  the top of a repository. This was read in the code, not run.
+
 ## 4. A second workspace: following a feature
 
 A second folder of the owner's holds 14 repositories in PHP, JavaScript,
@@ -120,6 +148,7 @@ shared with a session opened on one of the repositories inside.
 | D19 | A failure is run again before anyone acts on it, and repaired without asking only when it names a changed file | Proposed, shown to the owner | It sorts out unreliable tests cheaply. A wrong repair still costs little, because the user reviews it |
 | D16 | A subproject with no check does not hold the task back | Builder's call | Otherwise a change that also touches a documentation or deployment repository could never finish |
 | D17 | Workers leave Docker checks out | Builder's call | The containers have the main checkout mounted |
+| D21 | Instructions and documentation beside the repositories count when the parent folder is opened, and only then | Owner, 2026-12-27; the details are proposed | Tried the same day with a made-up workspace: with the parent open, its `AGENTS.md` and a matching document were already used. With one repository open, neither was, and the owner does not want that case covered |
 
 ## 6. What was not checked
 

@@ -2,6 +2,7 @@
 //! browser, and markdown rendering with file links.
 
 use super::*;
+use workspace_engine::Playable;
 
 pub(crate) fn handle_terminal_cwd(stream: &mut dyn Write, request: &Request) -> Result<(), String> {
     let repo = request.param("repo").unwrap_or_default();
@@ -32,6 +33,52 @@ pub(crate) fn handle_terminal_run(stream: &mut dyn Write, request: &Request) -> 
             escape_json(&result.stdout),
             escape_json(&result.stderr)
         ),
+    )
+}
+
+/// Which of a chat's commands may get a Play button (spec 123 requirement 2),
+/// one answer for each and in the same order. The answer is only for drawing
+/// the button: the click asks the engine again.
+pub(crate) fn handle_chat_commands(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let repo = required_form(&form, "repo")?;
+    let Ok(commands) = serde_json::from_str::<Vec<String>>(&required_form(&form, "commands")?)
+    else {
+        return write_response(
+            stream,
+            request,
+            400,
+            "application/json",
+            &json_error("commands must be a JSON array of strings"),
+        );
+    };
+    let folder = validate_working_folder(&repo)?;
+    let engine = engine_for_repo(&repo)?;
+    let answers = commands
+        .iter()
+        .map(|command| {
+            let answer = workspace_engine::playable(
+                &engine.command_policy,
+                &engine.scanner,
+                command,
+                &folder,
+            );
+            let (playable, reason) = match answer {
+                Playable::Yes => (true, None),
+                Playable::No { reason } => (false, reason),
+            };
+            serde_json::json!({"playable": playable, "reason": reason})
+        })
+        .collect::<Vec<_>>();
+    write_response(
+        stream,
+        request,
+        200,
+        "application/json",
+        &serde_json::Value::from(answers).to_string(),
     )
 }
 

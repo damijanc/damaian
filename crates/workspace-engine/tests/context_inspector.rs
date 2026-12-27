@@ -119,6 +119,7 @@ fn assemble(
             conversation_summary: None,
             external_references: &[],
             memory: &[],
+            command_runs: &[],
         })
         .expect("the assembly should run")
 }
@@ -174,6 +175,7 @@ fn the_manifest_has_a_summary_row_with_its_message_count() {
             conversation_summary: Some(&summary),
             external_references: &[],
             memory: &[],
+            command_runs: &[],
         })
         .expect("the assembly should run");
 
@@ -661,6 +663,7 @@ fn removing_the_summary_records_its_category_and_hides_the_row() {
             conversation_summary: Some(&summary()),
             external_references: &[],
             memory: &[],
+            command_runs: &[],
         })
         .unwrap();
     let mut prepared = workspace_engine::PreparedContext::from_plan(&plan);
@@ -1473,6 +1476,7 @@ fn the_inspector_lists_the_category() {
             conversation_summary: None,
             external_references: &[reference],
             memory: &[],
+            command_runs: &[],
         })
         .expect("the assembly should run");
 

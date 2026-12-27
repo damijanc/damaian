@@ -1,7 +1,7 @@
 # Feature Spec: Project Setup
 
-Status: Not started (specified 2026-12-27 as a folder spec; the design awaits the owner's approval)
-Order: 122 of 123
+Status: Not started (specified and approved by the owner 2026-12-27; [tasks.md](tasks.md) has eleven tasks)
+Order: 122 of 124
 Plan: none yet. This came from a review of language support with the owner on
 2026-12-27, not from a work package.
 Depends on: [#24](../24_repository_map_and_monorepo_boundaries/proposal.md)
@@ -10,7 +10,7 @@ Depends on: [#24](../24_repository_map_and_monorepo_boundaries/proposal.md)
 [#120](../120_patch_review_panel/proposal.md) (the patch panel, which this spec
 labels) — in progress. Only the interface work here waits for #120;
 [#123](../123_run_commands_from_chat/proposal.md) (running a shown command in the
-terminal) — not started. Only requirement 28 waits for it.
+terminal) — in progress. Only requirement 28 waits for it.
 
 What exists today, what a real workspace showed and the reasons for each
 decision are in [context.md](context.md).
@@ -77,6 +77,8 @@ Damaian:  Fixed in InvoiceService.php. 6 related tests passed.
 - Applying a nested repository's `.damaian/config.conf`. It is not read today
   when the parent folder is open, and that does not change here.
 - Git submodules and linked worktrees as subprojects.
+- An `AGENTS.md` above a repository that is opened by itself (owner,
+  2026-12-27). Only opening the parent folder counts.
 - Following a feature across projects, and the memory it needs. It builds on the
   subprojects defined here (`context.md` §4).
 
@@ -296,6 +298,23 @@ wrong, so its source and the proof that it ran matter most to them.
     - If files changed while it ran, the result does not count as a check of the
       new code.
 
+### Instructions and documentation above the repositories
+
+Teams often keep one `AGENTS.md`, and sometimes the documentation, in the folder
+above the repositories (owner, 2026-12-27).
+
+29. **With the parent folder open, they belong to the project.**
+    - The parent's `AGENTS.md` applies to every subproject and comes before
+      theirs. When the instructions budget is short, the openings of the
+      subprojects' files (requirement 5) are cut first.
+    - Facts for a setup are also collected from it and from the documentation
+      beside it. A command found there names that file as its source, and counts
+      as coming from an `AGENTS.md` for requirement 22.
+    - Requirement 25 makes no offer for a subproject the parent's `AGENTS.md`
+      already describes.
+    - A change to a file in the parent is labelled with the parent's name. When
+      the parent is not in Git, the change says that Git cannot undo it.
+
 ## 5. Design
 
 The builder decides names, storage format and module boundaries. These points
@@ -386,6 +405,11 @@ are fixed:
     play button runs it in the open terminal past the command time limit, and
     the conversation then shows the result without a model call. A blocked
     command has no play button.
+
+13. **Instructions above.** A parent folder without Git holds an `AGENTS.md` that
+    gives the order of work, a `docs/` folder and two repositories. A task that
+    touches both follows that order, and a check named only in the parent's
+    `AGENTS.md` is used with that file as its source.
 
 ## 7. Left to the builder
 

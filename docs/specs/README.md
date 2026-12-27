@@ -291,14 +291,22 @@ gate that proves the sequence works as one system (Done, 2026-11-09).
   other sources). Task 6 (full walk, documentation and close-out)
   is left. It may edit `app.js`, so it does not run beside #54 Task 7, #117
   Task 6 or any task of #119.
-- **Ready:** [#123](123_run_commands_from_chat/proposal.md) (a play button on
+- **In progress:** [#123](123_run_commands_from_chat/proposal.md) (a play button on
   the commands Damaian hands to the user, run in the open terminal), specified and approved
-  on 2026-12-27 as a five-task folder spec at the owner's request. Its dependency
-  (#46) is Done. Tasks 1 to 3 do not touch `app.js`; Task 2 changes the chat
-  instructions. Task 4 edits `app.js` and `style.css`, so it does not run beside
+  on 2026-12-27 as a five-task folder spec at the owner's request and started the
+  same day. Its dependency (#46) is Done. Tasks 1 (the terminal reports
+  its commands) and 2 (what may run, and the stored result) are Done; Task 3 is
+  next, then 4 and 5. Task 3 does not touch `app.js`. Task 4 edits `app.js` and `style.css`, so it does not run beside
   #54 Task 7, #117 Task 6, #120 Task 6 or any task of #119.
-- **Waits for approval:** [#122](122_project_setup/proposal.md) (project setup),
-  whose requirement 28 also needs #123.
+- **Ready:** [#122](122_project_setup/proposal.md) (project setup), specified and
+  approved on 2026-12-27 as an eleven-task folder spec at the owner's request.
+  Tasks 1 to 8 do not touch `app.js`. Task 9 needs #120 and #123 Done.
+  Tasks 9 and 10 edit `app.js`, so neither runs beside #54 Task 7, #117 Task 6,
+  #120 Task 6, #123 Task 4 or any task of #119.
+- **Ready after #122 Task 1:** [#124](124_code_memory/proposal.md) (a memory for how
+  the code works), approved on 2026-12-27, eight tasks. Its Task 1 needs nothing and
+  can start at once. Proposed order: #122 Tasks 1 to 3, then #124, then the rest of
+  #122.
 - **Done:** [#121](121_popular_skills/proposal.md) popular skills (specified and
   started 2026-12-24 as a five-task folder spec at the owner's request) finished on
   2026-12-27, after each of the five skills was used on a real task with a live
@@ -1101,8 +1109,9 @@ is ready.
 | 119 | [119_guided_pull_request_dialog/](119_guided_pull_request_dialog/proposal.md) | **Not started** (specified 2026-12-24 as a folder spec; five tasks in [tasks.md](119_guided_pull_request_dialog/tasks.md); causes and decisions in [context.md](119_guided_pull_request_dialog/context.md)). From the usability problems #37's rehearsal found. The Create PR dialog shows one step at a time with a fixed footer that holds the action, its progress and its errors; a secret in edited text can be removed or overridden where it is refused; a recovery check with a clear answer closes its card for good; Settings sees the MCP server delivery used. Approvals do not change |
 | 120 | [120_patch_review_panel/](120_patch_review_panel/proposal.md) | **In progress** (started 2026-12-24; specified 2026-12-24 as a folder spec; six tasks in [tasks.md](120_patch_review_panel/tasks.md), Tasks 1–5 Done; decisions in [context.md](120_patch_review_panel/context.md); the approved design in [design.html](120_patch_review_panel/design.html)). A patch is reviewed in a resizable side panel with **Apply** and **Reject** always in view and today's per-hunk choices; the conversation keeps one line per patch, which reopens the diff read-only, with a working **Rollback**, also after a restart. **Reject** asks what should change and starts a new attempt. Commands and every other card stay as they are |
 | 121 | [121_popular_skills/](121_popular_skills/proposal.md) | **Done 2026-12-27** (specified and started 2026-12-24 as a folder spec; all five tasks in [tasks.md](121_popular_skills/tasks.md) are Done; decisions in [context.md](121_popular_skills/context.md)). Phase 4 WP7. Five skills ship with Damaian in a **Popular skills** list, off until the user reads one and turns it on. That makes the user's own copy, theirs to change; app updates never touch it, but offer a newer version. Two are adapted from Superpowers and one from Modern Web Guidance, with their licences and without Node.js or downloads |
-| 122 | [122_project_setup/](122_project_setup/proposal.md) | **Not started** (specified 2026-12-27 as a folder spec; the design awaits the owner's approval and has no tasks yet; what was measured and the decisions are in [context.md](122_project_setup/context.md)). First of six parts that make Damaian usable on other people's projects, newcomers first. Damaian collects what a project declares about how it is installed, started and checked, the model combines it, and each command shows its source. Covers mixed languages, checks that run in Docker, and a folder holding several repositories as one project. |
-| 123 | [123_run_commands_from_chat/](123_run_commands_from_chat/proposal.md) | **Not started** (specified and approved by the owner 2026-12-27; five tasks in [tasks.md](123_run_commands_from_chat/tasks.md), ready to start). A play button on the commands Damaian hands to the user, such as a push or a full test suite, which the model marks. It runs in the open terminal with no time limit, its output appears under the command, and a button opens the terminal there. Built before #122, which uses it for full test suites. |
+| 122 | [122_project_setup/](122_project_setup/proposal.md) | **Not started** (specified and approved by the owner 2026-12-27; eleven tasks in [tasks.md](122_project_setup/tasks.md), ready to start; what was measured and the decisions are in [context.md](122_project_setup/context.md)). First of six parts that make Damaian usable on other people's projects, newcomers first. Damaian collects what a project declares about how it is installed, started and checked, the model combines it, and each command shows its source. Covers mixed languages, checks that run in Docker, and a folder holding several repositories as one project. |
+| 123 | [123_run_commands_from_chat/](123_run_commands_from_chat/proposal.md) | **In progress** (specified, approved by the owner and started 2026-12-27; five tasks in [tasks.md](123_run_commands_from_chat/tasks.md), Tasks 1 and 2 Done). A play button on the commands Damaian hands to the user, such as a push or a full test suite, which the model marks. It runs in the open terminal with no time limit, its output appears under the command, and a button opens the terminal there. Built before #122, which uses it for full test suites. |
+| 124 | [124_code_memory/](124_code_memory/proposal.md) | **Not started** (specified 2026-12-27 as a folder spec; approved 2026-12-27; `tasks.md` has eight tasks). Damaian remembers how something works, also across several repositories: ordered steps, each with its place in the code. It saves these notes without asking, shows a line with **Undo**, and checks each place before relying on it. Needs #122 Task 1, which finds the repositories in an opened folder. |
 
 **Ordering exception.** Numbers are assigned in creation order, so build order
 can differ from number order. #34 was built ahead of #14–#33:

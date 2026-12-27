@@ -379,6 +379,7 @@ impl ChatOrchestrator {
                 // not the paused turn: it recalls nothing. Whatever the original
                 // turn recalled was sent with that request (spec 30 Task 4).
                 memory: &[],
+                command_runs: &[],
             },
             selected_skill.as_ref(),
         )?;
@@ -393,6 +394,7 @@ impl ChatOrchestrator {
             ModelMessage::system(system_prompt_for_session(
                 SessionMode::Code,
                 &options,
+                self.chat_commands,
                 false,
                 &self.config.shell,
             )),
@@ -417,6 +419,7 @@ impl ChatOrchestrator {
                 context,
                 prompt_conversation,
                 conversation.summary.clone(),
+                Vec::new(),
                 Vec::new(),
                 messages,
                 turn_notes,

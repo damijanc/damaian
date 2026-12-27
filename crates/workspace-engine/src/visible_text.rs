@@ -24,7 +24,8 @@ pub fn visible_line(text: &str) -> String {
     visible_text(&text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
-fn is_hidden(character: char) -> bool {
+/// Whether `character` is invisible or reorders the text around it.
+pub(crate) fn is_hidden(character: char) -> bool {
     matches!(
         character,
         '\u{ad}'

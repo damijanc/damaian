@@ -445,6 +445,7 @@ fn a_summary_covers_only_the_messages_before_its_boundary() {
         SessionMode::Code,
         &ChatTurnOptions::default(),
         false,
+        false,
         "/bin/zsh",
     );
     assert!(!system.contains("begin prior conversation summary"));

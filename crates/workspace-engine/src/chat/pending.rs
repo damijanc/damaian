@@ -927,6 +927,11 @@ pub(super) struct PendingContextReview {
     /// category was empty in those reviews anyway.
     #[serde(default)]
     pub(super) recalled_memory: Vec<RecalledMemory>,
+    /// The ended chat command runs this request carries (spec 123), recorded
+    /// as sent only on a send, so a declined review leaves them for the next
+    /// message. Absent when empty, as in every review before spec 123.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) chat_command_runs: Vec<String>,
 }
 
 /// The persisted half of a round-budget pause (spec 61). `rounds_granted` is

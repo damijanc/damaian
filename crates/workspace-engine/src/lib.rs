@@ -3,6 +3,7 @@ pub mod baseline;
 pub mod branch;
 pub mod cancel;
 pub mod chat;
+pub mod chat_commands;
 pub mod checkpoint;
 pub mod clarification;
 pub mod command_parse;
@@ -108,6 +109,9 @@ pub use chat::{
     PlanRevisionCheck, PlanRevisionStep, PlanWorkerPrompt, PullRequestProposalOutcome,
     ResumeDecisionOptions, RoundBudgetDecision, RoundBudgetPause, TurnPhase, TurnProgress,
     TurnSink, load_pull_request_proposal,
+};
+pub use chat_commands::{
+    ChatCommandRun, ChatCommandState, Playable, STORED_OUTPUT_CHARS, playable, runs_for_turn,
 };
 pub use checkpoint::{
     CheckpointConversation, CheckpointExclusion, CheckpointFile, CheckpointManifest,

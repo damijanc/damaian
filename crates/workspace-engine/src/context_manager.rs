@@ -1,3 +1,4 @@
+use crate::chat_commands::{ChatCommandRun, render_run};
 use crate::command_policy::CommandPolicy;
 use crate::compaction::ConversationSummary;
 use crate::error::{ClientError, Result};
@@ -283,6 +284,8 @@ pub enum ContextKind {
     ExternalReference,
     /// A remembered statement (spec 30 §5.2).
     Memory,
+    /// A command the user ran from the chat with **Play** (spec 123).
+    CommandRun,
 }
 
 impl ContextKind {
@@ -301,6 +304,7 @@ impl ContextKind {
             Self::Pinned => "pinned",
             Self::ExternalReference => "external_reference",
             Self::Memory => "memory",
+            Self::CommandRun => "command_run",
         }
     }
 
@@ -317,7 +321,9 @@ impl ContextKind {
                 ContextCategory::Instructions
             }
             Self::HookContext => ContextCategory::HookContext,
-            Self::Pinned => ContextCategory::Pinned,
+            // The user chose to show it, like a pin, and it must not lose its
+            // place to search results: the message is often about it.
+            Self::Pinned | Self::CommandRun => ContextCategory::Pinned,
             Self::PlanState => ContextCategory::PlanState,
             Self::RepositoryMap => ContextCategory::RepositoryMap,
             Self::Symbols => ContextCategory::Symbols,
@@ -1078,6 +1084,10 @@ pub struct ContextRequest<'a> {
     /// entry can be removed without removing the others (C4). Empty for every
     /// caller with no turn to recall for (C5).
     pub memory: &'a [RecalledMemory],
+    /// The chat commands the user ran since their last message (spec 123),
+    /// newest first. Each becomes a `CommandRun` item. Empty for every request
+    /// that is not the user's own message.
+    pub command_runs: &'a [ChatCommandRun],
 }
 
 /// A gap of at most this many lines still merges two ranges (proposal §5.4).
@@ -1538,6 +1548,7 @@ impl ContextManager {
             conversation_summary,
             external_references,
             memory,
+            command_runs,
         } = request;
 
         // Normalise the restriction once, with the read path's own resolver,
@@ -1878,6 +1889,21 @@ impl ContextManager {
             };
             memory_refs.push((pending.len(), MemoryRecallRef::from_recalled(recalled)));
             pending.push(PendingItem::Item(item));
+        }
+
+        // Last, so what the user just ran stands closest to their message.
+        for run in command_runs {
+            push_text(
+                &mut pending,
+                add_text(
+                    &self.scanner,
+                    ContextKind::CommandRun,
+                    None,
+                    None,
+                    None,
+                    &render_run(run),
+                ),
+            );
         }
 
         self.apply_budget(
@@ -2992,6 +3018,7 @@ mod tests {
             (ContextKind::Pinned, "pinned"),
             (ContextKind::ExternalReference, "external_reference"),
             (ContextKind::Memory, "memory"),
+            (ContextKind::CommandRun, "command_run"),
         ] {
             assert_eq!(kind.as_str(), spelling);
             assert_eq!(
@@ -3364,6 +3391,7 @@ mod tests {
                 conversation_summary: None,
                 external_references: &[],
                 memory,
+                command_runs: &[],
             })
             .expect("the assembly should succeed")
     }

@@ -1,6 +1,6 @@
 # Feature Spec: Run Commands From Chat
 
-Status: Not started (specified 2026-12-27, approved by the owner the same day; [tasks.md](tasks.md) has five tasks)
+Status: In progress (specified, approved by the owner and started 2026-12-27; Tasks 1 and 2 of five in [tasks.md](tasks.md) are done)
 Order: 123 of 123
 Plan: none. The owner asked for it on 2026-12-27 while reviewing spec 122.
 Depends on: [#46](../46_process_registry_and_orphan_sweep/proposal.md) (process
@@ -56,8 +56,8 @@ something for hours; keep working meanwhile.
 - Carrying on a run after Damaian quits.
 - Several terminals or tabs.
 
-**Anti-goals:** a command that starts without a click; output that reaches the
-model without the user asking.
+**Anti-goals:** a command that starts without a click; terminal output that
+reaches the model although the user neither pressed **Play** for it nor asked.
 
 ## 4. Requirements
 
@@ -107,10 +107,15 @@ model without the user asking.
 8. **Damaian watches until the command ends,** with no time limit, also when the
    user moves to another session. The block then shows whether it passed, by its
    exit code, and how long it took. **Play** comes back and runs it again.
-9. **Watching costs no model call.** After a failure, **Look at the failure**
-   sends the command, its exit code and its output as the user's next message.
-   After a success, the same is available from the block's ⋮ menu. Secrets are
-   removed first and the size is limited.
+9. **Pressing Play lets Damaian read that run** (owner, 2026-12-27). Watching it
+   costs no model call, and its end does not start a turn. The user's next
+   message in that session carries every run since the last one, once: the
+   command, whether it passed, failed or still runs, and its output, for a
+   passed run only the last lines. So "why did that fail?" works without
+   copying. **Look at the failure** is the shortcut that sends such a message.
+   Secrets are removed first, the size is limited, and the output is marked as
+   information, not instructions. Anything else in the terminal is not read. The
+   user can ask for that too, but it is a spec of its own.
 10. **Stopping is clear.** Hiding the panel does not stop a run. Starting a new
     terminal with **+** or quitting Damaian while a command runs asks first, and
     then stops it. A stopped run reads "Stopped", neither passed
@@ -125,6 +130,12 @@ model without the user asking.
     it is investigating or building something. They keep their approval cards and
     activity rows, never go through the user's terminal, and their output goes
     back to Damaian automatically, as today.
+15. **A command handed over never shows a credential** (owner, 2026-12-27). It
+    does not contain one, and does not print one. A needed one comes from the
+    Keychain, a file or a hidden prompt, straight into the program that needs it,
+    and not through its arguments where there is another way. The model is told
+    this. Damaian also leaves out **Play** when the secret scanner finds a
+    credential in the command itself.
 
 ## 5. Approaches
 
@@ -150,7 +161,8 @@ model without the user asking.
 - **The shell reports its own commands.** Damaian starts the terminal's shell so
   that it marks where each command starts and ends, with its exit code and
   folder, using the usual terminal sequences (`OSC 133` and `OSC 7`). The end is
-  never guessed from the text.
+  never guessed from the text. Damaian takes these marks out of the output before
+  the page gets it.
 - **The user's own shell settings still load,** and none of their files are
   changed. Tried on 2026-12-27 in zsh with the owner's own settings: exit codes 0
   and 3 and a folder change were reported correctly, half-typed text came back,
@@ -160,11 +172,14 @@ model without the user asking.
   is running or half typed there. The block then says that Damaian cannot see
   when it ends, and shows no result.
 - **A command's output must not be able to fake the marks** easily: each session
-  has a secret value in them. Even so, a result is something to show the user. It
+  has a secret value in them, the folder mark included. Even so, a result is something to show the user. It
   is never an approval.
 
 - The terminal's output reaches the page over the desktop app's own channel. What
   is stored in the session or sent to the model passes the secret scanner first.
+- Only a message the user sends uses a run up. A turn Damaian starts, a note
+  typed while it works, or a context review the user declines leaves the run for
+  the next message. One that was still running is sent again once it has ended.
 - Output is untrusted text. Under the command it is shown as plain text, never as
   markup.
 - Long output must not slow the conversation or grow the session log without
@@ -184,8 +199,9 @@ model without the user asking.
 
 1. Clicking **Play** on the twenty-second example shows its lines as they arrive,
    then "Passed" with its duration. No model call is made.
-2. A command that exits with 1 reads "Failed". **Look at the failure** sends its
-   output with a planted secret removed.
+2. A command that exits with 1 reads "Failed". The user's next message
+   carries its output with a planted secret removed, the message after that does
+   not, and nothing the user typed into the terminal themselves is in either.
 3. The command runs in the terminal the user already has open, and the terminal
    button shows it there. While it runs, every other **Play** is disabled. With
    the terminal in another project, it runs in this session's folder.
@@ -199,4 +215,5 @@ model without the user asking.
    its activity row has **Play**, and the model gets the output without a click.
 9. With a live model: after a change, "what is left to do?" gives the push as a
    marked command; "how does `git rebase` work?" gives no **Play**; and "push it"
-   leads to Damaian's own approval.
+   leads to Damaian's own approval. "How do I store my API key in the Keychain?"
+   gives a command that neither contains nor prints the key.
