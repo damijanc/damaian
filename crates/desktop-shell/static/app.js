@@ -13355,7 +13355,9 @@ function restoreComposerFromWorker() {
 // Requirement 4: every word to a worker goes through `/api/worker-control`.
 // The wire command and target task are returned with the engine action, so
 // this file keeps no semantic-action-to-wire map of its own.
-async function sendWorkerComposer(override = "") {
+// `notice`: Damaian's own line for a turn it starts itself (spec 115
+// requirement 7), shown in place of the request it sends.
+async function sendWorkerComposer(override = "", notice = "") {
   const view = workerView;
   const composer = view && workerComposer(view);
   if (!composer) return false;
@@ -13382,6 +13384,10 @@ async function sendWorkerComposer(override = "") {
   } else {
     fields.text = text;
   }
+  // Only `message` starts a turn that records a notice; anywhere else a reload
+  // would show the text, so the live view does too.
+  const shownNotice = composer.action.wireCommand === "message" ? notice : "";
+  if (shownNotice) fields.notice = shownNotice;
   view.sending = true;
   renderWorkerComposer(view);
   try {
@@ -13393,7 +13399,11 @@ async function sendWorkerComposer(override = "") {
     if (command === "send_message" || command === "send_follow_up" || command === "continue_task") {
       // The worker writes it to the log as its turn starts; drawn now so it
       // does not wait for the next read.
-      appendChatMessage("user", text || composer.action.label);
+      if (shownNotice) {
+        appendChatMessage("assistant", shownNotice).message.classList.add("notice");
+      } else {
+        appendChatMessage("user", text || composer.action.label);
+      }
       Object.assign(view, { state: "running", liveText: "", plan: null, approval: null });
       Object.assign(view, { lastPhase: null, turnError: "" });
       renderWorkerApproval(view);
@@ -21511,7 +21521,7 @@ async function sendChatPrompt(options = {}) {
   // A worker's turns run in its own process (requirement 4): its composer
   // talks to the worker, never to the shell's turn routes.
   if (workerView) {
-    return sendWorkerComposer(promptOverride);
+    return sendWorkerComposer(promptOverride, options.notice);
   }
   // Spec 110 D7: while this session works, the composer's message goes into
   // the running turn instead of starting a second one.

@@ -1069,6 +1069,13 @@ fn worker_control_takes_form_fields() {
         json!({"ok": true, "echo": "note"}),
         "the socket's own answer"
     );
+    // Spec 115 requirement 7: a rework's notice goes with its request.
+    control(&[
+        ("command", "message"),
+        ("text", "Rework the patch"),
+        ("notice", "`main.js` changed. Reworking it."),
+    ])
+    .unwrap();
     control(&[("command", "approve"), ("proposal_id", "prop_1")]).unwrap();
     // Spec 103 Task 2: the plan card posts the exact typed budget as a
     // form value; this route must relay it to the socket's `budget`
@@ -1117,6 +1124,11 @@ fn worker_control_takes_form_fields() {
         vec![
             json!({"command": "message", "text": "First prompt\nwith two lines"}),
             json!({"command": "note", "text": "check the tests & docs"}),
+            json!({
+                "command": "message",
+                "text": "Rework the patch",
+                "notice": "`main.js` changed. Reworking it.",
+            }),
             json!({"command": "approve", "proposalId": "prop_1"}),
             json!({
                 "command": "approve",

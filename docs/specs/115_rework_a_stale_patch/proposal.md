@@ -107,7 +107,9 @@ That is this spec.
    after a reload. The request itself is stored as the turn's request, for the
    model and the audit; the window sends the notice with the turn, and the
    engine records it beside the task as a `turn_notice` session event, which
-   `/api/session` returns as `turnNotices` (added 2026-12-02).
+   `/api/session` returns as `turnNotices` (added 2026-12-02). In a worker's
+   session the notice goes with the worker's `message` command (#57 §5.2) and is
+   shown and recorded the same way (added 2026-12-27).
 8. **The new proposal needs its own approval.** The rework ends like any
    turn, normally in a new patch card. The click on the stale patch's Apply
    approves nothing new: the new patch is applied only by its own Apply

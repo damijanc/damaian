@@ -211,6 +211,9 @@ fn load_worker_config(
 pub(crate) enum ControlCommand {
     Message {
         text: String,
+        /// Damaian's own line for a turn it starts itself (spec 115
+        /// requirement 7), shown in place of `text`.
+        notice: Option<String>,
     },
     Pause,
     Resume {
@@ -348,6 +351,7 @@ fn parse_command(
     let parsed = match command {
         "message" => ControlCommand::Message {
             text: required(take("text", MAX_REQUEST_BYTES as usize)?)?,
+            notice: take("notice", MAX_REQUEST_BYTES as usize)?,
         },
         "pause" => ControlCommand::Pause,
         "resume" => ControlCommand::Resume {
@@ -447,7 +451,10 @@ struct TurnSlot {
 
 /// What the control thread hands the turn thread.
 enum TurnJob {
-    Message(String),
+    Message {
+        text: String,
+        notice: Option<String>,
+    },
     Decide {
         proposal_id: String,
         kind: DecisionKind,
@@ -570,7 +577,9 @@ impl WorkerHost {
                 self.shutdown.trigger();
                 (json!({"ok": true}), true)
             }
-            ControlCommand::Message { text } => (self.start(TurnJob::Message(text)), false),
+            ControlCommand::Message { text, notice } => {
+                (self.start(TurnJob::Message { text, notice }), false)
+            }
             ControlCommand::Approve {
                 proposal_id,
                 budget,
@@ -761,7 +770,7 @@ impl WorkerHost {
             TurnJob::Decide { .. } | TurnJob::Checks { .. } | TurnJob::AnswerQuestion { .. } => {
                 slot.steering.drain_notes()
             }
-            TurnJob::Message(_)
+            TurnJob::Message { .. }
             | TurnJob::Verify
             | TurnJob::ContinueRepair
             | TurnJob::ContinueTask { .. } => Vec::new(),
@@ -1298,18 +1307,30 @@ impl TurnDriver {
         };
         let chat = &engine.chat_orchestrator;
         let result = match job {
-            TurnJob::Message(text) => chat.ask_with_session_with_options(
-                &repository,
-                &text,
-                &[],
-                Some(&self.session_id),
-                adapter.as_mut(),
-                &mut sink,
-                // Spec 104: a worker has a durable question route but no
-                // synchronous user, so `ask_user` is offered and `fetch_url` is
-                // not. Approval still resumes the same pending turn.
-                ChatTurnOptions::worker(),
-            ),
+            // Spec 104: a worker has a durable question route but no
+            // synchronous user, so `ask_user` is offered and `fetch_url` is
+            // not. Approval still resumes the same pending turn.
+            TurnJob::Message { text, notice } => match notice {
+                Some(notice) => chat.ask_with_session_with_notice(
+                    &repository,
+                    &text,
+                    &[],
+                    Some(&self.session_id),
+                    &notice,
+                    adapter.as_mut(),
+                    &mut sink,
+                    ChatTurnOptions::worker(),
+                ),
+                None => chat.ask_with_session_with_options(
+                    &repository,
+                    &text,
+                    &[],
+                    Some(&self.session_id),
+                    adapter.as_mut(),
+                    &mut sink,
+                    ChatTurnOptions::worker(),
+                ),
+            },
             TurnJob::Decide {
                 proposal_id,
                 kind: DecisionKind::Command,
@@ -2371,7 +2392,15 @@ mod tests {
         assert_eq!(
             with_token(r#""command":"message","text":"go""#),
             ParsedRequest::Command(ControlCommand::Message {
-                text: "go".to_string()
+                text: "go".to_string(),
+                notice: None,
+            })
+        );
+        assert_eq!(
+            with_token(r#""command":"message","text":"go","notice":"Reworking it.""#),
+            ParsedRequest::Command(ControlCommand::Message {
+                text: "go".to_string(),
+                notice: Some("Reworking it.".to_string()),
             })
         );
         assert_eq!(
@@ -2790,6 +2819,7 @@ mod tests {
         assert_eq!(
             host.dispatch(ControlCommand::Message {
                 text: "Do the thing".to_string(),
+                notice: None,
             })
             .0["ok"],
             true

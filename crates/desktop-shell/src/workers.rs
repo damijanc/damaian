@@ -927,7 +927,12 @@ fn control_route(
         None => Ok(()),
     };
     match command.as_str() {
-        "message" | "note" => forward("text", "text", true)?,
+        "message" => {
+            forward("text", "text", true)?;
+            // Spec 115 requirement 7: Damaian's own line for a turn it starts.
+            forward("notice", "notice", false)?;
+        }
+        "note" => forward("text", "text", true)?,
         "resume" => forward("note", "note", false)?,
         "approve" | "reject" => {
             forward("proposal_id", "proposalId", true)?;

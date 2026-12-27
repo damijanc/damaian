@@ -621,13 +621,39 @@ fn a_one_shot_patch_is_not_shown_in_another_session() {
 #[test]
 fn a_rework_a_worker_did_not_take_is_not_called_done() {
     assert!(
-        app_js_function("sendChatPrompt").contains("return sendWorkerComposer(promptOverride);")
+        app_js_function("sendChatPrompt")
+            .contains("return sendWorkerComposer(promptOverride, options.notice);")
     );
     let review = app_js_function("createPatchReview");
     let rework = inner(review, "requestRework");
     assert!(
         rework.contains("workerView ? \"The worker did not take the rework.\""),
         "{rework}"
+    );
+}
+
+/// Spec 115 requirement 7: a worker's rework opens with Damaian's notice, live
+/// as after a reload, and only a `message` carries one. What the user types
+/// passes no notice and stays their own message.
+#[test]
+fn a_workers_rework_shows_its_notice() {
+    let send = app_js_function("sendWorkerComposer");
+    assert!(
+        send.contains("composer.action.wireCommand === \"message\" ? notice : \"\""),
+        "{send}"
+    );
+    assert!(
+        send.contains("if (shownNotice) fields.notice = shownNotice;"),
+        "{send}"
+    );
+    assert!(
+        send.contains("appendChatMessage(\"assistant\", shownNotice)"),
+        "{send}"
+    );
+    assert!(send.contains("classList.add(\"notice\")"), "{send}");
+    assert!(
+        send.contains("appendChatMessage(\"user\", text || composer.action.label)"),
+        "{send}"
     );
 }
 

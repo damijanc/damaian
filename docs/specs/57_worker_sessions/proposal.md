@@ -332,7 +332,7 @@ Commands:
 
 | Command | Effect |
 |---|---|
-| `message {text}` | Starts a turn with this user message. Refused unless idle: while a turn runs or waits for approval. |
+| `message {text, notice?}` | Starts a turn with this user message. `notice` is Damaian's own line for a turn it starts itself (a patch's rework, #115 requirement 7): it is recorded, redacted, beside the turn's task and shown in place of `text`. Refused unless idle: while a turn runs or waits for approval. |
 | `pause` | Sets the pause flag (§5.4). |
 | `resume {note?}` | Clears it, optionally queuing a note first. |
 | `note {text}` | Queues a steering note. Refused while waiting for approval. |

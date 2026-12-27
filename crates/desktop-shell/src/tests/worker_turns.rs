@@ -285,6 +285,7 @@ fn send(host: &WorkerHost, command: ControlCommand) -> serde_json::Value {
 fn message(text: &str) -> ControlCommand {
     ControlCommand::Message {
         text: text.to_string(),
+        notice: None,
     }
 }
 
@@ -937,6 +938,53 @@ fn a_patch_proposal_leaves_the_worker_idle_and_alive() {
         "the worker is still alive"
     );
     assert_eq!(settle(&host)["state"], "idle");
+}
+
+/// Spec 115 requirement 7 in a worker: a turn Damaian starts itself keeps its
+/// request as the user message and records its notice, redacted, beside the
+/// task, so a reload shows the notice. An ordinary message records none.
+#[test]
+fn a_worker_message_with_a_notice_records_it_for_the_reload() {
+    let repo = fixture("notice");
+    let secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let (host, session) = hosted(&repo, workspace_engine::MockModelAdapter::new("Reworked."));
+    let request = "The patch is stale. Rework it against the current files.";
+    let command = ControlCommand::Message {
+        text: request.to_string(),
+        notice: Some(format!("`main.js` changed ({secret}). Reworking it.")),
+    };
+    assert_eq!(send(&host, command)["ok"], true);
+    assert_eq!(settle(&host)["state"], "idle");
+    assert_eq!(send(&host, message("And now?"))["ok"], true);
+    assert_eq!(settle(&host)["state"], "idle");
+
+    let (port, token) = serve_for_test();
+    let response = get_for_test(
+        port,
+        &token,
+        &format!(
+            "/api/session?repo={}&session_id={session}",
+            percent_encode_for_test(&repo.to_string_lossy())
+        ),
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let users: Vec<&serde_json::Value> = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "user")
+        .collect();
+    assert_eq!(users.len(), 2, "{body}");
+    assert_eq!(users[0]["content"], request);
+    assert_eq!(users[1]["content"], "And now?");
+    let notices = body["turnNotices"].as_array().unwrap();
+    assert_eq!(notices.len(), 1, "only the reworked turn has one: {body}");
+    assert_eq!(notices[0]["taskId"], users[0]["taskId"]);
+    let notice = notices[0]["notice"].as_str().unwrap();
+    assert!(notice.starts_with("`main.js` changed ("), "{notice}");
+    assert!(notice.contains("[REDACTED_"), "{notice}");
+    assert!(!response.contains(secret), "{response}");
 }
 
 /// Spec 80: after the shell applies a worker's patch, `verify` runs the
