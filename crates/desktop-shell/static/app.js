@@ -10212,6 +10212,12 @@ async function renderRecoveryPrompts(sessionId, generation = sessionLoadGenerati
       });
   }
   cards[0]?.scrollIntoView({ block: "nearest" });
+  // The session's pending decision opens its own patch once it is framed
+  // (`restorePendingDecision`); a worker's session has no such decision.
+  if (!resumable) {
+    const review = cards.map(patchReviewIn).findLast((entry) => entry?.isWaiting());
+    if (review) presentPatchReview(review);
+  }
 }
 
 // Spec 29 §5.7: the pending-proposal stack. It is rendered after the turn's
@@ -10882,8 +10888,10 @@ function createReattachedApprovalCard(approval) {
       }),
     );
   } else {
-    wrapper.append(
-      createPatchPreview(approval.payload, repo(), {
+    const review = createPatchReview(
+      withDecidedStates(approval.payload),
+      patchRepoFor(approval.sessionId),
+      {
         // A patch is answered per file and can end up part applied and part
         // rejected, so "resolved" is the only honest single word for it.
         onResolved: () => {
@@ -10897,8 +10905,9 @@ function createReattachedApprovalCard(approval) {
           note.textContent = "Its files changed since it was made, so it no longer applies.";
           return resolveReattachedApproval(approval, "superseded");
         },
-      }),
+      },
     );
+    wrapper.append(review.line);
   }
   return wrapper;
 }
@@ -11453,7 +11462,8 @@ function workerPromptText(code) {
 // Opens a worker's conversation where the sidebar lists it: under its source
 // project (§5.7 Sidebar), whose row is then the active one. When that project
 // is not in the sidebar (only the worktree was added), it opens in place.
-// `{ review: true }` scrolls to the approval card the worker is waiting on.
+// `{ review: true }` goes to what the worker waits on: a patch in the review
+// panel, any other approval's card.
 async function openWorkerSessionAt(sessionId, { source = "", review = false } = {}) {
   const row = workerRowFor(sessionId) || findProjectWorkerRow(sessionId);
   const home = normalizeProjectPath(
@@ -11471,9 +11481,16 @@ async function openWorkerSessionAt(sessionId, { source = "", review = false } = 
     // The worker's approval card arrives with the view's first progress read.
     await workerViewCaughtUp();
     const cards = $("chat-log").querySelectorAll(
-      ".command-approval, .patch-preview, .recovery-card, .question-card",
+      ".command-approval, .review-line[data-state='waiting'], .recovery-card, .question-card",
     );
-    cards[cards.length - 1]?.scrollIntoView({ block: "center" });
+    const card = cards[cards.length - 1];
+    card?.scrollIntoView({ block: "center" });
+    // The user asked for it, so the panel opens even after ✕ and is focused.
+    const patch = card && patchReviewIn(card);
+    if (patch?.isWaiting()) {
+      showPatchReview(patch);
+      $("review-panel").focus({ preventScroll: true });
+    }
   }
 }
 
@@ -13407,15 +13424,27 @@ function workerApprovalToShow(view) {
   ) {
     return view.alive && view.state === "waiting_for_approval" ? approval : null;
   }
-  if (approval.kind === "patch" || approval.kind === "fallback") {
-    return view.state === "idle" ? approval : null;
+  if (approval.kind === "patch") {
+    return view.state === "idle" && workerPatchWaits(approval.proposal.patchId) ? approval : null;
   }
+  if (approval.kind === "fallback") return view.state === "idle" ? approval : null;
   return null;
+}
+
+// The progress feed never learns what was decided about a patch: this window's
+// review knows, else the session's log. After a restart a dead worker's patch
+// is also a reattached card, which closes its task, so that one stands for it.
+function workerPatchWaits(patchId) {
+  if (settledPatchReview(patchId)) return false;
+  if (reattachedApprovals.some((entry) => entry.payload?.patchId === patchId)) return false;
+  const decided = openSessionPatches.find((patch) => patch.patchId === patchId);
+  return !decided || decided.files.some((file) => file.state === "pending");
 }
 
 // The shell's own cards, consent content in full (style guide §5). Only where
 // the decision goes differs: a command or plan to the worker.
 function renderWorkerApproval(view) {
+  if (!workerViewActive(view)) return;
   const log = $("chat-log");
   const shown = log.querySelector("[data-worker-approval]");
   const approval = workerApprovalToShow(view);
@@ -13424,10 +13453,21 @@ function renderWorkerApproval(view) {
     ? `${view.sessionId}\n${approval.kind}\n${proposal.proposalId || proposal.patchId || ""}`
     : "";
   if (shown && shown.dataset.workerApproval === key) return;
-  shown?.remove();
+  if (shown) retireWorkerApproval(shown);
   if (!approval) return;
   const worktree = workerViewRow(view).worktree || "";
   const decide = (approved) => decideWorkerApproval(view, proposal, approved);
+  if (approval.kind === "patch") {
+    // The shell applies a worker's patch; the worker verifies it and carries on
+    // with its plan (spec 80), as a turn of the shell's own does after spec 77.
+    const review = createPatchReview(withDecidedStates(proposal), worktree, {
+      onResolved: ({ verificationDue }) => (verificationDue ? verifyWorker(view) : null),
+    });
+    review.line.dataset.workerApproval = key;
+    log.append(review.line);
+    presentPatchReview(review);
+    return;
+  }
   const card =
     approval.kind === "command"
       ? createCommandApprovalPreview(proposal, worktree, { decide })
@@ -13439,14 +13479,7 @@ function renderWorkerApproval(view) {
             })
           : approval.kind === "round_budget"
             ? createWorkerRoundBudgetOffer(proposal, { decide })
-            : approval.kind === "patch"
-              ? createPatchPreview(proposal, worktree, {
-                  // The shell applies a worker's patch; the worker verifies it
-                  // and carries on with its plan (spec 80), as a turn of the
-                  // shell's own does after spec 77.
-                  onResolved: () => verifyWorker(view),
-                })
-              : createFallbackOffer(proposal, worktree);
+            : createFallbackOffer(proposal, worktree);
   card.dataset.workerApproval = key;
   // Beside the last answer's body, not in it: the body is re-rendered once
   // its markdown is finalized, which would take the card with it.
@@ -13454,6 +13487,20 @@ function renderWorkerApproval(view) {
   const host = answers[answers.length - 1];
   if (host) host.append(card);
   else log.append(card);
+}
+
+// What the worker waited on is over. A card goes with it; a patch's line stays
+// as the record, and what nobody decided of it is no longer offered.
+function retireWorkerApproval(shown) {
+  const review = patchReviewIn(shown);
+  if (!review) {
+    shown.remove();
+    return;
+  }
+  delete shown.dataset.workerApproval;
+  if (!review.isWaiting()) return;
+  if (openPatchReview === review) hidePatchReview();
+  review.stopWaiting();
 }
 
 async function verifyWorker(view) {
@@ -16913,6 +16960,8 @@ async function restorePendingDecision(tasks, isCurrent = () => true) {
     appendProposals({ message: bubble || log, body }, live, repo());
   } else {
     setPendingDecision(body ? { body } : null, card || null, decision);
+    const review = pendingPatchReview();
+    if (review) presentPatchReview(review);
   }
   if (body) restoreWaitingIndicator(body, decision.statusLabel || "Waiting for you");
 }
@@ -18353,7 +18402,7 @@ async function openPatchLine(line, patchRepo) {
     button.disabled = true;
     try {
       const payload = await api(
-        `/api/patch-review?repo=${encodeURIComponent(repo())}&patch_id=${encodeURIComponent(line.patchId)}`,
+        `/api/patch-review?repo=${encodeURIComponent(patchRepo || repo())}&patch_id=${encodeURIComponent(line.patchId)}`,
       );
       // The user went elsewhere while it was read, or the line was redrawn.
       if (!element.isConnected || workersBoardOpen) return;
@@ -18429,17 +18478,45 @@ const patchReviewsByLine = new WeakMap();
 // puts the same line back.
 const patchReviewsById = new Map();
 
-// A review placed inside the conversation goes with its card (`card !== line`).
+// The open session's `patches` as last read (`/api/session`).
+let openSessionPatches = [];
+
 function settledPatchReview(patchId) {
   const review = patchReviewsById.get(patchId);
-  return review && review.card === review.line && !review.isWaiting() ? review : null;
+  return review && !review.isWaiting() ? review : null;
+}
+
+// The review of the patch a card holds: its line, or a recovery card around it.
+function patchReviewIn(card) {
+  const line = card.matches(".review-line") ? card : card.querySelector(".review-line");
+  return line ? patchReviewsByLine.get(line) || null : null;
+}
+
+// Where a patch of this session is applied and rolled back: a worker's files
+// are in its own checkout. "" when that is unknown.
+function patchRepoFor(sessionId) {
+  if (!isWorkerSession(sessionId)) return repo();
+  return (workerRowFor(sessionId) || findProjectWorkerRow(sessionId))?.worktree || "";
+}
+
+// A payload kept since the patch was proposed or the app started, with what was
+// decided since, so that a decided file is not offered again.
+function withDecidedStates(payload) {
+  const decided = openSessionPatches.find((patch) => patch.patchId === payload.patchId);
+  if (!decided) return payload;
+  const states = new Map(decided.files.map((file) => [file.path, file]));
+  const files = (payload.files || []).map((file) => {
+    const { state, acceptedHunks } = states.get(file.path) || {};
+    return state ? { ...file, state, acceptedHunks } : file;
+  });
+  return { ...payload, files };
 }
 
 // The review of the patch the session waits on, or null. A hidden line is one
 // whose worker suggestion is still to be answered: that is the decision then.
 function pendingPatchReview() {
-  const line = pendingDecision?.card;
-  return line && !line.hidden ? patchReviewsByLine.get(line) || null : null;
+  const review = pendingDecision?.card ? patchReviewIn(pendingDecision.card) : null;
+  return review && !review.line.hidden ? review : null;
 }
 
 // Never moves the focus: the user may be typing, and nothing is preselected.
@@ -18597,19 +18674,6 @@ async function verifyReviewedPatch(review, taskId, patchRepo) {
   });
 }
 
-// A patch review inside the conversation, for the sources spec 120 Task 5
-// moves to the panel: a worker's patch, one reattached after a restart and the
-// one-shot route's. It is the panel's own review with its parts placed here,
-// so every check and choice is the same.
-function createPatchPreview(payload, patchRepo, options = {}) {
-  const review = createPatchReview(payload, patchRepo, options);
-  const wrapper = document.createElement("div");
-  wrapper.className = "patch-preview";
-  wrapper.append(review.heading, review.footer, review.content);
-  review.card = wrapper;
-  return wrapper;
-}
-
 // One patch's review: its state, the parts the panel shows (`heading`,
 // `content`, `footer`) and its `line` in the conversation, all drawn from that
 // state. It is built once per patch and outlives the panel being hidden, so
@@ -18705,10 +18769,6 @@ function createPatchReview(
   notices.className = "review-panel-notices";
   const actions = document.createElement("div");
   actions.className = "review-panel-actions";
-  // Where the composer slot judges a review inside the conversation from: on a
-  // long diff it is on screen long after Apply and Reject have scrolled away
-  // (owner report 2026-11-27).
-  actions.dataset.decisionControls = "";
   const selectionText = document.createElement("span");
   selectionText.className = "review-panel-selection";
   selectionText.setAttribute("role", "status");
@@ -18753,8 +18813,6 @@ function createPatchReview(
     content,
     footer,
     line,
-    // The element the pending decision knows this review by.
-    card: line,
     scrollTop: 0,
     isWaiting: () => !isSettled(),
     hasUnsentChanges: () => Boolean(state.changes),
@@ -18893,11 +18951,8 @@ function createPatchReview(
     return element;
   }
 
-  // Only the panel can be hidden; a review inside the conversation has no ✕.
   function hideButton() {
-    return review.card === line
-      ? [footerButton("Hide", "btn-sm", () => $("review-panel-hide").click())]
-      : [];
+    return footerButton("Hide", "btn-sm", () => $("review-panel-hide").click());
   }
 
   // The footer owns the action (requirement 4). What stopped an apply is said
@@ -18924,13 +18979,13 @@ function createPatchReview(
 
     if (state.superseded) {
       selectionText.textContent = reworking ? "Reworking…" : "";
-      actions.replaceChildren(selectionText, ...hideButton(), ...(retryOffered ? [retry] : []));
+      actions.replaceChildren(selectionText, hideButton(), ...(retryOffered ? [retry] : []));
     } else if (state.changes) {
-      actions.replaceChildren(selectionText, ...hideButton(), sendButton);
+      actions.replaceChildren(selectionText, hideButton(), sendButton);
       updateCounts();
     } else if (isSettled()) {
       selectionText.textContent = syncLine();
-      actions.replaceChildren(selectionText, ...hideButton());
+      actions.replaceChildren(selectionText, hideButton());
     } else if (state.secrets) {
       // Neither is filled: neither choice is the safe default.
       actions.replaceChildren(
@@ -19344,7 +19399,7 @@ function createPatchReview(
     stale.notice.classList.add("review-panel-notice");
     stale.notice.setAttribute("role", "alert");
     render();
-    settlePendingDecision(review.card);
+    settlePendingDecision(line);
     // A reattached card closes its turn out first: that route takes the
     // session's lane too, and run alongside the rework it made the rework's
     // request answer "already working".
@@ -19400,7 +19455,11 @@ function createPatchReview(
       if (sent) {
         setReworkStatus("Reworked. The new patch needs its own Apply.", false);
       } else {
-        setReworkStatus("The rework did not finish.", true);
+        // A worker that still counts its decided patch as waiting takes nothing.
+        setReworkStatus(
+          workerView ? "The worker did not take the rework." : "The rework did not finish.",
+          true,
+        );
       }
     } catch (error) {
       // A busy lane answers 409 `session_working`; its `error` says what the
@@ -19478,7 +19537,7 @@ function createPatchReview(
     state.changes = message ? { sending: false, message } : null;
     if (!message) changesInput.value = "";
     renderFooter();
-    if (!message || review.card !== line || openPatchReview === review) return;
+    if (!message || openPatchReview === review) return;
     // It closed when the turn began. A newer patch's review stays in front.
     if (!openPatchReview) presentPatchReview(review);
     if (openPatchReview !== review) toast(message);
@@ -20082,10 +20141,8 @@ async function loadSession(sessionId) {
   renderSpawnedWorkerEntries(rendered, currentSessionId);
   // Spec 120 requirement 13: what became of each decided patch. A worker's
   // files are in its own checkout, and that is where a rollback writes.
-  const patchRepo = isWorker
-    ? (workerRowFor(currentSessionId) || findProjectWorkerRow(currentSessionId))?.worktree || ""
-    : repo();
-  renderPatchLines(payload.patches, patchRepo);
+  openSessionPatches = payload.patches || [];
+  renderPatchLines(openSessionPatches, patchRepoFor(currentSessionId));
   // Spec 100: a completed worker's durable result follows the conversation it
   // belongs to, with its own explicit continuation.
   renderWorkerResultCards(payload.workerReturns);
@@ -20992,6 +21049,7 @@ async function proposePatchFromChat(prompt, assistantMessage) {
   const indicator = startTurnIndicator(assistantMessage, false);
   indicator.phase({ phase: "tool", label: "Generating patch" });
   const patchRepo = requireRepo();
+  const sessionId = currentSessionId;
   let payload;
   try {
     payload = await api(
@@ -21011,6 +21069,12 @@ async function proposePatchFromChat(prompt, assistantMessage) {
     // caller writes a failure into the bubble.
     indicator.finish(payload ? "complete" : "failed");
   }
+  // A review belongs to the conversation on screen. The user left this one, but
+  // the route also recorded the patch in a session of its own, which offers it.
+  if (sessionId !== currentSessionId) {
+    toast("The patch is ready. Review it in its own session in the sidebar.");
+    return;
+  }
   updateChatMessage(
     assistantMessage,
     `Prepared a patch preview for \`${payload.patchId}\`. Review the diff and apply selected files when ready.`,
@@ -21020,18 +21084,19 @@ async function proposePatchFromChat(prompt, assistantMessage) {
   markMessageUsage(assistantMessage, payload.usage, liveTurnDurationMs(payload, indicator));
   // Spec 107: this one-shot route is not a turn and carries no turn
   // presentation, but what it returns is always one patch to review.
-  const patchCard = createPatchPreview(payload, patchRepo, {
-    onResolved: () => settlePendingDecision(patchCard),
+  const review = createPatchReview(payload, patchRepo, {
+    onResolved: () => settlePendingDecision(review.line),
   });
   setPendingDecision(
     assistantMessage,
-    patchCard,
+    review.line,
     payload.pendingDecision || {
       kind: "patch",
       label: "Review the patch",
       cardId: payload.patchId || "",
     },
   );
+  presentPatchReview(review);
 }
 
 // Turns this window has sent or resumed, from the click until the stream's own
@@ -21434,8 +21499,7 @@ async function sendChatPrompt(options = {}) {
   // A worker's turns run in its own process (requirement 4): its composer
   // talks to the worker, never to the shell's turn routes.
   if (workerView) {
-    await sendWorkerComposer(promptOverride);
-    return true;
+    return sendWorkerComposer(promptOverride);
   }
   // Spec 110 D7: while this session works, the composer's message goes into
   // the running turn instead of starting a second one.

@@ -553,9 +553,14 @@ It stays between 380px and what leaves the conversation 420px, and is kept on
 this Mac. At 1100px and below there is no room for two columns: the panel covers
 part of the conversation, up to 620px wide, and cannot be resized.
 
-A worker's patch, a patch reattached after a restart and a one-shot patch still
-show the same review inside the conversation (`.patch-preview`, with the footer
-above the diffs) until spec 120 Task 5 moves them.
+**Every patch uses it,** wherever it comes from: a turn, a worker, a restart or
+the one-shot edit request. No source draws a diff in the conversation. A patch
+reattached after a restart keeps its recovery card, which says why it is back,
+and its line is in that card. A worker's patch has its line at the end of the
+worker's conversation. A waiting line inside `.pending-decision`, also within a
+card, has no accent edge of its own, because the frame draws it. When a card
+asks first (*Run in a worker* or *Continue here*), the line and the panel come
+after the answer. **Reject** never asks what should change in a worker's session.
 
 ### Hook review
 

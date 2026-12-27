@@ -1,5 +1,5 @@
-//! Spec 120 Tasks 2 to 4 (`docs/specs/120_patch_review_panel/proposal.md`
-//! requirements 1-15 and 17-19): the review panel, the lines of decided patches
+//! Spec 120 Tasks 2 to 5 (`docs/specs/120_patch_review_panel/proposal.md`
+//! requirements 1-19): the review panel, the lines of decided patches
 //! and the question a rejection asks. As for the other assertions about `app.js`, these read its source; the behaviour itself was driven on
 //! the inspection harness (the task's progress row).
 
@@ -252,6 +252,12 @@ fn a_verification_starts_only_when_it_is_due() {
         !one_shot.contains("startVerification") && !one_shot.contains("verifyReviewedPatch"),
         "{one_shot}"
     );
+    // A rejected patch leaves nothing to verify, in a worker's session either.
+    let worker = app_js_function("renderWorkerApproval");
+    assert!(
+        worker.contains("verificationDue ? verifyWorker(view) : null"),
+        "{worker}"
+    );
 }
 
 /// Requirement 15: the open panel is the waiting patch's home, and Show opens
@@ -407,7 +413,7 @@ fn rollback_is_per_file_and_a_refusal_stays_beside_it() {
         assert!(rollback.contains(needle), "{needle} in {rollback}");
     }
     // A worker's files are in its own checkout.
-    assert!(app_js_function("loadSession").contains("?.worktree || \"\""));
+    assert!(app_js_function("loadSession").contains("patchRepoFor(currentSessionId)"));
 }
 
 /// Requirements 17 and 19: Reject opens the question only when it would end
@@ -503,5 +509,124 @@ fn a_change_adds_no_git_status_message() {
     assert_eq!(
         review.matches("await refreshRepoBarAfterChange(").count(),
         2
+    );
+}
+
+/// Requirement 16: the panel is the only review. No source places one inside
+/// the conversation, and each opens the panel itself.
+#[test]
+fn every_patch_source_uses_the_panel() {
+    assert!(!super::APP_JS.contains("createPatchPreview"));
+    assert!(!super::APP_JS.contains("patch-preview"));
+    assert!(!include_str!("../static/style.css").contains(".patch-preview"));
+    for source in ["renderWorkerApproval", "proposePatchFromChat"] {
+        let body = app_js_function(source);
+        assert!(body.contains("createPatchReview("), "{source}");
+        assert!(body.contains("presentPatchReview(review)"), "{source}");
+    }
+    // A reattached patch opens once its card is in place: framed as the
+    // session's decision, or, in a worker's session, which has none, after
+    // the cards.
+    let card = app_js_function("createReattachedApprovalCard");
+    assert!(card.contains("wrapper.append(review.line);"), "{card}");
+    for placed in ["restorePendingDecision", "renderRecoveryPrompts"] {
+        let body = app_js_function(placed);
+        assert!(body.contains("presentPatchReview(review)"), "{placed}");
+    }
+}
+
+/// A worker's checkout is its worktree: apply, reject, View and Rollback all
+/// take it from the same place, and never fall back to the source checkout.
+#[test]
+fn a_workers_patch_is_decided_in_its_own_checkout() {
+    let home = app_js_function("patchRepoFor");
+    assert!(
+        home.contains("if (!isWorkerSession(sessionId)) return repo();"),
+        "{home}"
+    );
+    assert!(home.contains("?.worktree || \"\""), "{home}");
+    assert!(
+        app_js_function("createReattachedApprovalCard")
+            .contains("patchRepoFor(approval.sessionId)")
+    );
+    assert!(
+        app_js_function("openPatchLine")
+            .contains("/api/patch-review?repo=${encodeURIComponent(patchRepo || repo())}")
+    );
+}
+
+/// The progress feed never learns what was decided about a worker's patch, so
+/// the window's review, the session's log and a reattached card are asked, and
+/// a decided file is not offered again.
+#[test]
+fn a_decided_worker_patch_is_not_offered_again() {
+    let shows = app_js_function("workerApprovalToShow");
+    assert!(
+        shows.contains("workerPatchWaits(approval.proposal.patchId)"),
+        "{shows}"
+    );
+    let waits = app_js_function("workerPatchWaits");
+    assert!(
+        waits.contains("if (settledPatchReview(patchId)) return false;"),
+        "{waits}"
+    );
+    assert!(waits.contains("reattachedApprovals.some("), "{waits}");
+    assert!(waits.contains("file.state === \"pending\""), "{waits}");
+    assert!(app_js_function("renderWorkerApproval").contains("withDecidedStates(proposal)"));
+    assert!(
+        app_js_function("createReattachedApprovalCard")
+            .contains("withDecidedStates(approval.payload)")
+    );
+    // The states come from the session read, before any card is drawn from them.
+    assert!(app_js_function("loadSession").contains("openSessionPatches = payload.patches || [];"));
+}
+
+/// What a worker waited on is over: its card goes, a patch's line stays as the
+/// record. Nobody decided the rest, so nothing is sent for it.
+#[test]
+fn a_workers_line_stays_when_its_wait_is_over() {
+    let retire = app_js_function("retireWorkerApproval");
+    let kept = retire
+        .find("if (!review.isWaiting()) return;")
+        .expect("a settled line stays as it is");
+    let undecided = retire.find("review.stopWaiting();").unwrap();
+    assert!(kept < undecided, "{retire}");
+    assert!(!retire.contains("api("), "{retire}");
+}
+
+/// Board and sidebar **Review**: the user asked, so the panel opens even after
+/// ✕ and takes the focus.
+#[test]
+fn reviewing_a_workers_patch_opens_the_panel() {
+    let open = app_js_function("openWorkerSessionAt");
+    let show = open.find("showPatchReview(patch);").expect("it opens");
+    let focus = open.find("$(\"review-panel\").focus(").unwrap();
+    assert!(show < focus, "{open}");
+}
+
+/// The one-shot route has no lane, so the user can leave while it runs. Its
+/// patch is then in a session of its own, not in the one on screen.
+#[test]
+fn a_one_shot_patch_is_not_shown_in_another_session() {
+    let one_shot = app_js_function("proposePatchFromChat");
+    let left = one_shot
+        .find("if (sessionId !== currentSessionId) {")
+        .expect("it checks the session on screen");
+    let review = one_shot.find("createPatchReview(").unwrap();
+    assert!(left < review, "{one_shot}");
+}
+
+/// A worker that takes no message leaves a stale patch's rework unsent, and
+/// the panel must not say "Reworked".
+#[test]
+fn a_rework_a_worker_did_not_take_is_not_called_done() {
+    assert!(
+        app_js_function("sendChatPrompt").contains("return sendWorkerComposer(promptOverride);")
+    );
+    let review = app_js_function("createPatchReview");
+    let rework = inner(review, "requestRework");
+    assert!(
+        rework.contains("workerView ? \"The worker did not take the rework.\""),
+        "{rework}"
     );
 }

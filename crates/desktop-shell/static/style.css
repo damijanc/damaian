@@ -1227,15 +1227,6 @@ button:disabled {
   padding-top: 10px;
 }
 
-/* A review placed inside the conversation: a worker's, a reattached and a
-   one-shot patch until spec 120 Task 5 moves them to the panel. */
-.patch-preview {
-  min-width: 0;
-  display: grid;
-  gap: 12px;
-  margin-top: 12px;
-}
-
 /* Spec 115: a stale patch's notice — what changed since its preview, and what
    became of the rework. */
 .patch-stale-notice {
@@ -4344,11 +4335,6 @@ body.review-panel-resizing {
   margin: 10px 12px;
 }
 
-.patch-preview .review-panel-footer {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-}
-
 .review-panel-footer[hidden],
 .review-panel-notices[hidden] {
   display: none;
@@ -4464,8 +4450,9 @@ body.review-panel-resizing {
   font-weight: 600;
 }
 
-/* `.pending-decision` around it already draws the accent edge. */
-.pending-decision > .review-line[data-state="waiting"] {
+/* `.pending-decision` around it already draws the accent edge, also when a
+   worker suggestion or a recovery card holds the line. */
+.pending-decision .review-line[data-state="waiting"] {
   border-left: 0;
   padding-left: 0;
 }

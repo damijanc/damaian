@@ -87,6 +87,12 @@ pub(super) fn isolated_data_dir() -> &'static std::path::Path {
 static ISOLATE_DATA_DIR_BEFORE_ANY_TEST: extern "C" fn() = isolate_data_dir_before_any_test;
 
 extern "C" fn isolate_data_dir_before_any_test() {
+    // The inspection harness starts a worker as the shell does, from its own
+    // executable, which is this one; libtest would refuse the arguments.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some(crate::WORKER_FLAG) {
+        std::process::exit(crate::run_worker_from_args(args));
+    }
     isolated_data_dir();
 }
 
@@ -1286,7 +1292,7 @@ fn the_plan_card_renders_budget_rows_without_dimension_logic() {
     let card = app
         .split("function createPlanReview")
         .nth(1)
-        .and_then(|rest| rest.split("function createPatchPreview").next())
+        .and_then(|rest| rest.split("function createPatchReview").next())
         .expect("the plan review card");
     assert!(card.contains("budgetReview.rows"), "{card}");
     assert!(card.contains("row.label"), "{card}");
@@ -3022,7 +3028,7 @@ fn app_js_shows_a_stale_patch_and_starts_its_rework() {
     for needle in [
         "state.superseded = staleFiles;",
         "createStaleNotice(staleFiles)",
-        "settlePendingDecision(review.card);",
+        "settlePendingDecision(line);",
         ".then(requestRework);",
     ] {
         assert!(show.contains(needle), "showStale lacks {needle}: {show}");
@@ -3070,7 +3076,7 @@ fn app_js_shows_a_stale_patch_and_starts_its_rework() {
     assert!(
         rework.contains("setReworkStatus(result.reason || ")
             && rework.contains("setReworkStatus(error.message || ")
-            && rework.contains(r#"setReworkStatus("The rework did not finish.", true);"#),
+            && rework.contains(r#": "The rework did not finish.","#),
         "{rework}"
     );
     assert!(
@@ -3129,8 +3135,8 @@ fn app_js_settles_a_reattached_patch_when_it_is_superseded_or_resolved() {
 
     let reattached = app_js_function("createReattachedApprovalCard");
     let patch = &reattached[reattached
-        .find("createPatchPreview(approval.payload, repo(), {")
-        .expect("a reattached patch is a patch card")..];
+        .find("createPatchReview(")
+        .expect("a reattached patch is a patch review")..];
     assert!(
         patch.contains("settlePendingDecision(wrapper);")
             && patch.contains(r#"resolveReattachedApproval(approval, "resolved");"#),
@@ -3227,7 +3233,7 @@ fn app_js_reloads_a_rework_turn_with_its_notice() {
 fn app_js_redraws_a_superseded_patch_as_a_settled_record() {
     let load = app_js_function("loadSession");
     assert!(
-        load.contains("renderPatchLines(payload.patches, patchRepo);"),
+        load.contains("renderPatchLines(openSessionPatches, patchRepoFor(currentSessionId));"),
         "{load}"
     );
     assert!(!super::APP_JS.contains("upersededPatch"));
@@ -3692,19 +3698,14 @@ fn app_js_places_every_pending_decision_kind_above_the_composer() {
     assert!(set.contains("scrollIntoView({ block: \"nearest\" })"));
     // Spec 112 requirement 5: no pointer in the bubble; the slot is the
     // pointer while the card is out of view.
-    // The card's answer controls when it marks them (a patch's Apply and
-    // Reject): a long diff keeps the frame in view after they have scrolled
-    // away (owner report 2026-11-27).
+    // The card's answer controls when it marks them, as a pull request's card
+    // does: a long card keeps the frame in view after they have scrolled away
+    // (owner report 2026-11-27).
     assert!(
         set.contains("frame?.querySelector(\"[data-decision-controls]\") || frame"),
         "{set}"
     );
     assert!(set.contains("observeStatusHome(home)"), "{set}");
-    let patch = app_js_function("createPatchReview");
-    assert!(
-        patch.contains("actions.dataset.decisionControls"),
-        "a review inside the conversation marks Apply and Reject as its controls"
-    );
     let focus = app_js_function("focusPendingDecision");
     assert!(
         focus.contains("(pendingDecision.home || frame).scrollIntoView("),
@@ -3713,7 +3714,7 @@ fn app_js_places_every_pending_decision_kind_above_the_composer() {
     // The one-shot patch route has no turn, but its card follows the rule.
     let one_shot = app_js_function("proposePatchFromChat");
     assert!(one_shot.contains("setPendingDecision("));
-    assert!(!one_shot.contains("body.append(createPatchPreview"));
+    assert!(!one_shot.contains("body.append(review"), "{one_shot}");
 }
 
 /// Owner report 2026-11-27: the repo bar offered "Fix N errors" for as long as
@@ -3811,7 +3812,7 @@ fn app_js_typing_over_a_pending_plan_declines_it_with_changes() {
     let steering = send
         .find("return sendSteeringNote(working.sessionId)")
         .expect("steering notes go first");
-    let worker = send.find("await sendWorkerComposer(").unwrap();
+    let worker = send.find("return sendWorkerComposer(").unwrap();
     let pending = send
         .find("const pending = pendingDecisionApplies();")
         .expect("sendChatPrompt reads the pending decision");
@@ -5336,6 +5337,15 @@ fn delivery_harness_repositories(data_dir: &Path) -> (String, String, String, St
 /// It binds port 4899; set `DAMAIAN_UI_INSPECTION_PORT` to use another
 /// when 4899 is taken by another checkout's server.
 ///
+/// Set `DAMAIAN_UI_INSPECTION_DATA_DIR` to the `data_dir` an earlier run
+/// printed to start again on it, as after a restart of the app: nothing is
+/// seeded, and the same repository is opened.
+///
+/// Workers start as this same binary. They need `enable_worker_sessions=true`
+/// in `<data_dir>/config/user.conf`, a repository with a commit (it is seeded
+/// without Git), and a short `TMPDIR` such as `/tmp/d` when the server starts:
+/// a worker's socket path may have 103 bytes, and the default folder is longer.
+///
 /// Then, in the browser console (the token gates every `/api/` route):
 ///
 /// ```js
@@ -5345,6 +5355,15 @@ fn delivery_harness_repositories(data_dir: &Path) -> (String, String, String, St
 #[test]
 #[ignore]
 fn serves_the_ui_for_manual_inspection() {
+    if let Ok(data_dir) = std::env::var("DAMAIAN_UI_INSPECTION_DATA_DIR") {
+        // Only a directory this harness seeded has the file, so the user's own
+        // is never opened.
+        let repo_arg = fs::read_to_string(Path::new(&data_dir).join(INSPECTION_REPOSITORY_FILE))
+            .expect("a data directory of an earlier inspection run");
+        unsafe { std::env::set_var("DAMAIAN_DATA_DIR", &data_dir) };
+        serve_inspection(repo_arg, Path::new(&data_dir));
+        return;
+    }
     let data_dir = isolated_data_dir().to_path_buf();
     let repo = std::env::temp_dir().join(format!(
         "damaian-ui-inspection-{}",
@@ -5602,20 +5621,6 @@ fn serves_the_ui_for_manual_inspection() {
     let (delivery_repo, delivery_session, recovery_repo, recovery_session) =
         delivery_harness_repositories(&data_dir);
 
-    // 4899 unless overridden, so two checkouts can be inspected at once
-    // without stopping each other's server.
-    let port = std::env::var("DAMAIAN_UI_INSPECTION_PORT")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(4899);
-    let options = ShellOptions {
-        port,
-        default_repo: Some(repo_arg.clone()),
-        api_token: "damaian-ui-inspection-token".to_string(),
-    };
-    println!("UI inspection server: http://127.0.0.1:{}/", options.port);
-    println!("  apiToken = \"{}\"", options.api_token);
-    println!("  repository = {repo_arg}");
     println!("  session = {}", session.id);
     println!("  refused-in-Ask session = {refused_session}");
     println!("  recorded web diagnostic session = {diagnosed_session}");
@@ -5651,7 +5656,29 @@ fn serves_the_ui_for_manual_inspection() {
     println!("  delivery session = {delivery_session}");
     println!("  recovery repo (spec 37: interrupted pull-request creation) = {recovery_repo}");
     println!("  recovery session = {recovery_session}");
+    fs::write(data_dir.join(INSPECTION_REPOSITORY_FILE), &repo_arg).unwrap();
+    serve_inspection(repo_arg, &data_dir);
+}
+
+/// Names the repository of a seeded inspection directory, for a later start.
+const INSPECTION_REPOSITORY_FILE: &str = "inspection-repository";
+
+fn serve_inspection(repo_arg: String, data_dir: &Path) {
+    // 4899 unless overridden, so two checkouts can be inspected at once
+    // without stopping each other's server.
+    let port = std::env::var("DAMAIAN_UI_INSPECTION_PORT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(4899);
+    println!("UI inspection server: http://127.0.0.1:{port}/");
+    println!("  repository = {repo_arg}");
     println!("  data_dir = {}", data_dir.display());
+    let options = ShellOptions {
+        port,
+        default_repo: Some(repo_arg),
+        api_token: "damaian-ui-inspection-token".to_string(),
+    };
+    println!("  apiToken = \"{}\"", options.api_token);
     run_server(options).expect("serve the UI");
 }
 

@@ -532,7 +532,7 @@ pub(crate) fn session_verification_json(engine: &WorkspaceEngine, session_id: &s
 
 /// Shaped identically to `/api/propose-edit`'s response (`patchId` +
 /// `summary` + `files`) so the frontend can render both with the exact same
-/// `createPatchPreview` component regardless of whether the patch came from
+/// `createPatchReview` component regardless of whether the patch came from
 /// a `propose_patch` tool call mid-chat or the dedicated one-shot edit flow.
 pub(crate) fn patch_proposal_json(result: &ChatTurnResult) -> String {
     let Some(proposal) = &result.patch_proposal else {

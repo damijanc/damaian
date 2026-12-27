@@ -1886,6 +1886,29 @@ If it does, reuse it; otherwise add with_retry in retry.rs.</div>
           <button type="button" class="btn-sm btn-quiet">View</button>
         </div>
       </div>
+      <p class="sg-note">
+        A patch reattached after a restart has its line in the recovery card. The frame of the
+        pending decision draws the accent edge, so the line has none:
+      </p>
+      <div class="sg-card">
+        <section class="pending-decision" data-waiting="true">
+          <section class="recovery-card">
+            <p class="recovery-card-eyebrow">Still waiting for you</p>
+            <p class="recovery-card-headline">
+              A patch was waiting for your review when Damaian stopped
+            </p>
+            <p class="recovery-card-note">
+              The patch is still on disk and still applies. Reviewing it here changes nothing
+              else.
+            </p>
+            <div class="review-line" data-state="waiting">
+              <span class="review-line-mark" aria-hidden="true">●</span>
+              <span class="review-line-text">Review the patch · 2 files · +34 −6</span>
+              <button type="button" class="btn-sm btn-quiet">Open</button>
+            </div>
+          </section>
+        </section>
+      </div>
     </section>
 
     <section class="sg-section">
