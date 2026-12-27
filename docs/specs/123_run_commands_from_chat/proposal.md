@@ -90,12 +90,14 @@ reaches the model although the user neither pressed **Play** for it nor asked.
    not a reload, not an answer to a question.
 4. **It runs in the open terminal** (owner, 2026-12-27), as if the user had typed
    it, and stays in that shell's history. When no terminal is open, one starts
-   without opening the panel. A `cd` or a variable set by one command is there
-   for the next.
-5. **It runs in the right project.** When the terminal is outside the session's
-   working folder (a worker's own checkout, in a worker session), Damaian first
-   changes to that folder, visibly. A command meant for a directory inside it
-   says so in its own text, such as `(cd backend && make test)`.
+   without opening the panel. A variable set by one command is there for
+   the next.
+5. **It always starts in the session's working folder** (owner, 2026-12-27; a
+   worker's own checkout, in a worker session). When the terminal is anywhere else,
+   also in a folder inside it, Damaian puts the change of folder in front, in the
+   same line: `cd '/work/project' && git push`. The terminal stays there. A command
+   meant for a directory inside it says so in its own text, such as
+   `(cd backend && make test)`.
    **One command at a time:** while the terminal is busy, with a run or with
    something the user started, every **Play** is disabled and says so. Text the
    user has half typed is neither lost nor joined to the command.

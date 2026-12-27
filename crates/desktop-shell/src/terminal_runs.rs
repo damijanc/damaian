@@ -350,21 +350,25 @@ impl TerminalRuns {
                 );
             }
         }
-        let terminal_folder = status
+        // Also from a folder inside it: a command is written for the session's
+        // folder and must not depend on where the terminal happens to be.
+        let is_there = status
             .folder
             .and_then(|folder| folder.canonicalize().ok())
-            .filter(|folder| is_in_project(folder, &session_folder));
-        let change_folder = terminal_folder.is_none().then_some(change_folder);
-        let folder = terminal_folder.unwrap_or_else(|| session_folder.clone());
-        if folder != session_folder {
-            refuse_unplayable(&engine, command, &folder)?;
-        }
+            .is_some_and(|folder| folder == session_folder);
+        let (change_folder, line) = if is_there {
+            (None, command.to_string())
+        } else if is_one_and_list(command) {
+            (None, format!("{change_folder} && {command}"))
+        } else {
+            (Some(change_folder), command.to_string())
+        };
 
         let run = ChatCommandRun {
             run_id: create_id("run"),
             task_id: request.task_id.clone(),
             command: command.to_string(),
-            folder: folder.to_string_lossy().to_string(),
+            folder: session_folder.to_string_lossy().to_string(),
             state: ChatCommandState::Running,
             exit_code: None,
             started_at_ms: now_millis(),
@@ -386,11 +390,12 @@ impl TerminalRuns {
                 runs.run_watched(
                     &chunks,
                     change_folder.as_deref(),
-                    &run,
+                    &line,
+                    &run.run_id,
                     engine.scanner.clone(),
                 )
             } else {
-                runs.run_unseen(change_folder.as_deref(), &session_folder, &run.command)
+                runs.run_unseen(change_folder.as_deref(), &session_folder, &line)
             };
             let seen_end = outcome.state != ChatCommandState::Unknown;
             let ended_at_ms = seen_end.then(now_millis);
@@ -499,7 +504,8 @@ impl TerminalRuns {
         &self,
         chunks: &Receiver<ShellChunk>,
         change_folder: Option<&str>,
-        run: &ChatCommandRun,
+        line: &str,
+        run_id: &str,
         scanner: SecretScanner,
     ) -> Outcome {
         if let Some(change_folder) = change_folder {
@@ -517,7 +523,7 @@ impl TerminalRuns {
                 end => return self.outcome(end, tail.text(), false),
             }
         }
-        if let Err(outcome) = self.type_line(Some(chunks), &run.command) {
+        if let Err(outcome) = self.type_line(Some(chunks), line) {
             return outcome;
         }
         let mut live = LiveOutput::new(scanner, self.limits.live);
@@ -527,7 +533,7 @@ impl TerminalRuns {
             }
             if let Some(text) = live.due(now) {
                 (self.events)(RunEvent::Output {
-                    run_id: run.run_id.clone(),
+                    run_id: run_id.to_string(),
                     text,
                 });
             }
@@ -763,14 +769,15 @@ fn session_folder(
     }
 }
 
-/// Whether `folder` is `project` or lies inside it, and not in another checkout
-/// there: a worker's lies inside the project it was made from.
-fn is_in_project(folder: &Path, project: &Path) -> bool {
-    folder.starts_with(project)
-        && folder
-            .ancestors()
-            .take_while(|folder| *folder != project)
-            .all(|folder| !folder.join(".git").exists())
+/// Whether `cd … && command` runs nothing of `command` when the `cd` fails. In
+/// `cd … && a; b` and `cd … && a || b`, `b` would still run, in the wrong
+/// folder. Looks at characters only, so a quoted `;` also counts.
+fn is_one_and_list(command: &str) -> bool {
+    let rest = command
+        .replace("&&", "")
+        .replace(">&", "")
+        .replace("&>", "");
+    !rest.contains([';', '&']) && !rest.contains("||")
 }
 
 fn refuse_unplayable(engine: &WorkspaceEngine, command: &str, folder: &Path) -> Result<(), String> {
@@ -1206,12 +1213,10 @@ mod tests {
         assert_eq!(run.state, ChatCommandState::Passed);
         assert_eq!(run.folder, repo.to_string_lossy());
         let quoted = repo.to_string_lossy().replace('\'', r"'\''");
+        assert_eq!(run.command, "git push", "stored as the user saw it");
         assert_eq!(
             fixture.shell.typed(),
-            [
-                format!("{PUSH}cd '{quoted}'\r"),
-                format!("{PUSH}git push\r")
-            ]
+            [format!("{PUSH}cd '{quoted}' && git push\r")]
         );
     }
 
@@ -1221,29 +1226,42 @@ mod tests {
             whole("cd: permission denied\r\n", 1, Path::new("/usr"))
         });
         fixture.set(|status| status.folder = Some(PathBuf::from("/usr")));
-        let run = fixture.run("git push");
+        let run = fixture.run("make clean; rm out");
         assert_eq!(run.state, ChatCommandState::Failed);
         assert_eq!(run.output, "cd: permission denied\n");
         assert_eq!(fixture.shell.typed().len(), 1);
     }
 
     #[test]
-    fn a_folder_inside_the_sessions_is_kept_unless_it_is_another_checkout() {
+    fn a_terminal_in_a_folder_inside_the_sessions_changes_to_the_sessions_folder_too() {
         let fixture = Fixture::new("run-inside", |_| whole("", 0, Path::new("/x")));
         let inside = fixture.repo.join("src/deep");
         std::fs::create_dir_all(&inside).unwrap();
-        fixture.set(|status| status.folder = Some(inside.clone()));
-        assert_eq!(fixture.run("true").folder, inside.to_string_lossy());
-        assert_eq!(fixture.shell.typed().len(), 1);
+        fixture.set(|status| status.folder = Some(inside));
+        assert_eq!(fixture.run("true").folder, fixture.repo.to_string_lossy());
+        let cd = format!("cd '{}'", fixture.repo.display());
+        assert_eq!(fixture.shell.typed(), [format!("{PUSH}{cd} && true\r")]);
+    }
 
-        // A worker's checkout lies inside the project it was made from.
-        let worker = fixture.repo.join(".damaian/worktrees/other");
-        std::fs::create_dir_all(worker.join("src")).unwrap();
-        std::fs::write(worker.join(".git"), "gitdir: elsewhere\n").unwrap();
-        fixture.set(|status| status.folder = Some(worker.join("src")));
-        fixture.start("git push").unwrap();
-        assert_eq!(fixture.until_end().0.folder, fixture.repo.to_string_lossy());
-        assert!(fixture.shell.typed()[1].contains("cd '"));
+    #[test]
+    fn a_command_joins_the_folder_change_only_when_all_of_it_needs_the_folder() {
+        for command in [
+            "git push",
+            "git add . && git push",
+            "make test 2>&1 | tail -5",
+            "make &> log",
+            "(cd backend && make test)",
+        ] {
+            assert!(is_one_and_list(command), "{command}");
+        }
+        for command in [
+            "make clean; rm -rf out",
+            "make test || make clean",
+            "make serve &",
+            "for i in 1 2; do echo $i; done",
+        ] {
+            assert!(!is_one_and_list(command), "{command}");
+        }
     }
 
     #[test]
@@ -1372,7 +1390,7 @@ mod tests {
             status.reports_commands = false;
             status.folder = Some(PathBuf::from("/usr"));
         });
-        fixture.start("make test").unwrap();
+        fixture.start("make a; make b").unwrap();
         fixture.wait_for_typed(1);
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(fixture.shell.typed().len(), 1, "typed before the change");
@@ -1382,9 +1400,14 @@ mod tests {
 
         fixture.set(|status| status.folder = Some(PathBuf::from("/usr")));
         std::thread::sleep(LIMITS.unseen_start * 3);
-        fixture.start("make test").unwrap();
+        fixture.start("make a; make b").unwrap();
         assert_eq!(fixture.until_end().0.state, ChatCommandState::Failed);
         assert_eq!(fixture.shell.typed().len(), 3, "only the folder change");
+
+        std::thread::sleep(LIMITS.unseen_start * 3);
+        fixture.start("make test").unwrap();
+        assert_eq!(fixture.until_end().0.state, ChatCommandState::Unknown);
+        assert!(fixture.shell.typed()[3].ends_with("' && make test\r"));
     }
 
     #[test]
