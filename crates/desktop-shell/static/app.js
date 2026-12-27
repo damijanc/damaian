@@ -12951,6 +12951,16 @@ function pollWorkerProgressNow(view) {
   if (view === workerView && !view.inFlight) void pollWorkerProgress();
 }
 
+// The engine's control for a worker as it is now, for a send that follows a
+// decision at once: the last poll can be a second old and still wait on it. The
+// events stay with the poll, which reads them in order.
+async function readWorkerControl(view) {
+  const answer = await api(
+    `/api/worker-progress?session=${encodeURIComponent(view.sessionId)}&after=${view.after}`,
+  );
+  if (answer.control) view.control = answer.control;
+}
+
 document.addEventListener("visibilitychange", () => {
   const view = workerView;
   if (document.hidden || !view || view.inFlight || view.timer) return;
@@ -19440,6 +19450,8 @@ function createPatchReview(
         setReworkStatus(result.reason || "The rework could not start.", true);
         return;
       }
+      // The refused apply closed the patch after the worker view's last read.
+      if (workerView) await readWorkerControl(workerView);
       // The review was built in the session on screen; one the user has since
       // left must not get this turn.
       if (result.sessionId && result.sessionId !== currentSessionId) {
@@ -19455,7 +19467,7 @@ function createPatchReview(
       if (sent) {
         setReworkStatus("Reworked. The new patch needs its own Apply.", false);
       } else {
-        // A worker that still counts its decided patch as waiting takes nothing.
+        // A worker that is busy or has ended takes nothing.
         setReworkStatus(
           workerView ? "The worker did not take the rework." : "The rework did not finish.",
           true,

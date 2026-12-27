@@ -34,6 +34,11 @@ the user to interpret the process state.
 2. A task holding a patch or provider-fallback proposal is **Needs your
    decision** even though its worker process is idle. Its review card remains
    the action; the composer cannot start a second task around that decision.
+   A patch with nothing left to decide is not a decision (amended 2026-12-27):
+   once every file is rejected, or the patch went stale (#115), the composer
+   takes a message again, and a stale patch's rework reaches the worker. A patch
+   with a file still pending, a command, a plan, checks, a question and a
+   fallback offer keep waiting.
 3. A completed task says that it is complete and changes the composer to **Send
    follow-up**. An unfinished idle task says why it stopped and uses **Continue
    task** with an instruction appropriate to the recorded outcome.
@@ -77,6 +82,13 @@ the user to interpret the process state.
 - The engine's composer model refuses a decision-pending idle worker, names
   completed work as a follow-up, and names an unfinished settled task as
   continuation. `app.js` only transports the returned command.
+- `TaskControlService::worker_control` reads what a `waiting_for_approval` task
+  waits on from the session log, because nothing moves the task on when its patch
+  is rejected or goes stale. A settled patch (`patch_already_decided`) reads
+  **Patch closed** and takes a message. It keeps waiting while that patch's
+  verification is due, since the worker runs that next (#80), when the link or
+  the patch cannot be read, and whenever the worker's process itself holds an
+  approval or a question.
 - `workers.rs::worker_row` asks the same engine service for the row's control
   model. The engine classifies an idle task with `waiting_for_approval` as
   **Needs you**, using the task status and typed lifecycle facts rather than
@@ -104,3 +116,10 @@ Local checks passed on 2026-10-31:
 - `npm run specs:check -- --strict`.
 
 The workspace-wide clippy and test suite remain CI-only under `AGENTS.md`.
+
+Amendment of 2026-12-27 (requirement 2, a patch with nothing left to decide):
+five tests in `workspace-engine/tests/task_control.rs` cover a whole rejection,
+a stale patch's rework, a verification that is due, a waiting process or
+question, and every other pause. `a_rework_reads_a_workers_control_again_before_it_is_sent`
+covers the window. Both cases were driven with real workers on the inspection
+harness. Workspace clippy and the full suite are left to CI.

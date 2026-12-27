@@ -543,7 +543,9 @@ events on `taskId` (context §3.5).
   [#77](../77_continue_the_task_after_verification.md) put it in the engine,
   and [#80](../80_worker_verifies_after_its_patch.md) has the worker run it: a
   settled patch card sends `verify`, and a check card is answered with
-  `checks`.
+  `checks`. A patch rejected whole or found stale has no verification to run, so
+  the worker takes the next `message` instead
+  ([#99](../99_worker_task_outcomes.md) requirement 2).
 - **Provider fallback offers** (#56) end the turn the same way, with the
   worker idle. The worker holds only the configured provider's key, so the
   offer is answered through the shell's existing route with the worktree as

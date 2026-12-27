@@ -945,12 +945,17 @@ impl TaskControl {
         outcome: Option<&crate::task_outcomes::TaskTerminalOutcome>,
     ) -> Self {
         let report = facts.report;
-        Self::worker_control_for(facts, outcome).with_report_facts(report)
+        Self::worker_control_for(facts, outcome, false).with_report_facts(report)
     }
 
+    /// `patch_settled`: the task's status still says it waits, but on a patch
+    /// that has nothing left to decide. [`TaskControlService::worker_control`]
+    /// reads it from the session log; without the log it is `false`, and a
+    /// waiting status is a waiting decision.
     fn worker_control_for(
         facts: WorkerTaskFacts<'_>,
         outcome: Option<&crate::task_outcomes::TaskTerminalOutcome>,
+        patch_settled: bool,
     ) -> Self {
         let task = facts.task;
         let reported_task_status = facts.reported_task_status.clone();
@@ -981,12 +986,19 @@ impl TaskControl {
         }
         // The engine decides "needs a decision" from the typed process state and
         // the durable or reported status. The shell only transports those facts.
+        //
+        // A patch ends the worker's turn, so nothing moves the task on when the
+        // user rejects it or it goes stale: a settled patch lifts the two
+        // statuses. It never lifts what the process itself holds, an approval
+        // or a question, because the process would refuse a message.
         let waiting_for_decision = facts.state == WorkerProcessState::WaitingForApproval
-            || matches!(effective_status, Some(TaskStatus::WaitingForApproval))
-            || matches!(
-                reported_task_status.as_ref(),
-                Some(TaskStatus::WaitingForApproval)
-            );
+            || facts.pending_question
+            || (!patch_settled
+                && (matches!(effective_status, Some(TaskStatus::WaitingForApproval))
+                    || matches!(
+                        reported_task_status.as_ref(),
+                        Some(TaskStatus::WaitingForApproval)
+                    )));
         let reasons = facts
             .report
             .map(|report| report.reasons.clone())
@@ -1273,6 +1285,34 @@ impl TaskControl {
             )
         {
             return control;
+        }
+
+        if patch_settled {
+            return Self {
+                task_id: task.map(|task| task.id.clone()),
+                status: task_status,
+                outcome: TaskOutcomeKind::Incomplete,
+                dot: WorkerDot::Failed,
+                group: WorkerBoardGroup::Finished,
+                headline: "Patch closed".to_string(),
+                detail: "The worker's patch has nothing left to decide. Send a message to say \
+                         what should happen next."
+                    .to_string(),
+                needs_decision: false,
+                ended: false,
+                progress_current: true,
+                show_round: false,
+                reasons,
+                waivers,
+                primary_action: Some(continue_message_action()),
+                board_action: Some(open_action()),
+                actions: Vec::new(),
+                composer: Some(composer_for(continue_message_action())),
+                terminal_outcome: outcome.cloned(),
+                accepted_failures: Vec::new(),
+                reason_groups: Vec::new(),
+                outcome_card: false,
+            };
         }
 
         if facts.has_run {
@@ -1977,7 +2017,11 @@ impl<'a> TaskControlService<'a> {
             Some(task) => self.session_store.read_task_outcome(session_id, &task.id)?,
             None => None,
         };
-        Ok(TaskControl::for_worker_with_outcome(
+        let patch_settled = match &task {
+            Some(task) => self.waiting_patch_is_settled(session_id, task)?,
+            None => false,
+        };
+        Ok(TaskControl::worker_control_for(
             WorkerTaskFacts {
                 task: task.as_ref(),
                 reported_task_status: facts.reported_task_status,
@@ -1991,7 +2035,45 @@ impl<'a> TaskControlService<'a> {
                 now_ms: facts.now_ms,
             },
             outcome.as_ref(),
-        ))
+            patch_settled,
+        )
+        .with_report_facts(report.as_ref()))
+    }
+
+    /// Whether `task` still reads as waiting, but on a patch the user has
+    /// decided whole or that went stale (spec 99 requirement 2).
+    ///
+    /// Any other pause, and one whose link or patch cannot be read, is still
+    /// waiting. So is a patch whose verification is due: the worker runs that
+    /// next, and a message would start another task ahead of it.
+    fn waiting_patch_is_settled(&self, session_id: &str, task: &Task) -> Result<bool> {
+        use crate::clarification::PendingDecision;
+        if task.status != TaskStatus::WaitingForApproval {
+            return Ok(false);
+        }
+        let Some(PendingDecision::Approval(link)) = self
+            .session_store
+            .pending_decision_for(session_id, &task.id)?
+        else {
+            return Ok(false);
+        };
+        if link.kind != "patch"
+            || !crate::recovery::patch_already_decided(
+                self.session_store,
+                &crate::edit::PatchStore::new(self.session_store.data_dir()),
+                session_id,
+                &task.id,
+                &link.proposal_id,
+            )?
+        {
+            return Ok(false);
+        }
+        let events = self
+            .session_store
+            .read_verification_events(session_id, &[])?;
+        Ok(crate::verification::fold_verification(events.iter())
+            .due
+            .is_none_or(|due| due.patch_id != link.proposal_id))
     }
 
     /// The decision `task_id` is waiting on, read from the durable pause link

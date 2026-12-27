@@ -14,12 +14,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use workspace_engine::plan::StepStatus;
 use workspace_engine::{
-    CancelToken, ChatTurnOptions, ChatTurnResult, CompletionGateReport, CompletionGateService,
-    CompletionReason, CompletionReasonCode, Config, MockModelAdapter, ModelAdapter,
-    ModelProviderConfig, PLANNED_CHECK_VERSION, PatchFileDecision, PendingApprovalRef,
-    PendingDecisionKind, PlanStep, PlannedCheck, TaskControlService, TaskPlan, TaskStatus,
-    ToolCall, TurnPendingDecision, TurnProgress, TurnSink, WorkerRecord, WorkspaceEngine,
-    hash::repository_id_for_root,
+    CancelToken, ChatTurnOptions, ChatTurnResult, ClientError, CompletionGateReport,
+    CompletionGateService, CompletionReason, CompletionReasonCode, Config, MockModelAdapter,
+    ModelAdapter, ModelProviderConfig, PLANNED_CHECK_VERSION, PatchFileDecision,
+    PendingApprovalRef, PendingDecisionKind, PlanStep, PlannedCheck, TaskActionInput, TaskCommand,
+    TaskControl, TaskControlService, TaskPlan, TaskStatus, ToolCall, TurnPendingDecision,
+    TurnProgress, TurnSink, WorkerBoardGroup, WorkerProcessState, WorkerRecord, WorkerTaskFacts,
+    WorkspaceEngine, hash::repository_id_for_root,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -1718,4 +1719,258 @@ fn a_failed_task_without_a_report_keeps_its_plain_outcome() {
     assert!(!control.outcome_card);
     assert!(control.primary_action.is_none());
     assert!(control.reason_groups.is_empty());
+}
+
+// Spec 99 requirement 2: a worker whose patch has nothing left to decide takes
+// a message again, and every pause that still needs the user keeps waiting.
+
+fn ask_worker(
+    engine: &WorkspaceEngine,
+    repo: &Path,
+    session_id: &str,
+    prompt: &str,
+    adapter: &mut dyn ModelAdapter,
+) -> ChatTurnResult {
+    let cancel = CancelToken::new();
+    let mut on_token = |_token: &str| {};
+    let mut on_progress = |_event: TurnProgress| {};
+    let mut sink = sink(&cancel, &mut on_token, &mut on_progress);
+    engine
+        .chat_orchestrator
+        .ask_with_session_with_options(
+            repo,
+            prompt,
+            &[],
+            Some(session_id),
+            adapter,
+            &mut sink,
+            ChatTurnOptions::worker(),
+        )
+        .expect("the worker's turn should run")
+}
+
+/// A worker session whose task waits on a patch of `src/a.rs` and `src/b.rs`.
+fn worker_with_a_patch(engine: &WorkspaceEngine, repo: &Path) -> (String, String) {
+    fs::write(repo.join("src/b.rs"), "fn b() {}\n").unwrap();
+    let session_id = engine
+        .session_store
+        .create_session(&repository_id_for_root(repo), "Worker")
+        .unwrap()
+        .id;
+    mark_as_worker(engine, repo, &session_id);
+    let mut adapter = scripted(vec![vec![call(
+        "propose_patch",
+        r#"{"summary":"Change both","files":[{"path":"src/a.rs","content":"fn a2() {}\n"},{"path":"src/b.rs","content":"fn b2() {}\n"}]}"#,
+    )]]);
+    let paused = ask_worker(engine, repo, &session_id, "Change both files", &mut adapter);
+    assert_eq!(paused.task.status, TaskStatus::WaitingForApproval);
+    let patch_id = paused.patch_proposal.expect("a patch").patch_id;
+    (session_id, patch_id)
+}
+
+/// The control the shell builds for a live worker, from the process state and
+/// the task status its last progress line reported.
+fn live_worker_control(
+    engine: &WorkspaceEngine,
+    session_id: &str,
+    state: WorkerProcessState,
+    reported: TaskStatus,
+    pending_question: bool,
+) -> TaskControl {
+    TaskControlService::new(&engine.session_store, None)
+        .worker_control(
+            session_id,
+            WorkerTaskFacts {
+                task: None,
+                reported_task_status: Some(reported),
+                report: None,
+                alive: true,
+                state,
+                pending_question,
+                has_run: true,
+                turn_error: None,
+                last_progress_at_ms: None,
+                now_ms: 0,
+            },
+        )
+        .unwrap()
+}
+
+/// After a patch the worker's process is idle and its last line still reports
+/// the task as waiting.
+fn idle_worker_control(engine: &WorkspaceEngine, session_id: &str) -> TaskControl {
+    live_worker_control(
+        engine,
+        session_id,
+        WorkerProcessState::Idle,
+        TaskStatus::WaitingForApproval,
+        false,
+    )
+}
+
+fn assert_takes_a_message(control: &TaskControl) {
+    assert!(!control.needs_decision, "{control:?}");
+    assert_ne!(control.group, WorkerBoardGroup::NeedsYou);
+    let composer = control.composer.as_ref().expect("a prompt box");
+    assert_eq!(composer.action.command, TaskCommand::SendMessage);
+    assert_eq!(composer.action.input, TaskActionInput::Message);
+}
+
+fn assert_still_waits(control: &TaskControl) {
+    assert!(control.needs_decision, "{control:?}");
+    assert_eq!(control.group, WorkerBoardGroup::NeedsYou);
+    assert!(control.composer.is_none());
+}
+
+fn reject(engine: &WorkspaceEngine, patch_id: &str, paths: &[&str]) {
+    let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
+    engine
+        .edit_orchestrator
+        .reject_stored_patch_files(patch_id, &paths, "tester")
+        .unwrap();
+}
+
+fn apply(
+    engine: &WorkspaceEngine,
+    repo: &Path,
+    patch_id: &str,
+    paths: Option<&[String]>,
+) -> workspace_engine::Result<()> {
+    engine
+        .edit_orchestrator
+        .apply_stored_patch(repo, patch_id, paths, None, "tester", false)
+        .map(|_| ())
+}
+
+#[test]
+fn a_worker_takes_a_message_once_its_whole_patch_is_rejected() {
+    let repo = temp_repo("worker-rejected");
+    let engine = engine_for(&repo);
+    let (session_id, patch_id) = worker_with_a_patch(&engine, &repo);
+    assert_still_waits(&idle_worker_control(&engine, &session_id));
+
+    reject(&engine, &patch_id, &["src/a.rs"]);
+    assert_still_waits(&idle_worker_control(&engine, &session_id));
+
+    reject(&engine, &patch_id, &["src/b.rs"]);
+    assert_takes_a_message(&idle_worker_control(&engine, &session_id));
+
+    // The message starts an ordinary turn, and that turn's patch waits again:
+    // the settled patch does not answer for a new one.
+    let mut adapter = scripted(vec![vec![patch_call("src/c.rs")]]);
+    let next = ask_worker(&engine, &repo, &session_id, "Add c instead", &mut adapter);
+    assert!(next.patch_proposal.is_some());
+    assert_still_waits(&idle_worker_control(&engine, &session_id));
+}
+
+#[test]
+fn a_worker_takes_the_rework_of_a_stale_patch() {
+    let repo = temp_repo("worker-stale");
+    let engine = engine_for(&repo);
+    let (session_id, patch_id) = worker_with_a_patch(&engine, &repo);
+    fs::write(repo.join("src/a.rs"), "fn changed_meanwhile() {}\n").unwrap();
+    assert!(matches!(
+        apply(&engine, &repo, &patch_id, None),
+        Err(ClientError::PatchStale(_))
+    ));
+    assert_takes_a_message(&idle_worker_control(&engine, &session_id));
+
+    let rework = engine
+        .edit_orchestrator
+        .patch_rework(&repo, &patch_id)
+        .unwrap();
+    let prompt = rework.prompt.expect("the worker's mode allows a patch");
+    let mut adapter = scripted(vec![vec![patch_call("src/c.rs")]]);
+    let next = ask_worker(&engine, &repo, &session_id, &prompt, &mut adapter);
+    assert!(next.patch_proposal.is_some(), "the rework proposes a patch");
+    assert_still_waits(&idle_worker_control(&engine, &session_id));
+}
+
+/// An applied patch still owes its verification: the worker runs that next, so
+/// the prompt box does not open for a task that would skip it.
+#[test]
+fn a_worker_whose_verification_is_due_does_not_take_a_message_yet() {
+    let repo = temp_repo("worker-due");
+    let engine = engine_for(&repo);
+    let (session_id, patch_id) = worker_with_a_patch(&engine, &repo);
+    apply(&engine, &repo, &patch_id, Some(&["src/a.rs".to_string()])).unwrap();
+    assert_still_waits(&idle_worker_control(&engine, &session_id));
+    reject(&engine, &patch_id, &["src/b.rs"]);
+    assert!(
+        engine
+            .edit_orchestrator
+            .verification_due_for_patch(&patch_id)
+            .unwrap()
+    );
+    assert_still_waits(&idle_worker_control(&engine, &session_id));
+}
+
+/// A process that itself holds an approval or a question refuses a message, and
+/// so does its control, whatever became of the session's patch.
+#[test]
+fn a_waiting_worker_process_or_question_outranks_a_settled_patch() {
+    let repo = temp_repo("worker-process");
+    let engine = engine_for(&repo);
+    let (session_id, patch_id) = worker_with_a_patch(&engine, &repo);
+    reject(&engine, &patch_id, &["src/a.rs", "src/b.rs"]);
+    let waiting = TaskStatus::WaitingForApproval;
+    assert_still_waits(&live_worker_control(
+        &engine,
+        &session_id,
+        WorkerProcessState::WaitingForApproval,
+        waiting.clone(),
+        false,
+    ));
+    assert_still_waits(&live_worker_control(
+        &engine,
+        &session_id,
+        WorkerProcessState::Idle,
+        waiting,
+        true,
+    ));
+}
+
+#[test]
+fn a_worker_waiting_on_anything_but_a_settled_patch_keeps_waiting() {
+    let repo = temp_repo("worker-links");
+    let engine = engine_for(&repo);
+    let store = &engine.session_store;
+    let (session_id, settled) = worker_with_a_patch(&engine, &repo);
+    reject(&engine, &settled, &["src/a.rs", "src/b.rs"]);
+    // The settled patch's id under another kind proves the kind decides, and a
+    // patch that cannot be read is not taken for a decided one.
+    for (kind, proposal_id) in [
+        ("command", settled.as_str()),
+        ("plan", settled.as_str()),
+        ("checks", settled.as_str()),
+        ("round_budget", settled.as_str()),
+        ("provider_fallback", settled.as_str()),
+        ("something_new", settled.as_str()),
+        ("patch", "patch_missing"),
+    ] {
+        let task = store
+            .create_task(&session_id, "Wait", "mock", "mock")
+            .unwrap();
+        store
+            .await_approval(
+                &task,
+                &PendingApprovalRef {
+                    kind: kind.to_string(),
+                    proposal_id: proposal_id.to_string(),
+                },
+            )
+            .unwrap();
+        let control = idle_worker_control(&engine, &session_id);
+        assert!(control.needs_decision, "{kind}");
+        assert!(control.composer.is_none(), "{kind}");
+    }
+
+    // A pause written without a link says nothing about what it waits for.
+    let task = store
+        .create_task(&session_id, "Wait", "mock", "mock")
+        .unwrap();
+    store
+        .update_task_status(&task, TaskStatus::WaitingForApproval, None)
+        .unwrap();
+    assert_still_waits(&idle_worker_control(&engine, &session_id));
 }

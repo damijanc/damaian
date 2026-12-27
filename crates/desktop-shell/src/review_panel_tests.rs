@@ -630,3 +630,31 @@ fn a_rework_a_worker_did_not_take_is_not_called_done() {
         "{rework}"
     );
 }
+
+/// The refused apply has just closed the patch, and the worker view's last read
+/// can be a second old and still say "Needs your decision", with no composer
+/// (spec 99 requirement 2). The rework reads the control again before it sends,
+/// and checks afterwards that the user is still in the patch's session.
+#[test]
+fn a_rework_reads_a_workers_control_again_before_it_is_sent() {
+    let review = app_js_function("createPatchReview");
+    let rework = inner(review, "requestRework");
+    let at = |needle: &str| {
+        rework
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle} is missing: {rework}"))
+    };
+    let read = at("if (workerView) await readWorkerControl(workerView);");
+    assert!(at("\"/api/patch-rework\"") < read, "{rework}");
+    assert!(
+        read < at("result.sessionId !== currentSessionId"),
+        "{rework}"
+    );
+    assert!(read < at("await sendChatPrompt({"), "{rework}");
+    let control = app_js_function("readWorkerControl");
+    assert!(control.contains("/api/worker-progress"), "{control}");
+    assert!(
+        control.contains("view.control = answer.control"),
+        "{control}"
+    );
+}

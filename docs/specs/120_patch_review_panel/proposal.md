@@ -95,7 +95,7 @@ beside the conversation.
 ### Pointers and other sources
 
 15. **The composer slot points to the panel,** except in a worker's session, whose
-    prompt box belongs to the worker and is never locked. It names the waiting
+    prompt box belongs to the worker (#99 requirement 2). It names the waiting
     patch only when neither the open panel nor the line is in view. **Show** opens the
     panel and focuses it. The prompt box stays locked while the patch waits, as
     today.
