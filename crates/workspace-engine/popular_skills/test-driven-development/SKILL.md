@@ -24,6 +24,9 @@ Write the test first. Watch it fail. Write minimal code to pass.
 - **The test and the code are two patches.** The user reviews every patch, so
   propose the test alone, run it once it is applied, and only then propose the
   code. One patch with both can never show the test failing.
+- **In a plan, a test and its code are one step.** A step is finished only when
+  its check passes, so a step that ends with a failing test never finishes, and
+  the checks after it do not run.
 - **Running a test may need the user's approval.** Ask for the narrowest command
   that runs it. If it is refused or cannot run here, say that the test was not
   seen to fail or pass. Never claim it.

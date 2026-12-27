@@ -548,6 +548,13 @@ was refused. `docs/CONFIGURATION.md`: `skills_enabled`, `skill_review.*`,
 - **A named skill that cannot be used stops the request.** The engine alone
   records the refusal and answers without the skill. The CLI and the desktop
   app check first and send nothing, because the user asked for that skill.
+- **Corrected on 2026-12-27 (found by spec 121's live runs).** The follow-ups
+  Damaian starts itself, after an applied patch and for a repair, built their
+  request without the task's skill, against D11, so work in several patches lost it
+  after the first. All turns now choose it through `select_skill_for_turn`. A
+  follow-up repeats neither the selection nor what the skill asks for; it shows
+  only the loss of a skill that changed. The full gate passed in CI with this fix
+  on 2026-12-27.
 - **Known limits.** A declined repository skill reads *needs review*, as §5.3
   has no declined state. Resuming after a crash and reworking a stale patch send
   their own prompt, without the skill chosen earlier. Opening a repository does

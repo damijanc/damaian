@@ -432,73 +432,15 @@ impl ChatOrchestrator {
         };
         hook_context.extend(before_context);
 
-        // Spec 118 §5.4/§5.8, D5: the user's choice and the model's `use_skill`
-        // reach the same `select_skill`. A continuation inherits the selection
-        // from its explicit continuation ancestry (D11); a new user task does
-        // not. A refusal is recorded and the turn goes on without the skill.
         let mode = self.session_store.session_mode(&session.id);
-        // An inherited selection carries the hash its task chose, so the
-        // continuation can drop a package that changed since (D11) rather than
-        // load whatever is installed under that name now.
-        let requested = match options.skill.clone() {
-            Some(name) => Some((name, crate::skills::SelectedBy::User, None)),
-            None => self
-                .session_store
-                .selected_skill_for_task_chain(&session.id, &task.id)?
-                .map(|selection| (selection.name, selection.selected_by, Some(selection.hash))),
-        };
-        let mut selected_skill: Option<crate::skills::SelectedSkill> = None;
-        if let Some((name, selected_by, selected_hash)) = requested {
-            let inherited = selected_hash.is_some();
-            let selection = crate::skills::select_skill(
-                &self.config,
-                repository_root,
-                mode,
-                &name,
-                selected_by,
-            )
-            .and_then(|selected| match selected_hash {
-                Some(selected_hash) if selected_hash != selected.hash => Err(
-                    crate::skills::SkillRefusal::changed_during_task(&selected, &selected_hash),
-                ),
-                _ => Ok(selected),
-            });
-            match selection {
-                Ok(selected) => {
-                    let selection = selected.selection(&task.id);
-                    self.session_store
-                        .record_skill_selected(&session.id, &selection)?;
-                    crate::skills::audit_skill_selected(&self.audit_log, &selection)?;
-                    // A continuation carries on with a skill the conversation
-                    // already announced; only a loss of it is news.
-                    if !inherited {
-                        self.write_skill_row(
-                            &session.id,
-                            &task.id,
-                            message_kind::SKILL_SELECTED,
-                            &selected.status_line(),
-                            sink,
-                        )?;
-                    }
-                    self.record_declared_need_notices(&session.id, &task.id, &selected, sink)?;
-                    options.skill = Some(selected.name.clone());
-                    selected_skill = Some(selected);
-                }
-                Err(refusal) => {
-                    self.session_store
-                        .record_skill_refused(&session.id, &task.id, &refusal)?;
-                    crate::skills::audit_skill_refused(&self.audit_log, &refusal, &task.id)?;
-                    self.write_skill_row(
-                        &session.id,
-                        &task.id,
-                        message_kind::SKILL_REFUSED,
-                        &refusal.status_line(),
-                        sink,
-                    )?;
-                    options.skill = None;
-                }
-            }
-        }
+        let selected_skill = self.select_skill_for_turn(
+            repository_root,
+            &session.id,
+            &task.id,
+            mode,
+            &mut options,
+            sink,
+        )?;
 
         // The plan a resumed turn carries (`carry_plan_from_the_previous_turn`
         // above). Read once here and handed to assembly so the model sees where

@@ -344,29 +344,44 @@ impl ChatOrchestrator {
             .context_pins(&session.id)
             .unwrap_or_default();
         let context_restriction = self.session_store.context_restriction(&session.id)?;
-        let mut context = self.context_manager.build_context(ContextRequest {
+        let mut options = ChatTurnOptions {
+            verification_turn: true,
+            ..engine_started_turn_options(&self.session_store, &session.id)
+        };
+        let selected_skill = self.select_skill_for_turn(
             repository_root,
-            repository_id: &index.repository_id,
-            task_id: &task.id,
-            prompt: &prompt,
-            index: Some(&index),
-            explicit_paths: &changed,
-            limit: self.config.context_token_budget(),
-            window: self.config.context_window(),
-            hook_context: &[],
-            plan: Some(plan),
-            pinned: &context_pins,
-            restriction: context_restriction.as_deref(),
-            conversation_summary: conversation.summary.as_ref(),
-            // A repair continuation carries no fetched pages of its own; the
-            // ordinary turn's assembly is where the session's references enter
-            // (spec 51 D5).
-            external_references: &[],
-            // A repair continuation is a new request built from check findings,
-            // not the paused turn: it recalls nothing. Whatever the original
-            // turn recalled was sent with that request (spec 30 Task 4).
-            memory: &[],
-        })?;
+            &session.id,
+            &task.id,
+            SessionMode::Code,
+            &mut options,
+            sink,
+        )?;
+        let mut context = self.context_manager.build_context_with_skill(
+            ContextRequest {
+                repository_root,
+                repository_id: &index.repository_id,
+                task_id: &task.id,
+                prompt: &prompt,
+                index: Some(&index),
+                explicit_paths: &changed,
+                limit: self.config.context_token_budget(),
+                window: self.config.context_window(),
+                hook_context: &[],
+                plan: Some(plan),
+                pinned: &context_pins,
+                restriction: context_restriction.as_deref(),
+                conversation_summary: conversation.summary.as_ref(),
+                // A repair continuation carries no fetched pages of its own; the
+                // ordinary turn's assembly is where the session's references enter
+                // (spec 51 D5).
+                external_references: &[],
+                // A repair continuation is a new request built from check findings,
+                // not the paused turn: it recalls nothing. Whatever the original
+                // turn recalled was sent with that request (spec 30 Task 4).
+                memory: &[],
+            },
+            selected_skill.as_ref(),
+        )?;
         let turn_notes = self.carry_notes_from_the_previous_turn(&session.id, &task)?;
         let prompt_conversation = build_conversation(
             &conversation.messages,
@@ -374,10 +389,6 @@ impl ChatOrchestrator {
             self.conversation_window_tokens(),
             &self.scanner,
         );
-        let options = ChatTurnOptions {
-            verification_turn: true,
-            ..engine_started_turn_options(&self.session_store, &session.id)
-        };
         let messages = vec![
             ModelMessage::system(system_prompt_for_session(
                 SessionMode::Code,

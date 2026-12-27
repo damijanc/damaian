@@ -9,6 +9,7 @@
 //! and the prompt sentence. With no skill, the request is unchanged.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -16,9 +17,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use workspace_engine::{
     AuditLog, CancelToken, ChatTurnOptions, ChatTurnResult, Config, ContextKind, MockModelAdapter,
     SecretScanner, SelectedBy, SessionMode, SkillRefusal, SkillRefusalReason, SkillReviewDecision,
-    SkillSource, TaskPlan, TurnProgress, TurnSink, WorkspaceEngine, instructions_close_own_block,
-    list_skills, review_skill, select_skill, set_skill_enabled, short_hash,
-    skill_instruction_closing_delimiter,
+    SkillSource, TaskPlan, ToolCall, TurnProgress, TurnSink, WorkspaceEngine,
+    instructions_close_own_block, list_skills, review_skill, select_skill, set_skill_enabled,
+    short_hash, skill_instruction_closing_delimiter,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -965,4 +966,189 @@ fn a_declared_need_notice_shows_hidden_characters() {
     let notice = &selected.need_notices[0].message;
     assert!(notice.contains("rm\\u{202e} -rf build"), "{notice}");
     assert!(!notice.contains('\u{202e}'), "{notice}");
+}
+
+// --- Follow-ups Damaian starts itself: after an applied patch, and a repair.
+
+fn propose_patch_adapter(content: &str) -> MockModelAdapter {
+    MockModelAdapter::new_sequence_with_tool_calls(
+        vec![String::new()],
+        vec![vec![ToolCall {
+            id: "call_patch".to_string(),
+            name: "propose_patch".to_string(),
+            arguments_json: serde_json::json!({
+                "summary": "Change the answer",
+                "files": [{"path": "src/lib.rs", "content": content, "status": "modified"}],
+            })
+            .to_string(),
+        }]],
+    )
+}
+
+/// Applies the patch `result` proposed and runs the follow-up it makes due.
+fn apply_and_follow_up(
+    engine: &WorkspaceEngine,
+    repo: &Path,
+    result: &ChatTurnResult,
+    adapter: &mut MockModelAdapter,
+) -> ChatTurnResult {
+    let patch = result.patch_proposal.as_ref().expect("a patch is proposed");
+    engine
+        .edit_orchestrator
+        .apply_stored_patch(repo, &patch.patch_id, None, None, "tester", false)
+        .expect("the patch applies");
+    let cancel = CancelToken::new();
+    let mut on_token = |_token: &str| {};
+    let mut on_progress = |_event: TurnProgress| {};
+    let mut sink = TurnSink {
+        on_token: &mut on_token,
+        on_progress: &mut on_progress,
+        cancel: &cancel,
+        steering: None,
+    };
+    engine
+        .chat_orchestrator
+        .verify_due(repo, &result.session.id, adapter, &mut sink)
+        .expect("the follow-up runs")
+}
+
+fn propose_with_skill(engine: &WorkspaceEngine, fixture: &Fixture) -> ChatTurnResult {
+    ask(
+        engine,
+        &fixture.root,
+        None,
+        "Change the answer.",
+        ChatTurnOptions {
+            skill: Some("two-patches".to_string()),
+            ..ChatTurnOptions::interactive()
+        },
+        &mut propose_patch_adapter("pub fn answer() -> usize { 43 }\n"),
+    )
+}
+
+fn assert_carries_the_skill(adapter: &MockModelAdapter) {
+    let (system, user) = request_text(adapter);
+    assert!(
+        system.contains(workspace_engine::SKILL_INSTRUCTION_PARAGRAPH),
+        "the follow-up's system prompt has the skill sentence"
+    );
+    assert!(
+        user.contains("--- skill_instruction: skill:two-patches@"),
+        "the follow-up's request has the instructions: {user}"
+    );
+}
+
+/// Spec 118 D11: a task whose work takes several patches keeps its skill after
+/// each of them, or the skill is forgotten halfway through.
+#[test]
+fn the_follow_up_after_each_applied_patch_keeps_the_skill() {
+    let fixture = Fixture::new("follow-up");
+    fixture.user_skill(
+        "two-patches",
+        "network: [docs.rs]\n",
+        "Run the test before the second patch.\n",
+    );
+    fixture.enable_user_skill("two-patches");
+    let engine = fixture.engine();
+    let first = propose_with_skill(&engine, &fixture);
+    let announced = skill_rows(&engine, &first.session.id);
+
+    let mut second = propose_patch_adapter("pub fn answer() -> usize { 44 }\n");
+    let continued = apply_and_follow_up(&engine, &fixture.root, &first, &mut second);
+    assert_carries_the_skill(&second);
+
+    let mut third = MockModelAdapter::new("Done.");
+    apply_and_follow_up(&engine, &fixture.root, &continued, &mut third);
+    assert_carries_the_skill(&third);
+
+    assert_eq!(
+        skill_rows(&engine, &first.session.id),
+        announced,
+        "a follow-up repeats neither the selection nor what the skill asks for"
+    );
+}
+
+/// The same for a repair: the failed check's follow-up is still this task.
+#[test]
+fn a_repair_keeps_the_skill() {
+    let fixture = Fixture::new("repair");
+    write(
+        &fixture.root.join("Cargo.toml"),
+        "[workspace]\nmembers = []\n",
+    );
+    // The check fails on the patch only, so the failure is new and repairable.
+    let shell = fixture.root.join("check.sh");
+    write(
+        &shell,
+        "#!/bin/sh\ncase \"$2\" in *\"cargo test\"*) ! grep -q 43 src/lib.rs ;; esac\n",
+    );
+    fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.user_skill("two-patches", "", "Run the test before the second patch.\n");
+    fixture.enable_user_skill("two-patches");
+    let engine = WorkspaceEngine::new(Config {
+        shell: shell.to_string_lossy().to_string(),
+        command_allowlist: ["cargo test", "cargo check --tests"]
+            .map(str::to_string)
+            .to_vec(),
+        agent_tool_retry_limit: 2,
+        ..fixture.load()
+    });
+    // Without a commit Damaian cannot tell that the failure is new.
+    write(&fixture.root.join(".gitignore"), ".damaian-data/\n");
+    for args in [
+        &["init", "--quiet"][..],
+        &["add", "."],
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@damaian.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "start",
+        ],
+    ] {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&fixture.root)
+            .args(args)
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?}");
+    }
+    let first = propose_with_skill(&engine, &fixture);
+
+    let mut repair = propose_patch_adapter("pub fn answer() -> usize { 44 }\n");
+    let repaired = apply_and_follow_up(&engine, &fixture.root, &first, &mut repair);
+
+    assert!(
+        repaired.patch_proposal.is_some(),
+        "the repair proposes a patch: {}",
+        repaired.response
+    );
+    assert_carries_the_skill(&repair);
+}
+
+/// D11's hash check holds in a follow-up too: a package that changed since the
+/// task chose it is dropped, and the conversation says so.
+#[test]
+fn a_follow_up_drops_a_skill_that_changed() {
+    let fixture = Fixture::new("follow-up-changed");
+    let package = fixture.user_skill("two-patches", "", "Run the test before the second patch.\n");
+    fixture.enable_user_skill("two-patches");
+    let engine = fixture.engine();
+    let first = propose_with_skill(&engine, &fixture);
+    write(&package.join("notes.md"), "changed\n");
+
+    let mut second = MockModelAdapter::new("Done.");
+    apply_and_follow_up(&engine, &fixture.root, &first, &mut second);
+
+    let (system, user) = request_text(&second);
+    assert!(!system.contains(workspace_engine::SKILL_INSTRUCTION_PARAGRAPH));
+    assert!(!user.contains("--- skill_instruction"));
+    let last = skill_rows(&engine, &first.session.id).pop();
+    assert_eq!(last.map(|(kind, _)| kind).as_deref(), Some("skill_refused"));
 }

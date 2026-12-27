@@ -1,6 +1,6 @@
 # Feature Spec: Popular Skills
 
-Status: In progress (specified and started 2026-12-24 as a folder spec; Tasks 1–4 of five in [tasks.md](tasks.md) are Done)
+Status: Done 2026-12-27 (specified and started 2026-12-24 as a folder spec; all five tasks in [tasks.md](tasks.md) are Done)
 Order: 121 of 121
 Plan: `docs/PLAN/04_phase_4_customization_and_extensibility.md`, Phase 4, Work
 Package 7, "Predefined Skills" (Should). That directory is local-only and not

@@ -6,7 +6,7 @@ modes: [code]
 tools: [ask_user, read_file, list_directory, search_content, edit_file, propose_patch]
 network: none
 memory: none
-completion: The user agreed with what the skill should change, a patch with a valid package under .damaian/skills/ was proposed, and the answer says how to review it, turn it on and try it.
+completion: The user agreed with what the skill should change, a patch with a valid package under .damaian/skills/ was proposed, and its summary says that the skill is not used until the user reviews it.
 ---
 # Write a skill
 
@@ -90,9 +90,9 @@ rely on skipping them.
 ## 3. Check it before you propose it
 
 Go through the case from step 1 with only your draft in hand. Would it have changed
-the result? Cut each sentence that would not. Then propose the folder as one patch,
-and show the user the description on its own: it is the part they are most likely to
-want in their own words.
+the result? Cut each sentence that would not. Then propose the folder as one patch.
+End its summary with this sentence, because the user reads the summary beside the
+buttons: "Not used until you approve it: Settings › Skills › Review…"
 
 To improve a skill that exists, read it first and change as little as you can. You
 can only write inside this repository. If the skill is one of the user's own, they

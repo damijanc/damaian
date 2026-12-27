@@ -293,6 +293,84 @@ impl ChatOrchestrator {
         Ok((summary, self.scanner.redact(&result).text, outcome))
     }
 
+    /// The skill this turn runs with: the one named in `options`, or the one its
+    /// task already uses. Every turn that assembles a request calls this, the
+    /// follow-ups Damaian starts after a patch included, so a skill lasts as
+    /// long as its task does.
+    ///
+    /// Spec 118 §5.4/§5.8, D5: the user's choice and the model's `use_skill`
+    /// reach the same `select_skill`. A continuation inherits the selection from
+    /// its explicit continuation ancestry (D11); a new user task does not. A
+    /// refusal is recorded and the turn goes on without the skill.
+    pub(super) fn select_skill_for_turn(
+        &self,
+        repository_root: &Path,
+        session_id: &str,
+        task_id: &str,
+        mode: SessionMode,
+        options: &mut ChatTurnOptions,
+        sink: &mut TurnSink<'_>,
+    ) -> Result<Option<crate::skills::SelectedSkill>> {
+        // An inherited selection carries the hash its task chose, so the
+        // continuation can drop a package that changed since (D11) rather than
+        // load whatever is installed under that name now.
+        let requested = match options.skill.clone() {
+            Some(name) => Some((name, crate::skills::SelectedBy::User, None)),
+            None => self
+                .session_store
+                .selected_skill_for_task_chain(session_id, task_id)?
+                .map(|selection| (selection.name, selection.selected_by, Some(selection.hash))),
+        };
+        let Some((name, selected_by, selected_hash)) = requested else {
+            return Ok(None);
+        };
+        let inherited = selected_hash.is_some();
+        let selection =
+            crate::skills::select_skill(&self.config, repository_root, mode, &name, selected_by)
+                .and_then(|selected| match selected_hash {
+                    Some(selected_hash) if selected_hash != selected.hash => Err(
+                        crate::skills::SkillRefusal::changed_during_task(&selected, &selected_hash),
+                    ),
+                    _ => Ok(selected),
+                });
+        match selection {
+            Ok(selected) => {
+                let selection = selected.selection(task_id);
+                self.session_store
+                    .record_skill_selected(session_id, &selection)?;
+                crate::skills::audit_skill_selected(&self.audit_log, &selection)?;
+                // A continuation carries on with a skill the conversation
+                // already announced, needs included; only a loss of it is news.
+                if !inherited {
+                    self.write_skill_row(
+                        session_id,
+                        task_id,
+                        message_kind::SKILL_SELECTED,
+                        &selected.status_line(),
+                        sink,
+                    )?;
+                    self.record_declared_need_notices(session_id, task_id, &selected, sink)?;
+                }
+                options.skill = Some(selected.name.clone());
+                Ok(Some(selected))
+            }
+            Err(refusal) => {
+                self.session_store
+                    .record_skill_refused(session_id, task_id, &refusal)?;
+                crate::skills::audit_skill_refused(&self.audit_log, &refusal, task_id)?;
+                self.write_skill_row(
+                    session_id,
+                    task_id,
+                    message_kind::SKILL_REFUSED,
+                    &refusal.status_line(),
+                    sink,
+                )?;
+                options.skill = None;
+                Ok(None)
+            }
+        }
+    }
+
     /// Writes one status row per declared-need notice (spec 118 §5.6): a
     /// refusal or a "will ask you first" line. The row's kind is
     /// `skill_refused`, which the conversation draws as a quiet status row.

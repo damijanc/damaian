@@ -1,6 +1,6 @@
 # Feature Spec: Patch Review Panel
 
-Status: In progress (started 2026-12-24; specified 2026-12-24 as a folder spec; six tasks in [tasks.md](tasks.md); Tasks 1–5 are Done, CI pending for Task 5)
+Status: In progress (started 2026-12-24; specified 2026-12-24 as a folder spec; six tasks in [tasks.md](tasks.md); Tasks 1–5 are Done)
 Order: 120 of 120
 Plan: none. Requested by the owner on 2026-12-24: the review cards clutter the
 conversation. What the code does today and the decisions are in

@@ -226,7 +226,7 @@ isolated tree — that is the intended way to test without touching real data.
 | `sessions/<session-id>.progress.jsonl` | A worker's live progress, the board's and control strip's source. Secret-redacted, truncated when the worker starts, deleted with the session | [worker_progress.rs](../crates/workspace-engine/src/worker_progress.rs) |
 | `workers/<hash>.sock` | A running worker's control socket (`0600` in a `0700` directory), removed when it exits cleanly | [worker.rs](../crates/desktop-shell/src/worker.rs) |
 | `hosts/<hash>.sock` | A session host's socket (`0600` in a `0700` directory), named by the first 16 hex digits of the SHA-256 of its session id; removed when it exits cleanly | [host.rs](../crates/desktop-shell/src/host.rs) |
-| `skills/<name>/` | Your own skills, each a copy of the folder you added | `add_user_skill` ([skills.rs](../crates/workspace-engine/src/skills.rs)) |
+| `skills/<name>/` | Your own skills, each a copy of the folder you added or of a popular skill. `skills/.popular.json` records which version of a popular skill a copy came from | `add_user_skill` ([skills.rs](../crates/workspace-engine/src/skills.rs)) |
 | `mcp/inventory/<repository-id>/<server-id>.json` | The tools an MCP server listed last time: redacted descriptions and schemas, token estimates, `readOnlyHint`, first-seen times. Decides deferral without contacting the server | `McpToolInventory` ([mcp_inventory.rs](../crates/workspace-engine/src/mcp_inventory.rs)) |
 | `processes/<pid>-<start-time-us>.json` | One live child process this instance spawned, written **before** the child is returned to its caller and unlinked on clean exit | `ProcessRegistry::register` ([process_registry.rs](../crates/workspace-engine/src/process_registry.rs)) |
 | `web-diagnostics/<session-id>/<task-id>/run-<ms>/` | Browser diagnostic screenshots, copied out of the browser server's own output. Images are **not** secret-scanned; they show whatever the page showed | `materialize_browser_artifacts` ([desktop-shell/src/lib.rs](../crates/desktop-shell/src/lib.rs)) |
@@ -4126,13 +4126,20 @@ skill can be used:
 | **changed since review** | A file in a repository's skill changed after you approved it, scripts and references included | Review it again |
 | **off** | You turned it off, or never turned on a skill you added | Tick **Enabled** |
 | **not used** (`shadowed` in the CLI) | A repository's skill has the same name as one of yours | Yours is used. Remove or rename yours to use the repository's |
-| **invalid** | The package breaks a rule of the format; the reason is shown with it | Fix the package. For your own, remove it and add the corrected folder |
+| **invalid** | The package breaks a rule of the format; the reason is shown with it | Fix the package. For your own, select **Show in Finder** and correct the files there |
 | **not loaded** | More than 100 packages in that folder | Remove some |
 
 Common reasons for **invalid**: `SKILL.md` is missing or larger than 64 KiB,
 `name` differs from the folder's name, a symbolic link anywhere in the
 package, or front matter Damaian does not read. The parser accepts `key: value`,
 lists, and `|` or `>` blocks, not all of YAML; the reason names the line.
+
+**A popular skill you edited no longer loads.** It is your own copy, so the
+states above apply to it, usually **invalid** or **needs review**. Correct it
+with **Show in Finder**, or go back to the original: **Remove** it, which
+deletes your copy and your changes, then turn it on again under **Popular
+skills**. A popular skill missing from that list is in use: look for the same
+name under **Your skills**.
 
 A skill that is not listed at all is in another place. Damaian reads only
 `$DATA_DIR/skills/<name>/` and `<repository>/.damaian/skills/<name>/`, and

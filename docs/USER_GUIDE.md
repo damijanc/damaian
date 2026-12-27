@@ -2920,9 +2920,35 @@ If both have the same name, yours is used and the repository's is listed as
 
 To add your own, open **Settings › Skills**, select **Add from folder…** and
 choose a folder that contains a `SKILL.md`. Damaian checks it and keeps a copy,
-so later changes to the original folder have no effect. To update a skill,
-remove it and add it again. Two working examples are in
-[`examples/skills/`](../examples/skills/README.md).
+so later changes to the original folder have no effect. To change a skill,
+edit Damaian's copy: **Show in Finder** opens its folder. Two working examples
+are in [`examples/skills/`](../examples/skills/README.md).
+
+### Popular skills
+
+Damaian comes with a few skills, listed under **Popular skills** in **Settings ›
+Skills**. They are off: nothing about them reaches the model until you turn one
+on.
+
+| Skill | What it is for | From |
+|---|---|---|
+| `code-review` | Review your changes and list what is wrong | Damaian |
+| `test-driven-development` | Write a failing test first, then the code | Superpowers, adapted |
+| `systematic-debugging` | Find the cause before changing anything | Superpowers, adapted |
+| `web-guidance` | Current advice for HTML, CSS and browser JavaScript | Google's Modern Web Guidance, adapted |
+| `write-a-skill` | Turn your way of working into a skill | Damaian |
+
+Select **Turn on…** to read the whole skill with its source and licence, then
+**Turn on**. Damaian makes your own copy in the folder above and the skill moves
+to **Your skills**. From then on it is yours like any other: edit it, turn it
+off or remove it. **Remove** deletes your copy with your changes, and the
+original is offered again under **Popular skills**.
+
+An update of Damaian never changes your copy. When it brings a newer version of
+a skill you copied, the row says so. **See new version…** shows which files
+changed and warns you if you edited your copy. **Keep mine** leaves yours alone
+and asks again only when there is another version. **Use new version** replaces
+your copy, and your changes to it are lost.
 
 ### Reviewing and turning on a skill
 
@@ -2950,8 +2976,8 @@ repository's skill is never deleted.
 - **You choose it.** Select **Skill** beside the working mode in the composer.
   The menu lists the skills that are ready for the current mode. The choice
   shows as a chip, applies to your next message, and lasts until that task
-  ends, including when the turn stops for a question or an approval. Before
-  you send, **×** takes it back.
+  ends, including when the turn stops for a question or an approval and after
+  each patch you apply. Before you send, **×** takes it back.
 - **The assistant loads it.** The model sees the names and short descriptions
   of the skills that are ready, and may load one that fits. It never replaces
   the one you chose.
@@ -3019,11 +3045,14 @@ KiB and no symbolic links. The instructions themselves may take up to about
 ```bash
 damaian skills /path/to/repo
 damaian skill-add examples/skills/security-review
+damaian skill-add --popular code-review
 damaian skill-enable /path/to/repo security-review
 damaian skill-review /path/to/repo release-notes approve
 damaian ask /path/to/repo --skill security-review "Check my uncommitted changes."
 ```
 
+`skills` also lists the [popular skills](#popular-skills) you do not use, and
+`skill-add --popular <name>` makes your own copy of one, still off.
 `skill-review … approve` prints the whole package and waits for a typed `yes`.
 `skill-enable` prints it too, and turns your own skill on without asking.
 `skill-disable <repo> <name>` turns a skill off, and `skill-remove <name>`

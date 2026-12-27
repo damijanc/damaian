@@ -36,6 +36,24 @@ API keys under your control.
   applies, so a failure that was already there stays separate and starts no
   repair. Repair stops when it stalls instead of spending attempts that repeat
   the same failure.
+- **Commit and open pull requests.** The commit starts with the files Damaian
+  changed and you accepted. Pushing a branch and opening its GitHub pull request
+  are two separate approvals.
+
+### Make it work your way
+
+- **Skills** are instructions for one kind of work, loaded only when used. Five
+  come with Damaian, such as code review and test-driven development, all off
+  until you turn them on; change your copy, or write your own.
+- **Hooks** run your own programs at fixed points in a session, to block an
+  action or ask you first: "never touch `migrations/`".
+- **Memory** keeps short facts you confirmed about a project, so you don't
+  explain them again in every session.
+- **MCP servers** give the assistant more tools. The other way round, an editor
+  or another assistant can read your repository through Damaian, read-only and
+  with secrets redacted.
+
+A repository's own skills and hooks do nothing until you have reviewed them.
 
 ### Stay in control
 
@@ -67,9 +85,9 @@ API keys under your control.
   tracked on each project's **Workers** board. A reviewed task budget lets a
   worker cross internal round checkpoints without repeated **Continue**, while
   every patch, command and check still needs its own decision.
-- **Hand-offs:** open the folder in VS Code, Finder or the built-in terminal;
-  connect MCP servers; script it with the `damaian` CLI, built from source (see
-  [Development](docs/DEVELOPMENT.md#cli)).
+- **Hand-offs:** open the folder in VS Code, Finder or the built-in terminal, or
+  script Damaian with the `damaian` CLI, which
+  [comes inside the app](docs/USER_GUIDE.md#the-command-line-tool).
 - **Updates** install in place from the sidebar after you confirm.
 
 ### Recover from mistakes

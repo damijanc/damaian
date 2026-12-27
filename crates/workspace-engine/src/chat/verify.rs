@@ -2353,26 +2353,38 @@ impl ChatOrchestrator {
             .context_pins(&session.id)
             .unwrap_or_default();
         let context_restriction = self.session_store.context_restriction(&session.id)?;
-        let mut context = self.context_manager.build_context(ContextRequest {
+        let mut options = engine_started_turn_options(&self.session_store, &session.id);
+        let selected_skill = self.select_skill_for_turn(
             repository_root,
-            repository_id: &index.repository_id,
-            task_id: &task.id,
-            prompt: &prompt,
-            index: Some(&index),
-            explicit_paths: &changed,
-            limit: self.config.context_token_budget(),
-            window: self.config.context_window(),
-            hook_context: &[],
-            plan: plan.as_ref(),
-            pinned: &context_pins,
-            restriction: context_restriction.as_deref(),
-            conversation_summary: conversation.summary.as_ref(),
-            // Like a repair continuation: the original turn's references and
-            // recalled memory were sent with that request (spec 51 D5,
-            // spec 30 Task 4).
-            external_references: &[],
-            memory: &[],
-        })?;
+            &session.id,
+            &task.id,
+            SessionMode::Code,
+            &mut options,
+            sink,
+        )?;
+        let mut context = self.context_manager.build_context_with_skill(
+            ContextRequest {
+                repository_root,
+                repository_id: &index.repository_id,
+                task_id: &task.id,
+                prompt: &prompt,
+                index: Some(&index),
+                explicit_paths: &changed,
+                limit: self.config.context_token_budget(),
+                window: self.config.context_window(),
+                hook_context: &[],
+                plan: plan.as_ref(),
+                pinned: &context_pins,
+                restriction: context_restriction.as_deref(),
+                conversation_summary: conversation.summary.as_ref(),
+                // Like a repair continuation: the original turn's references and
+                // recalled memory were sent with that request (spec 51 D5,
+                // spec 30 Task 4).
+                external_references: &[],
+                memory: &[],
+            },
+            selected_skill.as_ref(),
+        )?;
         let turn_notes = self.carry_notes_from_the_previous_turn(&session.id, &task)?;
         let prompt_conversation = build_conversation(
             &conversation.messages,
@@ -2382,7 +2394,6 @@ impl ChatOrchestrator {
         );
         let offer_handoffs = self.config.enable_worker_sessions
             && self.session_store.worker_record(&session.id)?.is_none();
-        let options = engine_started_turn_options(&self.session_store, &session.id);
         let messages = vec![
             ModelMessage::system(system_prompt_for_session(
                 SessionMode::Code,
