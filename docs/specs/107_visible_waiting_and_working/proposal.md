@@ -111,6 +111,13 @@ not matter.
    ran root and crate `cargo test`, about 4 minutes, after each one —
    observation 83).
 
+**Changed on 2026-12-27 by [#120](../120_patch_review_panel/proposal.md):** a patch
+is no longer shown as a card at the end of the conversation (requirement 1). Its
+line is there, and the patch itself is reviewed in a panel beside the
+conversation. **Show** opens that panel. When a worker is suggested before the
+first patch, the panel opens after that question is answered. The other decisions
+keep their cards.
+
 ## 3. Non-goals
 
 - Changing what needs approval. Every decision still waits for the user.

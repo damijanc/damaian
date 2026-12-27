@@ -49,7 +49,7 @@ coding agents are in [AGENTS.md](../AGENTS.md).
 | Worktrees left over after a crash | [Leftover worktrees after a crash](#leftover-worktrees-after-a-crash) |
 | Rewind did not restore a file, or reports a conflict | [Checkpoints and rewind](#checkpoints-and-rewind) |
 | The assistant replies but never proposes a patch | [The assistant replies but never proposes a patch](#the-assistant-replies-but-never-proposes-a-patch) |
-| Applying a patch fails with a conflict, "Target file changed after patch generation", or a card reads **Changed since — reworked** | [Patch apply fails with a conflict](#patch-apply-fails-with-a-conflict) |
+| Applying a patch fails with a conflict, "Target file changed after patch generation", or a line reads **Files changed since this patch · reworked** | [Patch apply fails with a conflict](#patch-apply-fails-with-a-conflict) |
 | A patch is refused as modifying a protected task path, and there is no panel to change it | [A patch was refused because a task path is protected](#a-patch-was-refused-because-a-task-path-is-protected) |
 | "This session is already working: …", or a request refused with 409 `session_working` | [This session is already working](#this-session-is-already-working-409-session_working) |
 | Archive or delete refused: "This session is working (…). Stop it first" | [This session is already working](#this-session-is-already-working-409-session_working) |
@@ -1221,7 +1221,7 @@ Event types: `session_created`, `session_renamed`, `task_created`,
 `session_mode_set`, `web_diagnostic_recorded`, `finding_recorded`,
 `finding_status_changed`, `worker_spawned`, `worker_returned`,
 `worker_return_consumed`, `worker_plan_handed`, `session_archived`,
-`session_unarchived`, `plan_changes_requested`, `patch_superseded`,
+`session_unarchived`, `plan_changes_requested`, `patch_superseded`, `patch_rolled_back`,
 `model_thinking_recorded` (see
 [Thinking rows and status rows](#thinking-rows-and-status-rows)).
 
@@ -1980,7 +1980,9 @@ turn has ended.
   for a question) scrolls to it. While a question is pending the prompt box is
   disabled and reads "Answer the question" — that is deliberate, not a
   frozen app. The plan step reads **waiting for you**. Nothing times out; the
-  task waits, across reloads and restarts, until you decide.
+  task waits, across reloads and restarts, until you decide. A patch has a line
+  there instead of a card and is decided in the review panel beside the
+  conversation. If you hid the panel, select **Open** on the line.
 - **It reads "Running baseline: …".** A check failed, and Damaian is running
   it on the task-start files to tell whether the failure is new; "only the 2
   failing tests" means a narrowed Rust test rerun. The first Rust baseline in a
@@ -3097,7 +3099,7 @@ deliberately not matched, so that no button lands on the wrong thing (proposal
 §4). The handoff paragraph shows the model the literal opening fence for this
 reason. If a model still writes it wrongly, ask it to rewrite the prompts as
 `worker-prompt` blocks, or paste the text into **New worker**. If the request
-produced a patch preview instead of an answer, it went to the one-shot patch
+produced a patch instead of an answer, it went to the one-shot patch
 flow, whose prompt has no handoff paragraph. Only a provider with **Native
 tool-calling** off sends requests there: one with an edit verb and a code word
 (`looksLikeEditRequest` in `app.js`), unless Worker sessions is on and the
@@ -3576,11 +3578,16 @@ session's patch was applied to it, or an editor, a command or `git` changed
 it. Refusing the apply is a product guarantee, not a bug: nothing in that apply
 is written, including the selected files that are still current.
 
-**The old toast.** Before spec 115 the card toasted the engine's raw message,
-"Target file changed after patch generation: <path>", on every **Apply**, and
-the only way out was **Reject**. Now the card shows a notice (**Changed since —
-reworked**), names each changed file and what changed it, and starts a rework
-in the patch's session; the new patch needs its own **Apply**
+**What you see.** The bottom of the review panel names each changed file and what
+changed it, and Damaian starts a rework in the patch's session; the new patch
+replaces the old one in the panel and needs its own **Apply**. The old patch's
+line in the conversation reads **Files changed since this patch · reworked**. It
+says so even when the rework did not start; the panel gives the reason and offers
+**Rework now**.
+
+**The old toast.** Before spec 115 the window only showed the engine's raw
+message, "Target file changed after patch generation: <path>", on every
+**Apply**, and the only way out was **Reject**
 ([User Guide](USER_GUIDE.md#when-the-files-changed-after-the-preview)). The
 same text is still the `error` of the response and what `damaian apply-patch`
 prints, because the error's message did not change: only its type
@@ -3622,7 +3629,8 @@ not `outside`.
 - `Patch file already applied: <path>` — that file of the patch was applied
   earlier; decide the patch's other files.
 - `Target file changed since the patch was applied, refusing rollback` — a
-  rollback, unchanged by spec 115.
+  **Rollback** of one applied file. The review panel shows it beside that file,
+  and nothing is restored.
 
 Pre-edit copies for already-applied patches are under `rollback/<patch-id>/`.
 
@@ -3651,8 +3659,8 @@ it was handed from as a worker, or, in a session from before spec 108, the
 **Protected paths** panel. The main window no longer has that panel: protection
 is unchanged, the refusal is where it shows, and a worker's board row and header
 list the paths it was handed. A protected directory covers everything under it. The
-engine refuses the whole proposal before it is stored, so no review card
-appears, and apply refuses a selected protected file before writing,
+engine refuses the whole proposal before it is stored, so the review panel does
+not open, and apply refuses a selected protected file before writing,
 checkpointing or marking a decision.
 
 Read the durable events in the task's session log:
@@ -4015,8 +4023,8 @@ hook, which is how it is told apart from the other boundaries:
   `after_patch_apply` or `after_check` denial is only an error finding (and,
   for a patch, a warning on the result).
 - **A warning** is a finding with source **Hook** in the [findings
-  panel](USER_GUIDE.md#findings), and at patch apply it is also on the patch
-  card. An **optional** hook's failure (non-zero exit, timeout, malformed
+  panel](USER_GUIDE.md#findings), and at patch apply it is also in the review
+  panel, which then stays open. An **optional** hook's failure (non-zero exit, timeout, malformed
   output, version mismatch, output too large, a spawn failure, or a changed
   review) is a warning and the action proceeds. A **mandatory** hook's failure
   blocks, so a rule you rely on cannot be disabled by a typo.

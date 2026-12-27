@@ -1,6 +1,6 @@
 # Feature Spec: Patch Review Panel
 
-Status: In progress (started 2026-12-24; specified 2026-12-24 as a folder spec; six tasks in [tasks.md](tasks.md); Tasks 1–5 are Done)
+Status: Done 2026-12-27 (specified and started 2026-12-24 as a folder spec; all six tasks in [tasks.md](tasks.md); the full seven-check gate passed on 2026-12-27)
 Order: 120 of 120
 Plan: none. Requested by the owner on 2026-12-24: the review cards clutter the
 conversation. What the code does today and the decisions are in
@@ -8,8 +8,7 @@ conversation. What the code does today and the decisions are in
 Depends on: [#112](../112_status_in_one_place/proposal.md) (the composer status
 slot), [#113](../113_one_pending_decision/proposal.md) (one pending decision per
 session) and [#115](../115_rework_a_stale_patch/proposal.md) (stale patches) —
-all built. **Nothing here is unbuilt, but Tasks 2–6 edit `app.js`**, so they
-wait for that file (tasks.md, *Order*).
+all built.
 
 ## 1. Motivation
 
@@ -321,4 +320,25 @@ plan does not; the user writes to the worker in its prompt box.
 
 ## 7. Implementation Notes
 
-To be completed during implementation.
+What each task built, tested and decided is in [tasks.md](tasks.md),
+*Progress*. The Task 6 row has the result of every acceptance criterion.
+
+**Providers without native tools (2026-12-27).** There, only the one-shot route
+(`/api/propose-edit`) can return a patch. The new attempt of §5.6 and a stale
+patch's rework therefore take that route too. Before, they started an ordinary
+turn that could answer only with text.
+
+**Keyboard (2026-12-27).** The panel's body is a tab stop, so a long diff can be
+scrolled without a mouse, also in **View**, where the body may hold no other
+control.
+
+**Known limits:**
+
+- A stale line reads "· reworked" as soon as the patch is stale, as requirement
+  10 says, even when the rework did not start. The panel gives the reason and
+  offers **Rework now**.
+- A one-shot patch has no line after its conversation is loaded again, and its
+  **Send** or rework leaves no notice there. The patch and its request are in the
+  route's own session.
+- When a worker finishes a job, its conversation is drawn again, and the focus
+  that was on the patch's **View** is lost.

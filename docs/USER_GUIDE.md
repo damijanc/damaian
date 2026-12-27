@@ -13,7 +13,7 @@ This build is a developer preview. Release builds are Developer ID signed and no
 5. Leave **Native tool-calling** on (the default), then select **Save Provider**. Without it the assistant can answer questions but cannot propose file changes ([why](#native-tool-calling)).
 6. Close Settings. In the model picker below the prompt, choose your provider under **Provider** ([Choosing the model and effort](#choosing-the-model-and-effort)).
 7. Select **+** beside **Projects** and pick the Git repository you want to work on.
-8. Ask a question in the prompt box and press `Enter`. To change code, ask for the change, review the patch preview in the conversation, and select **Apply N** ([File Changes](#file-changes)).
+8. Ask a question in the prompt box and press `Enter`. To change code, ask for the change, review the patch in the panel beside the conversation, and select **Apply** ([File Changes](#file-changes)).
 
 ## Contents
 
@@ -785,7 +785,7 @@ Type in the prompt box at the bottom of the window to ask questions about the se
 
 Press `Enter` to send a chat message. Press `Shift+Enter` to insert a new line.
 
-Questions stream read-only answers. Code and file change requests, such as `create a test file` or `update the README`, run as an ordinary turn: the assistant reads what it needs, proposes the change as an inline patch preview, and can run checks and keep a plan while it works. With a provider whose **Native tool-calling** is off, such a request instead goes to a one-shot patch flow that answers with a single patch preview and no tools; with Worker sessions on, a request to plan, split or hand off work stays in the conversation even then (see [Worker Sessions](#worker-sessions)).
+Questions stream read-only answers. Code and file change requests, such as `create a test file` or `update the README`, run as an ordinary turn: the assistant reads what it needs, proposes the change as a patch that you review in a panel beside the conversation, and can run checks and keep a plan while it works. With a provider whose **Native tool-calling** is off, such a request instead goes to a one-shot patch flow that answers with a single patch and no tools; with Worker sessions on, a request to plan, split or hand off work stays in the conversation even then (see [Worker Sessions](#worker-sessions)).
 
 To pin specific repository files into the next chat request, select **+** at the bottom left of the prompt and then **Add file**, or drag files onto the window. Pinned files appear as chips above the prompt and are included before automatic retrieval. Select **×** on a chip to remove that file.
 
@@ -828,7 +828,7 @@ Progress is shown inside the reply, not in the header. While a turn runs, a stat
 
 **The status slot above the prompt box.** One line above the prompt box says what the session is doing when you cannot see it. It shows at most one thing, in this order, and nothing when none applies:
 
-- **Needs you** — a decision is waiting and its card is scrolled out of view ("Needs your answer", "Review the patch", …; see [When Damaian is waiting for you](#when-damaian-is-waiting-for-you)), with **Answer** or **Show**.
+- **Needs you** — a decision is waiting and you cannot see it: its card is scrolled out of view or, for a patch, the review panel is hidden and the patch's line is out of view ("Needs your answer", "Review the patch", …; see [When Damaian is waiting for you](#when-damaian-is-waiting-for-you)), with **Answer** or **Show**.
 - **Working** — something is running in this session and its status line is scrolled out of view: the same text as the status line, such as "Running `cargo test` (crates/a)", with a clock. Scroll back to the turn and the slot goes away.
 - **Busy elsewhere** — the session is working on something this window did not start or stream, such as a turn started in another window: "Busy elsewhere: Running `cargo test` …", with a clock. Your next message waits until it ends; **Stop** stops it. When it ends, the conversation reloads to show what it did.
 
@@ -840,19 +840,19 @@ The status line does not go blank while the turn is alive. When the turn stops t
 
 #### When Damaian is waiting for you
 
-A decision the turn is waiting on — a question, a patch to review, checks or a baseline to approve, a command, a plan, the round-limit offer, a provider fallback, a context review or a web fetch — appears in one place: **at the end of the conversation, directly above the prompt box**, scrolled into view when it arrives. The assistant's message keeps its text. A card you have answered stays where it is in the history.
+A decision the turn is waiting on — a question, a patch to review, checks or a baseline to approve, a command, a plan, the round-limit offer, a provider fallback, a context review or a web fetch — appears in one place: **at the end of the conversation, directly above the prompt box**, scrolled into view when it arrives. A patch is the one exception: its line is there, and the patch itself opens in the [review panel](#file-changes) beside the conversation. The assistant's message keeps its text. A card you have answered, or the line of a patch you have decided, stays where it is in the history.
 
-While a decision is pending and its card is scrolled out of view, the status slot above the prompt box names it — "Needs your answer", "Review the patch", "Approve 2 checks", "Approve 1 baseline check", "Approve the command", "Review the plan", "Choose whether to continue", "Choose whether to use the fallback provider" — with **Show**, which scrolls to the card and focuses it (**Answer** for a question, which focuses its answer field). The line is hidden while the card is in view and while a turn is running, and it is not shown in a worker's session, whose composer belongs to the worker.
+While a decision is pending and its card is scrolled out of view, the status slot above the prompt box names it — "Needs your answer", "Review the patch", "Approve 2 checks", "Approve 1 baseline check", "Approve the command", "Review the plan", "Choose whether to continue", "Choose whether to use the fallback provider" — with **Show**, which scrolls to the card and focuses it (**Answer** for a question, which focuses its answer field). For a patch, **Show** opens the review panel and focuses it. The slot does not name the decision while the card or the panel is in view, while a turn is running, or in a worker's session, whose composer belongs to the worker.
 
 **What typing does while a decision waits.** The prompt box never starts a new task while a decision is pending, and it never approves anything:
 
 - **A plan review:** the prompt box reads "Describe changes to the plan". What you type and send (**Send** or Enter) is the plan's **Decline** with your text as the changes, exactly as if you had typed it into the card's **How should the plan be changed?** field: the assistant gets your answer and proposes a revised plan, which comes back as a new review card. The card's own **Approve** and **Decline** work as before.
 - **A question:** the prompt box and **Send** are disabled and read "Answer the question": the card's own field is the only place to answer it, so a message typed in the prompt box is never mistaken for an answer.
-- **Any other decision** — a command, a patch, checks or a baseline, a fetch, the round-limit offer, a provider fallback or a context review: the prompt box and **Send** are disabled, and the prompt box names what is waiting, such as "Approve or reject the command first" or "Apply or reject the patch first". Answer the card (**Show** in the status slot leads to it), and the prompt box comes back.
+- **Any other decision** — a command, a patch, checks or a baseline, a fetch, the round-limit offer, a provider fallback or a context review: the prompt box and **Send** are disabled, and the prompt box names what is waiting, such as "Approve or reject the command first" or "Apply or reject the patch first". Answer the card, or decide the patch in the review panel (**Show** in the status slot leads to it), and the prompt box comes back.
 
-**One decision at a time.** A session waits on one decision at a time. If a newer task in the same session stops on a decision while an older one is still unanswered — for example after a reload lost the older card — the older one is cancelled: its card goes away, nothing it asked for is approved or run, and its task reads as cancelled. Only the newest decision is the one to answer. A session that already held several unanswered decisions when Damaian quit keeps only the newest when it starts again. A [worker's](#worker-sessions) own session is not affected; its decisions belong to the worker. [Troubleshooting](TROUBLESHOOTING.md#an-older-decision-card-is-gone) shows how to find what was cancelled.
+**One decision at a time.** A session waits on one decision at a time. If a newer task in the same session stops on a decision while an older one is still unanswered — for example after a reload lost the older card — the older one is cancelled: its card goes away (a patch keeps its line, which says "not decided"), nothing it asked for is approved or run, and its task reads as cancelled. Only the newest decision is the one to answer. A session that already held several unanswered decisions when Damaian quit keeps only the newest when it starts again. A [worker's](#worker-sessions) own session is not affected; its decisions belong to the worker. [Troubleshooting](TROUBLESHOOTING.md#an-older-decision-card-is-gone) shows how to find what was cancelled.
 
-The plan panel tells the same story: the step whose task is waiting reads **waiting for you**, not **running**, live and after a reload. A reload puts the pending card back at the end of the conversation and restores the waiting status line under its message. Within one app run, a reloaded patch, check or command decision may have no card to move; the line above the prompt box still names it, without **Show**.
+The plan panel tells the same story: the step whose task is waiting reads **waiting for you**, not **running**, live and after a reload. A reload puts the pending card back at the end of the conversation and restores the waiting status line under its message. Within one app run, a reloaded check or command decision may have no card to move; the line above the prompt box still names it, without **Show**.
 
 A round in which the assistant only reads — `read_file`, `list_directory`, `search_content`, `search_codebase`, `read_git_status`, `read_git_diff`, `list_worktrees` or `read_git_log`, with no repeated call — is a *read-only round*. It is charged to `agent_max_exploration_rounds` (24 by default) instead of `agent_max_tool_rounds`. A round that runs a command, proposes a change, asks a question or repeats an earlier read is an *action round* and is charged as before. Spending the read-only allowance never pauses a turn by itself: later reads are simply charged as action rounds. Set `agent_max_exploration_rounds=0` to charge every round the way Damaian did before this allowance existed.
 
@@ -897,7 +897,7 @@ A turn reaches a checkpoint at its action-round limit (`agent_max_tool_rounds`, 
 
 The pause names the action rounds the turn used against the limit and how many read-only rounds it had used. Select **Continue — N more** to give the same turn another segment of action rounds, keeping every message, tool result and plan step it had, or **Answer now** to have the assistant answer with what it has, with no tools. The pause comes before that final call, so nothing is spent until you choose. **Continue** can extend a stretch of the turn up to 64 action rounds; at that cap only **Answer now** is offered. If the card keeps appearing because a task-budget total ran out (the audit reason is `input_tokens_exhausted`, say), raise that total under **Settings → General → Task budget**. The pause is saved, so after a restart the same offer is still waiting. A worker that approved a [task budget](#worker-sessions) crosses the checkpoint on its own under that budget. With a token cap set (`agent_max_task_tokens`), the turn follows that cap instead (see [Capping What One Turn May Spend](#capping-what-one-turn-may-spend)).
 
-**The worker suggestion.** With Worker sessions on, an ordinary Code-mode task that is about to change code suggests a worker once, and never at the same time as another decision. On a plan review it comes after you select **Approve**; on the first patch of a task with no plan it is its own card, shown before the patch card. It reads **This task changes code**, with **Run in a worker** and **Continue here**. **Run in a worker** opens the New worker dialog with your request (and, on a plan, the approved plan); see [Reviewing a plan before it runs](#reviewing-a-plan-before-it-runs). On a patch, the patch card then appears here: reject it if the worker is to make the change instead. **Continue here** removes the suggestion: on a plan it sends your approval, on a patch it shows the patch card, and the task carries on in this checkout as described above. The row is not shown for a planning- or documentation-only task, inside a worker, or a second time for the same task.
+**The worker suggestion.** With Worker sessions on, an ordinary Code-mode task that is about to change code suggests a worker once, and never at the same time as another decision. On a plan review it comes after you select **Approve**; on the first patch of a task with no plan it is its own card, and the review panel opens only after you answer it. It reads **This task changes code**, with **Run in a worker** and **Continue here**. **Run in a worker** opens the New worker dialog with your request (and, on a plan, the approved plan); see [Reviewing a plan before it runs](#reviewing-a-plan-before-it-runs). On a patch, the review panel then opens here: reject the patch if the worker is to make the change instead. **Continue here** removes the suggestion: on a plan it sends your approval, on a patch it opens the review panel, and the task carries on in this checkout as described above. The row is not shown for a planning- or documentation-only task, inside a worker, or a second time for the same task.
 
 A turn that ends any other way leaves a mark on its message: **Stopped by you**, **Tool budget exhausted** (after **Answer now**; the reply names the action and read-only rounds it had used, and **Ask again** starts a new turn from the stopped task's own request, carrying its plan forward), **Token budget exhausted**, **Stopped before finishing**, or the error itself when the request failed. The stop and budget marks are still there when you reopen the session. **Stopped before finishing** and a failure's error are shown only in the window where the turn ran; after a reload, a stopped turn reads **Stopped by you** and a failed one has no mark.
 
@@ -909,7 +909,7 @@ A turn records each action it takes — a file read, a search, a command, a note
 
 **Long tool results are previewed.** A result of more than 13 lines shows its first 10, a `… N more lines …` marker and **Show all N lines**. A command's stdout and stderr are previewed separately and also keep their last 3 lines. **Show all** expands the result in place, with every stored line and no scroll box of its own; the Activity's own height cap is the only scroll. A redraw collapses it again. What is stored is exactly what the model saw. A command keeps at most 8,000 characters of stdout and 4,000 of stderr for the model, and a stream it cut ends in `[truncated]`; that result says "Output was cut before the model saw it; the rest was not kept." Damaian does not keep the rest of the output anywhere.
 
-**Status rows.** Lines the engine writes when it pauses or reports are drawn as quiet status rows, not as answers: the patch-prepared line, "These checks need your approval…", the baseline offer, "I need an answer from you before continuing.", a command's approval request, the plan text ("Before going further, here is the plan:"), your plan approval or decline, and a verification report's text. A row of at most 3 lines and 300 characters is shown whole. A longer one (a plan, a verification report) shows its first line, and opens to the whole text. A plan-decision row is not labelled **You** and is not a rewind point. When a status row ends the turn, such as a question that paused it, the turn's usage, plan panel, stop mark and **Continue task** attach to it, as they would to an answer. An approved command's request still folds into its Activity step. Two limits: while the turn runs, such a line first streams into an ordinary reply and becomes a row the next time the conversation is drawn (switching sessions, a reload, a rewind); and sessions written before these lines were tagged keep their full bubbles, because Damaian never guesses a row from the wording.
+**Status rows.** Lines the engine writes when it pauses or reports are drawn as quiet status rows, not as answers: the patch-prepared line (the patch's own line, with **Open** or **View**, follows it), "These checks need your approval…", the baseline offer, "I need an answer from you before continuing.", a command's approval request, the plan text ("Before going further, here is the plan:"), your plan approval or decline, and a verification report's text. A row of at most 3 lines and 300 characters is shown whole. A longer one (a plan, a verification report) shows its first line, and opens to the whole text. A plan-decision row is not labelled **You** and is not a rewind point. When a status row ends the turn, such as a question that paused it, the turn's usage, plan panel, stop mark and **Continue task** attach to it, as they would to an answer. An approved command's request still folds into its Activity step. Two limits: while the turn runs, such a line first streams into an ordinary reply and becomes a row the next time the conversation is drawn (switching sessions, a reload, a rewind); and sessions written before these lines were tagged keep their full bubbles, because Damaian never guesses a row from the wording.
 
 The plan panel keeps its summary visible and puts its steps behind a collapsed **Steps (N)** row. Open it when you want the full plan, each step's outcome, and the evidence behind it; leave it closed when you only need the answer. See [The Plan Panel](#the-plan-panel).
 
@@ -922,7 +922,7 @@ range), `list_directory`, `search_content`, `search_codebase`,
 `read_git_status`, `read_git_diff`, `list_worktrees`, and `read_git_log`. They
 only read, so they can never change a file or run a command. A further tool,
 `edit_file`, proposes a change to a snippet of a file, but nothing is written to
-disk — the proposal appears as a patch preview and waits for your approval, on
+disk — the proposal is a patch that waits in the review panel for your approval, on
 the same terms as a whole-file `propose_patch`. A large file read is reported as
 a range with the file's real line count ("lines 1–400 of 4420"), so a truncated
 result says so rather than reading as the whole file.
@@ -1071,37 +1071,58 @@ already read.
 
 ## File Changes
 
-Use the conversation box to request file changes.
+Ask for a change in the prompt box. Damaian proposes it as a patch, and you review the patch in a panel to the right of the conversation. Nothing is written to your files until you apply it.
 
 1. Enter a request such as `create a test file for the config parser`.
-2. Review the inline patch preview returned by the assistant.
-3. Keep checked only the files you want to act on. Each file's hunks have their own checkboxes, so you can also leave out part of a file.
-4. Select **Apply N** to write the checked changes, or **Reject** to record the checked files as rejected without changing the workspace.
+2. The **review panel** opens when the patch is ready. The conversation shows one line for it, such as **Review the patch · 2 files · +9 −2**.
+3. Untick what you do not want. Each file has a checkbox, and so does each changed part of a file. The bottom of the panel says what is ticked, such as "2 files · 3 of 4 changes".
+4. Select **Apply 2 files** to write what is ticked, or **Reject** to turn the ticked files down. A file you left unticked keeps waiting.
 
-Damaian checks file hashes before applying a stored patch. If a target file changed after preview, nothing is overwritten; see [When the files changed after the preview](#when-the-files-changed-after-the-preview).
+You cannot edit the code in the panel. To get something different, reject the patch and say what should change.
 
-Once every file of a patch is applied or rejected, the card drops **Apply N** and **Reject** and its header says what happened, for example **1 applied · 1 rejected**. A proposal that would change nothing, because every file already holds the proposed content, is never shown: the assistant is told the patch changes nothing and carries on. A file that is unchanged beside real changes is left out of the patch. During automatic repair after a failed check, a repair that repeats what is already on disk is instead reported as **Repair stalled**.
+Damaian checks each file before writing it. If one changed after the patch was made, nothing is written; see [When the files changed after the preview](#when-the-files-changed-after-the-preview).
+
+**The panel decides nothing by itself.** It opens without taking the keyboard focus and with no button selected. **✕** hides it: the patch still waits, and **Open** on its line brings it back with the same ticks. If you leave the session, the panel is hidden, and it opens again when you come back. Reloading the window resets the ticks.
+
+**Size.** Drag the panel's left edge to change its width, or focus the edge and use the arrow keys. Double-click the edge to reset it. Damaian remembers the width. In a narrow window the panel covers part of the conversation; hide it to read what is behind it.
+
+**Rejecting a patch.** When you reject a whole patch, the panel first asks **What should change?**
+
+- Write what you want instead and select **Send**. Damaian rejects the patch and starts one new attempt with your text. The new patch needs its own **Apply**.
+- **Reject only** rejects the patch and starts nothing.
+- **Back** returns to the patch. Nothing was rejected.
+
+If the new attempt cannot start, for example because the session is in Ask mode or is busy, the patch stays rejected. The panel says why, keeps your text and offers **Send again**.
+
+**Reject** does not ask when files you left unticked would still wait, when you already applied part of the patch, or in a [worker's](#worker-sessions) session. Write what you want next in the prompt box instead.
+
+**Looking at a patch again.** Once every file is decided, the panel closes and the line says what happened, such as **Applied 1 file, rejected 1 file · +7 −2**. If a [hook](#hooks) left a warning, the panel stays open so that you can read it. **View** on the line opens the patch again, read-only. Changes you left out are grey and marked "not applied". The lines are still there after a reload or a restart. A patch that a newer decision replaced says which files were "not decided" and can only be viewed.
+
+**Rolling back.** In that view, **Rollback** on an applied file puts the file back as it was before the apply. If the file changed since the apply, Damaian refuses and says so beside the file. A rollback does not run the checks again.
+
+The bar above the prompt box shows how many lines changed in your checkout, and it is updated after each apply and rollback.
+
+A proposal that would change nothing, because every file already holds the proposed content, is not shown: the assistant is told the patch changes nothing and carries on. A file that is unchanged beside real changes is left out of the patch. During automatic repair after a failed check, a repair that repeats what is already on disk is instead reported as **Repair stalled**.
 
 ### When the files changed after the preview
 
-A patch is made against the files as they were when it was proposed. If one of them changes before you apply it — you applied another session's patch to the same file, edited it yourself, or a command or `git` changed it — **Apply N** writes nothing. Not even the files that are still current are written: a patch's files usually depend on each other.
+A patch is made against the files as they were when it was proposed. If one of them changes before you apply it — you applied another session's patch to the same file, edited it yourself, or a command or `git` changed it — **Apply** writes nothing. Not even the files that are still current are written, because a patch's files usually depend on each other.
 
-The card then becomes a record instead of a decision:
+Damaian then starts one new attempt against the current files:
 
-- Its header reads **Changed since — reworked**, and **Apply N** and **Reject** are gone. The patch is *superseded*, which is not the same as rejecting it.
-- A notice lists each file that changed and by what: "changed by the patch you applied in *Add a pause and difficulty…* at 09:16", "changed outside Damaian", or, when the audit log is off, "by what is unknown". **Show the change** opens the change made to the file since the patch was proposed; when Damaian cannot rebuild it, the notice says "The change cannot be shown."
-- The prompt box is free again.
+- The bottom of the panel lists each file that changed and by what: "changed by the patch you applied in *Add a pause and difficulty…* at 09:16", "changed outside Damaian", or, when the audit log is off, "by what is unknown". **Show the change** shows what changed in the file since the patch was made. When Damaian cannot rebuild it, the panel says "The change cannot be shown."
+- The old patch can no longer be applied or rejected. Its line reads **Files changed since this patch · reworked**, and **View** shows it with the same list.
+- Damaian's message in the conversation says which file changed and that it is reworking the patch.
+- The new patch replaces the old one in the panel. It is not applied by your first click: review it and select **Apply** again. If its files change too, the same thing happens again.
 
-On the same click, Damaian starts a rework in the patch's own session. The turn opens with Damaian's message saying which file changed and that it is reworking the change against the current file, and the model is given the old patch's intent and what changed since. It normally ends in a **new patch card**. That new patch is not applied by your click on the old one: review it and select its own **Apply N**. If the new patch's files change before you apply it, the same thing happens again on that click; nothing is reworked without a click.
+When the new attempt cannot start, the panel says why and offers **Rework now**, which tries again. The line in the conversation still says "reworked", so go by what the panel says. The reasons are:
 
-When the rework cannot start, the notice says why and offers **Rework now**, which tries again:
-
-- the session is in Ask, Plan or Review mode, or the permission profile does not allow a patch (switch the mode first, then select **Rework now**);
-- the session became busy with other work before the rework could start ("already working"). While a session is working, **Apply N** itself is refused with the same message and the patch stays as it was, so this shows only when the work started in between;
-- the rework turn failed or was stopped ("The rework did not finish.");
+- the session is in Ask, Plan or Review mode, or the permission profile does not allow a patch. Switch the mode first, then select **Rework now**;
+- the session became busy with other work ("already working"). While a session is working, **Apply** itself is refused with the same message, and the patch stays as it was;
+- the new attempt failed or was stopped ("The rework did not finish.");
 - the patch belongs to another session than the one on screen ("Open this patch's session to rework it.").
 
-**Rework now** reads the files again, so a further change made since the first refusal is included. A patch left waiting across a restart works the same way: its card reads "Its files changed since it was made, so it no longer applies." After a reload, the session shows the superseded patch as a settled record, **Changed since — reworked**, with its notice and no Apply or Reject. The rework's turn opens with Damaian's one-line notice, as it did live, not with the request Damaian sent the model.
+**Rework now** reads the files again, so it includes any further change. A patch that was waiting when Damaian quit works the same way: after the restart its card reads "Its files changed since it was made, so it no longer applies."
 
 ### Protecting paths from a task's patches
 
@@ -1115,7 +1136,7 @@ A file protects exactly that file; a directory protects everything under it. The
 assistant receives the active exclusions as a reminder, and the engine enforces
 them independently: a patch that includes any protected file is refused as a
 whole and returned to the model as a failed tool result, so it can choose an
-in-scope alternative. No review card is created for it. Apply repeats the check
+in-scope alternative. It is never shown for review. Apply repeats the check
 against the task's current exclusions, so a path protected after a preview, or
 after a restart, still cannot be written.
 
@@ -1154,15 +1175,13 @@ damaian protect-paths <repo> <session> <task> remove <path...>
 
 ### Hardcoded secret warnings
 
-Damaian scans generated content for credentials before writing it. If a selected file is flagged, nothing is written: the preview shows which file tripped the check and what was detected, and you choose.
+Damaian scans generated content for credentials before writing it. If a selected file is flagged, nothing is written: the bottom of the review panel shows which file tripped the check and what was detected, and you choose.
 
-Only what the change adds is flagged: a key or token that the file already contains, such as a fake token in a test, does not trigger the warning again. Detection is not perfect. Setup instructions and placeholder values can resemble credentials, so review the diff before deciding. Select **Apply Anyway** to accept the change as written, or **Cancel** to leave the workspace untouched. The decision applies to that one apply and is not remembered; each apply asks again, and the override is recorded in the audit log.
+Only what the change adds is flagged: a key or token that the file already contains, such as a fake token in a test, does not trigger the warning again. Detection is not perfect. Setup instructions and placeholder values can resemble credentials, so review the diff before deciding. Select **Apply anyway** to accept the change as written, or **Cancel** to leave the workspace untouched. The decision applies to that one apply and is not remembered; each apply asks again, and the override is recorded in the audit log.
 
 From the CLI, `damaian apply-patch` prints the same findings and re-runs with `--allow-generated-secrets` to accept them.
 
 The assistant reads files with detected credentials replaced by markers such as `[REDACTED_AWS_ACCESS_KEY_…]`. It cannot write one of those markers back into a file: a patch that would do so is refused before you see it, and the assistant is told to leave those lines alone. Otherwise the marker would replace your real value.
-
-After files are applied, Damaian prints a concise Git status summary in the conversation: each changed path once, after its two-letter Git status, such as ` M src/lib.rs`, ` D old.md` or `?? newdir/`.
 
 ## Verification
 
@@ -1409,7 +1428,7 @@ reloaded from history is plain text that starts with the same verdict.
 **After the report, the task goes on.** When the change was one step of a
 larger task and its plan still has open steps, the same reply continues: the
 report comes first, then the assistant carries on with the next step, which
-usually ends in the next patch preview. This repeats until the plan is done. A
+usually ends in the next patch to review. This repeats until the plan is done. A
 failed verification does not continue; repair and the report handle it.
 
 A Code-mode chat task with no plan of its own goes on the same way: after a
@@ -2415,7 +2434,7 @@ A command the assistant asks for runs in the working folder unless it asks for a
 
 Error locations a command prints (`src/x.ts:3:5`) are matched to files relative to the directory it ran in first, then its parent directories up to the working folder. So findings from a command in `packages/api` point at `packages/api/src/x.ts`, and `cargo` output from a member crate, which prints workspace-relative paths, still resolves.
 
-Elsewhere the UI names the root when a file is not in the working folder's own root: a pinned file chip reads `index.ts · packages/api`, and each file in a patch preview is tagged with its root. A turn that touches two packages shows both.
+Elsewhere the UI names the root when a file is not in the working folder's own root: a pinned file chip reads `index.ts · packages/api`, and each file in the review panel is tagged with its root. A turn that touches two packages shows both.
 
 ### Which programs a command finds
 
@@ -2492,7 +2511,7 @@ A **worker** is a session that runs on its own: it gets a prompt, works in a new
 - **Bounded stops.** A worker stops with **Approved task budget exhausted** (naming the dimension that ran out), **Request cannot fit** (the required state is larger than the configured window share), **Task made no progress** (the same plan and typed results repeated), or **Pre-plan exploration exhausted** (it spent its pre-plan budget and did not propose a plan when asked). Each is a distinct non-success outcome, never **complete**, and offers no **Continue** against the same bound. The outcome, last segment and usage are durable, so they survive **Restart worker** and a reload.
 - **Pause** takes effect at the next round boundary. A running command or model call is never cut short.
 - **Stop** ends the turn at its next safe point. If it has not ended within 10 seconds Damaian asks the worker to shut down, and 5 seconds after that it terminates the process. Stopping a worker that waits for approval or sits idle shuts it down.
-- **Approvals** look exactly as they do in your own sessions and continue in the same worker process without restarting it. A worker's command card has no *Allow Always*, and its plan steps cannot be edited before approval. Patch proposals and provider-switch offers end the turn as usual and are answered from the worker's session. Once you have applied or rejected every file of a worker's patch, the worker verifies it and carries on with its plan, as your own sessions do; a check card it raises is answered in the worker's session too, without Always allow. If you rejected every file, or the files changed after the preview, there is usually nothing to verify: the worker reads **Patch closed** and its prompt box takes a message, so you can say what should happen next.
+- **Approvals** look exactly as they do in your own sessions and continue in the same worker process without restarting it. A worker's command card has no *Allow Always*, and its plan steps cannot be edited before approval. Patch proposals and provider-switch offers end the turn as usual and are answered from the worker's session; a patch opens in the [review panel](#file-changes) there, and **Reject** does not ask what should change. Once you have applied or rejected every file of a worker's patch, the worker verifies it and carries on with its plan, as your own sessions do; a check card it raises is answered in the worker's session too, without Always allow. If you rejected every file, or the files changed after the preview, there is usually nothing to verify: the worker reads **Patch closed** and its prompt box takes a message, so you can say what should happen next.
 - **Restart worker.** A worker whose process ended shows *Interrupted* if it ended mid-turn, or *Ended*, and offers **Restart worker**. That starts a new, idle process for the same session and worktree, and the composer comes back. An approval the old process was waiting for ended with it, and its command did not run. An unanswered question is reattached instead, because its asked-and-unanswered state is durable; answer the same card to continue, and no model call runs until you do.
 - **A worker can ask.** When the answer would materially change scope, public behaviour, a destructive action or the acceptance criteria, a worker pauses on the same question card your own conversation uses. The board groups it under *Needs you* and labels it **Needs your answer**; **Review** opens the card. Answering it authorises nothing and resumes the same turn in the worker's process. Low-impact ambiguity is still handled by a stated assumption, and the two-question-per-turn limit still applies.
 

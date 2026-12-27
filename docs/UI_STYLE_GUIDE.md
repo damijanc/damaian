@@ -507,7 +507,8 @@ and counts, a body with the diffs, and a footer that owns the decision.
   hook's warning is still to be read.
 - **One scroll area.** `.review-panel-body` scrolls; the footer never leaves the
   view. Inside the panel a `.diff-view` has no height of its own, and a path
-  wraps rather than ending in "…".
+  wraps rather than ending in "…". The body is a tab stop, so a decided patch,
+  which may have no control of its own, can still be scrolled from the keyboard.
 - **The footer holds the only filled button.** **Apply** is `.btn-primary` and
   names what it sends (*Apply 2 files*); **Reject** is `.btn-quiet`.
 - **The counts say what is ticked now,** down to single changes: *2 files · 3 of

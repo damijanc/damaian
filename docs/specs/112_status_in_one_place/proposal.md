@@ -108,6 +108,11 @@ Damaian, its features do not matter."
    three or more rules becomes a new token. Syntax-highlighting colours may
    stay as literals, grouped under one comment.
 
+**Changed on 2026-12-27 by [#120](../120_patch_review_panel/proposal.md):** the home
+of a waiting patch (requirement 1) is the review panel while the panel is open,
+and the patch's line in the conversation otherwise. The slot names the patch only
+when neither is in view, and **Show** opens the panel and focuses it.
+
 ## 3. Non-goals
 
 - Receipts for decided cards, a turn footer, toast tones, a copy pass across

@@ -684,3 +684,35 @@ fn a_rework_reads_a_workers_control_again_before_it_is_sent() {
         "{control}"
     );
 }
+
+/// Requirements 16 and 18: a provider without native tools returns a patch only
+/// through the one-shot route, so the turn that follows Send, or a stale patch,
+/// takes that route. Sent as an ordinary turn it could answer with text alone.
+#[test]
+fn a_new_attempt_without_native_tools_takes_the_one_shot_route() {
+    let send = app_js_function("sendChatPrompt");
+    let route = send.find("await proposePatchFromChat(").expect("the route");
+    let guard = &send[send[..route].rfind("if (").unwrap()..route];
+    assert!(
+        guard.contains("changeRequestsUseOneShotPatch() &&"),
+        "{guard}"
+    );
+    assert!(
+        guard.contains("(options.notice || (!options.agentic && looksLikeEditRequest(prompt)))"),
+        "{guard}"
+    );
+}
+
+/// A rejected patch that is only looked at has no control inside its diffs, so
+/// the scroll area itself takes the keyboard's focus.
+#[test]
+fn the_diffs_can_be_scrolled_from_the_keyboard() {
+    let body = super::INDEX_HTML
+        .split("id=\"review-panel-body\"")
+        .nth(1)
+        .and_then(|rest| rest.split('>').next())
+        .expect("the panel's body");
+    assert!(body.contains("tabindex=\"0\""), "{body}");
+    assert!(body.contains("aria-label=\"Changes\""), "{body}");
+    assert!(super::STYLE_CSS.contains(".review-panel-body:focus-visible,"));
+}

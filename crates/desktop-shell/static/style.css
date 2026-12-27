@@ -4229,10 +4229,12 @@ code.fetch-approval-flag-value {
 
 /* The panel takes the focus as a whole, so it shows no ring of its own. */
 .review-panel:focus,
+.review-panel-body:focus,
 .review-panel-footer:focus {
   outline: none;
 }
 
+.review-panel-body:focus-visible,
 .review-panel-footer:focus-visible {
   box-shadow: inset 0 0 0 2px var(--accent-soft);
 }

@@ -21572,11 +21572,12 @@ async function sendChatPrompt(options = {}) {
     // (spec 22 `context.md` §17). With native tools nothing takes that flow
     // (spec 72).
     // That flow cannot carry a skill, so a chosen one always takes the turn.
+    // A turn with a `notice` asks for a new patch in place of a stale or a
+    // rejected one: without native tools only that flow can return one.
     if (
       !skill &&
-      !options.agentic &&
       changeRequestsUseOneShotPatch() &&
-      looksLikeEditRequest(prompt)
+      (options.notice || (!options.agentic && looksLikeEditRequest(prompt)))
     ) {
       await proposePatchFromChat(prompt, assistantMessage);
       dismissContextChips();

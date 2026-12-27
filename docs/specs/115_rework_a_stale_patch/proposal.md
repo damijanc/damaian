@@ -125,6 +125,14 @@ That is this spec.
     turns out stale when applied goes through this flow again on that click;
     nothing loops without a click.
 
+**Changed on 2026-12-27 by [#120](../120_patch_review_panel/proposal.md):** the stale
+notice, the reason a rework did not start and **Rework now** (requirements 5
+and 9) are at the bottom of the review panel, not on a card. The
+record in the conversation is one line, "Files changed since this patch ·
+reworked", and its **View** opens the patch with the notice. When a provider has
+no native tools, the rework goes through the one-shot route, because an ordinary
+turn cannot propose a patch there.
+
 ## 3. Non-goals
 
 - Merging the two changes without the model (a three-way merge in the engine).
