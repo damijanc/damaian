@@ -641,6 +641,7 @@ mod tests {
                 })
                 .collect(),
             skipped: Vec::new(),
+            nested_repositories: Vec::new(),
         }
     }
 

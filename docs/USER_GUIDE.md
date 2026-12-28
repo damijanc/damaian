@@ -1383,6 +1383,7 @@ what happens next or what you can do:
 | "Checks fail; Damaian could not tell whether this task caused it" (amber) | a check could not run, or no usable baseline exists; no repair starts |
 | "Checks fail, but not because of this task's changes" (amber) | every failure was there before this task's changes, or passes when run alone; no repair starts, and the task can still complete |
 | "Not verified: N checks did not run or finish" (amber) | nothing failed, but a check was skipped, went stale or did not finish; also "no checks were available" and "only documentation changed" |
+| "Checked in part: web passed, api was not checked" (amber) | the folder holds several repositories, and no check ran, or finished, for one you changed |
 | "Checks passed" (green) | every selected check ran and passed |
 
 "Not caused by this task" is a finding, not a guess: Damaian ran the same check
@@ -1401,6 +1402,11 @@ reloaded from history is plain text that starts with the same verdict.
 **The report's details** list:
 
 - **Files changed** — the paths this task applied.
+- **Subprojects** — only when the opened folder holds several repositories and is
+  not in Git itself: each one the task changed, with passed, failed, not
+  checked, not finished or declined. "Not checked" does not stop the task from
+  completing. The parent folder's own files are listed under its name. For now
+  this line is in the text of the report, not in the card's details.
 - **Build** — the build check: builds, or does not build with its error count.
   Never counted as a passed check.
 - **Checks passed** — only checks that ran and exited zero. A killed or
@@ -2404,6 +2410,10 @@ Some directories are never roots:
 When a directory holds more than one manifest, the root names the first in the list above as its evidence. A repository root with both `package.json` and `Cargo.toml` therefore reads "because `package.json` exists".
 
 A root's commands come from its manifest: `npm run <name>` for each of the scripts `test`, `lint`, `typecheck`, `build` and `format` in `package.json` (plus `npm test` when there is a `test` script), and one fixed command for each other manifest, such as `cargo test` for `Cargo.toml`. Only those exact script names count: a script called `lint:web` or `check` is not offered.
+
+### A folder with several repositories
+
+When you open a folder that is not in Git and that holds repositories, each directory below it with its own `.git` directory is a root too, also without a manifest. The vendor directories and the depth limit above apply. A submodule or a linked worktree, whose `.git` is a file, does not count. In a folder that is in Git itself, a repository inside it is not treated specially.
 
 ### Seeing and correcting roots
 

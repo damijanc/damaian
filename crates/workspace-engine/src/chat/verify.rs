@@ -2155,7 +2155,14 @@ impl ChatOrchestrator {
             .session_store
             .read_task_plan(&session.id, &task.id)?
             .unwrap_or_else(|| TaskPlan::new(&task.id, now_millis()));
-        let report = VerificationReport::build(&state, &plan, &changed, &file_hashes);
+        let report = self.settled_report(
+            repository_root,
+            &session,
+            &state,
+            &plan,
+            &changed,
+            &file_hashes,
+        )?;
         let response = format!("{}\n\n{}", report.summary(&plan.report()), report.render());
         let settlement = match outcome {
             VerificationOutcome::Passed
@@ -2184,6 +2191,39 @@ impl ChatOrchestrator {
             Some(report),
             changed,
         )
+    }
+
+    /// The report a verification ends with. In a folder that holds several
+    /// repositories it names each touched one (spec 122 requirement 13), by the
+    /// map this verification stored when it selected its checks.
+    pub(super) fn settled_report(
+        &self,
+        repository_root: &Path,
+        session: &Session,
+        state: &crate::verification::VerificationState,
+        plan: &TaskPlan,
+        changed: &[String],
+        file_hashes: &BTreeMap<String, String>,
+    ) -> Result<VerificationReport> {
+        let map =
+            crate::repository_map::load_stored_map(&self.config.data_dir, &session.repository_id)?;
+        let Some(map) = map else {
+            return Ok(VerificationReport::build(state, plan, changed, file_hashes));
+        };
+        // Canonical, so a folder opened as `.` still has a name.
+        let root =
+            fs::canonicalize(repository_root).unwrap_or_else(|_| repository_root.to_path_buf());
+        let parent_name = root
+            .file_name()
+            .map_or_else(|| root.to_string_lossy(), |name| name.to_string_lossy());
+        Ok(VerificationReport::build_for_project(
+            state,
+            plan,
+            changed,
+            file_hashes,
+            &map,
+            &parent_name,
+        ))
     }
 
     /// The required check `step` declares, when nothing has answered it yet.

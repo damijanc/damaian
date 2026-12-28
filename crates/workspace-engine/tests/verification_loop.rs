@@ -1303,6 +1303,7 @@ fn test_shortcut_is_dropped_only_within_the_root_that_has_the_script() {
             instruction_files: Vec::new(),
             commands,
             user_override: None,
+            subproject: false,
         };
     let map = workspace_engine::RepositoryMap {
         repository_id: "repo".to_string(),
@@ -7474,4 +7475,71 @@ fn a_project_check_joins_the_floor_where_the_task_touched_its_directory() {
         proposed_ids(&selection),
         vec![check("", "cargo test"), check("", "cargo clippy")]
     );
+}
+
+// --- Subprojects (spec 122 Task 1) -----------------------------------------
+
+/// The fault this task was written for: one repository's check passes, another
+/// one's files were never checked, and the report called the task verified.
+/// The task is still not held back by it.
+#[test]
+fn a_subproject_nothing_checked_is_reported_and_does_not_hold_the_task_back() {
+    let root = temp_dir("subproject-turn");
+    let data_dir = temp_dir("subproject-turn-data");
+    write(
+        &root,
+        "web/package.json",
+        "{\"scripts\":{\"test\":\"true\"}}",
+    );
+    write(&root, "api/composer.json", "{}\n");
+    for repository in ["api", "web"] {
+        write(&root, &format!("{repository}/.git/HEAD"), "ref: x\n");
+    }
+    let engine = verify_engine(
+        &root,
+        &data_dir,
+        "/usr/bin/true",
+        &["cd web && npm run test"],
+        &[],
+    );
+    let (session_id, _) = applied_change(
+        &engine,
+        &root,
+        &[
+            ("api/src/Invoice.php", "<?php\n", "<?php // changed\n"),
+            ("web/src/build.sh", "true\n", "false\n"),
+        ],
+    );
+
+    let mut adapter = MockModelAdapter::new("Done.");
+    let result = run_verification(&engine, &root, &session_id, &mut adapter);
+    let report = result.verification_report.expect("a report");
+    let states: Vec<_> = report
+        .subprojects
+        .iter()
+        .map(|one| (one.path.as_str(), one.state))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("api", workspace_engine::SubprojectState::NotChecked),
+            ("web", workspace_engine::SubprojectState::Passed),
+        ],
+        "{}",
+        result.response
+    );
+    assert!(
+        result.response.contains("api was not checked"),
+        "{}",
+        result.response
+    );
+    assert!(
+        !result.response.contains("Verification complete"),
+        "{}",
+        result.response
+    );
+    assert_eq!(result.task.status, workspace_engine::TaskStatus::Complete);
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&data_dir);
 }

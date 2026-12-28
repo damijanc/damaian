@@ -22,8 +22,12 @@ pub struct WalkFile {
 pub struct WalkSkip {
     pub path: String,
     /// Why it was skipped, in the vocabulary the index already reports:
-    /// `ignored`, `symlink_outside_root`, `not_regular_file`.
+    /// `ignored`, `symlink_outside_root`, `not_regular_file`, `git_directory`.
     pub reason: String,
+    /// The entry is a directory named `.git`, whatever the reason says: a
+    /// pattern can ignore a `.git` file just as well, and only the directory
+    /// makes its parent a repository (spec 122 requirement 1).
+    pub is_git_directory: bool,
 }
 
 /// What the walk found. A visitor sees every file and every skip, so a caller
@@ -43,6 +47,9 @@ pub enum WalkEvent {
 /// load-bearing and matches what the index has always done: an ignored symlink
 /// is reported as `ignored` rather than resolved, so a walk never canonicalizes
 /// a path the ignore rules already excluded.
+///
+/// A `.git` directory is reported and never entered, also when the user's own
+/// patterns do not ignore it: what is inside belongs to Git.
 ///
 /// Entries are visited in sorted order, which is what makes a listing stable
 /// across runs rather than dependent on directory iteration order.
@@ -68,6 +75,7 @@ pub fn walk(
 
     for entry in entries {
         let file_name = entry.file_name().to_string_lossy().to_string();
+        let is_git_name = file_name == ".git";
         let relative_path = if relative_directory.is_empty() {
             file_name
         } else {
@@ -78,11 +86,15 @@ pub fn walk(
         };
         let file_type = entry.file_type()?;
         let is_directory = file_type.is_dir();
+        let is_git_directory = is_git_name && is_directory;
 
-        if is_ignored_by_rules(&rules, &relative_path, is_directory) {
+        let ignored = is_ignored_by_rules(&rules, &relative_path, is_directory);
+        if ignored || is_git_directory {
+            let reason = if ignored { "ignored" } else { "git_directory" };
             visitor(&WalkEvent::Skipped(WalkSkip {
                 path: relative_path,
-                reason: "ignored".to_string(),
+                reason: reason.to_string(),
+                is_git_directory,
             }))?;
             continue;
         }
@@ -93,6 +105,7 @@ pub fn walk(
                 visitor(&WalkEvent::Skipped(WalkSkip {
                     path: relative_path,
                     reason: "symlink_outside_root".to_string(),
+                    is_git_directory: false,
                 }))?;
                 continue;
             }
@@ -107,6 +120,7 @@ pub fn walk(
             visitor(&WalkEvent::Skipped(WalkSkip {
                 path: relative_path,
                 reason: "not_regular_file".to_string(),
+                is_git_directory: false,
             }))?;
             continue;
         }

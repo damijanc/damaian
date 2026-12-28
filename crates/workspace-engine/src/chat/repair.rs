@@ -620,7 +620,14 @@ impl ChatOrchestrator {
             .unwrap_or_else(|| TaskPlan::new(&task.id, now_millis()));
         let changed = self.verification_changed_files(&session.id, &task.id, state.due.as_ref())?;
         let file_hashes = hash_existing_files(repository_root, &changed);
-        let report = VerificationReport::build(&state, &plan, &changed, &file_hashes);
+        let report = self.settled_report(
+            repository_root,
+            session,
+            &state,
+            &plan,
+            &changed,
+            &file_hashes,
+        )?;
         let response = format!("{}\n\n{}", report.summary(&plan.report()), report.render());
         Ok((response, report))
     }
@@ -641,7 +648,14 @@ impl ChatOrchestrator {
             .session_store
             .read_task_plan(&session.id, &task.id)?
             .unwrap_or_else(|| TaskPlan::new(&task.id, now_millis()));
-        let report = VerificationReport::build(&state, &plan, &changed, &file_hashes);
+        let report = self.settled_report(
+            repository_root,
+            &session,
+            &state,
+            &plan,
+            &changed,
+            &file_hashes,
+        )?;
         let response = format!("{}\n\n{}", report.summary(&plan.report()), report.render());
         let task = self
             .completion_gate(repository_root)

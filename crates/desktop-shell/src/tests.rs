@@ -6789,7 +6789,11 @@ fn repository_map_endpoint_serves_the_map_and_its_load_shape() {
 
     let payload = json_of(&response);
     assert_eq!(payload["load"]["outcome"], "built", "{payload}");
-    assert_eq!(payload["map"]["schemaVersion"], 1, "{payload}");
+    assert_eq!(
+        payload["map"]["schemaVersion"],
+        workspace_engine::REPOSITORY_MAP_SCHEMA_VERSION,
+        "{payload}"
+    );
 
     let api = find_root(&payload, "packages/api")
         .unwrap_or_else(|| panic!("packages/api root missing: {payload}"));

@@ -21,7 +21,9 @@ use std::path::{Path, PathBuf};
 
 /// Bumped whenever the map's shape or derivation changes, so a persisted
 /// map from an older build is rebuilt rather than trusted (§5.8).
-pub const REPOSITORY_MAP_SCHEMA_VERSION: u32 = 1;
+///
+/// 2: repositories in a parent folder are roots (spec 122).
+pub const REPOSITORY_MAP_SCHEMA_VERSION: u32 = 2;
 
 /// Deepest directory, in path segments, that can be a root. `""` is depth 0
 /// and `packages/api` is depth 2. A manifest deeper than this is recorded in
@@ -72,6 +74,9 @@ pub enum RootEvidence {
     RepositoryRoot,
     /// This manifest, repository-relative, exists.
     Manifest { path: String },
+    /// A repository of its own in a parent folder that is not in Git, with no
+    /// manifest (spec 122 requirement 1).
+    Repository,
     /// Named in `project_roots_added`, with no manifest of its own.
     UserOverride,
 }
@@ -263,6 +268,11 @@ pub struct ProjectRoot {
     /// Sorted by name.
     pub commands: Vec<RootCommand>,
     pub user_override: Option<RootOverride>,
+    /// One of several repositories in the opened folder (spec 122 requirement
+    /// 1). Written only when true, so the map of a single repository says
+    /// nothing about subprojects.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subproject: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -334,6 +344,7 @@ impl RepositoryMap {
         let config = policy.config();
         let indexed: BTreeSet<&str> = index.files.iter().map(|file| file.path.as_str()).collect();
         let (detection, overrides) = detect_with_overrides(index, &indexed, config);
+        let subprojects: BTreeSet<&str> = eligible_repositories(index).collect();
         // A removed root is not a root for ownership, so its files, its
         // directory and its vendor output go to the nearest root that is
         // not removed. `active[i]` is the position in `roots` of
@@ -374,6 +385,7 @@ impl RepositoryMap {
                             .unwrap_or_default()
                     },
                     user_override,
+                    subproject: subprojects.contains(root.path.as_str()),
                 }
             })
             .collect();
@@ -571,6 +583,26 @@ impl RepositoryMap {
             .filter(|root| owns(&root.path, path))
             .max_by_key(|root| root.path.len())
             .map_or("", |root| root.path.as_str())
+    }
+
+    /// The repositories the opened folder holds, sorted by path. Empty when
+    /// the opened folder is in a Git work tree itself (spec 122 requirements 1
+    /// and 2). A root the user removed is none.
+    pub fn subprojects(&self) -> Vec<&ProjectRoot> {
+        self.roots
+            .iter()
+            .filter(|root| root.subproject && root.user_override != Some(RootOverride::Removed))
+            .collect()
+    }
+
+    /// The subproject that holds `path`, or `None` for the parent's own files.
+    /// Unlike [`Self::root_for_path`] it names the repository, not a package
+    /// inside it.
+    pub fn subproject_for(&self, path: &str) -> Option<&ProjectRoot> {
+        self.subprojects()
+            .into_iter()
+            .filter(|root| owns(&root.path, path))
+            .max_by_key(|root| root.path.len())
     }
 }
 
@@ -895,6 +927,11 @@ impl RepositoryMapStore {
 /// indexed in a way that produced one, so there is no floor to apply; an
 /// unreadable map is an error rather than a silent empty floor, because an
 /// empty floor would let a changed task complete without its checks.
+///
+/// A map an older build stored is read as it is: a task that settles right
+/// after an update must not fail over it, and its roots and commands are the
+/// floor that task had. [`RepositoryMapStore::load_or_build`] replaces it the
+/// next time a turn needs the map.
 pub fn load_stored_map(data_dir: &Path, repository_id: &str) -> Result<Option<RepositoryMap>> {
     let path = RepositoryMapStore::path(data_dir, repository_id);
     let bytes = match fs::read(&path) {
@@ -902,7 +939,15 @@ pub fn load_stored_map(data_dir: &Path, repository_id: &str) -> Result<Option<Re
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    match stored_map(&bytes, repository_id) {
+    let map = match stored_map(&bytes, repository_id) {
+        Err(RebuildReason::SchemaMismatch { found }) if found < REPOSITORY_MAP_SCHEMA_VERSION => {
+            serde_json::from_slice(&bytes)
+                .map_err(|_| RebuildReason::Corrupt)
+                .and_then(|value| parsed_map(value, repository_id))
+        }
+        result => result,
+    };
+    match map {
         Ok(map) => Ok(Some(map)),
         Err(reason) => Err(ClientError::InvalidInput(format!(
             "Repository map for {repository_id} is not readable: {}",
@@ -928,6 +973,13 @@ fn stored_map(
     if found != REPOSITORY_MAP_SCHEMA_VERSION {
         return Err(RebuildReason::SchemaMismatch { found });
     }
+    parsed_map(value, repository_id)
+}
+
+fn parsed_map(
+    value: serde_json::Value,
+    repository_id: &str,
+) -> std::result::Result<RepositoryMap, RebuildReason> {
     let map: RepositoryMap = serde_json::from_value(value).map_err(|_| RebuildReason::Corrupt)?;
     if map.repository_id != repository_id {
         return Err(RebuildReason::Corrupt);
@@ -948,6 +1000,7 @@ fn detect_with_overrides(
         index.files.iter().map(|file| file.path.as_str()),
         &index.skipped,
     );
+    add_repositories(&mut detection, index);
     let overrides = apply_overrides(
         &mut detection,
         &config.project_roots_added,
@@ -956,6 +1009,42 @@ fn detect_with_overrides(
         &PathPolicy::new(config),
     );
     (detection, overrides)
+}
+
+/// The nested repositories that can be subprojects: the vendor rule and the
+/// depth limit of any other root apply (spec 122 requirement 1).
+fn eligible_repositories(index: &RepositoryIndex) -> impl Iterator<Item = &str> {
+    index
+        .nested_repositories
+        .iter()
+        .map(String::as_str)
+        .filter(|path| vendor_prefix(path).is_none() && depth(path) <= MAX_ROOT_DEPTH)
+}
+
+/// Makes each eligible repository a root, unless a manifest already did, and
+/// records one below the depth limit like any other root there.
+fn add_repositories(detection: &mut RootDetection, index: &RepositoryIndex) {
+    for path in eligible_repositories(index) {
+        if !detection.roots.iter().any(|root| root.path == path) {
+            detection.roots.push(DetectedRoot {
+                path: path.to_string(),
+                detected_by: RootEvidence::Repository,
+            });
+        }
+    }
+    detection.roots.sort_by(|a, b| a.path.cmp(&b.path));
+    detection.excluded.extend(
+        index
+            .nested_repositories
+            .iter()
+            .filter(|path| vendor_prefix(path).is_none() && depth(path) > MAX_ROOT_DEPTH)
+            .map(|path| ExcludedPath {
+                path: path.clone(),
+                reason: ExclusionReason::BelowDepthCeiling,
+            }),
+    );
+    detection.excluded.sort();
+    detection.excluded.dedup();
 }
 
 /// The fingerprint [`RepositoryMap::build`] would give a map of `index`
@@ -969,8 +1058,8 @@ fn input_fingerprint(index: &RepositoryIndex, policy: &CommandPolicy) -> String 
 
 /// Hashes the map's inputs, not its output (`context.md` §3): the sorted
 /// indexed paths, the content of every manifest and instruction file, the
-/// excluded entries, the schema version, and the config the map reads: the
-/// user's override lists, and `command_allowlist` and `command_blocklist`,
+/// excluded entries, the subprojects, the schema version, and the config the
+/// map reads: the user's override lists, and `command_allowlist` and `command_blocklist`,
 /// which decide a command's risk. Without those two a stored map would keep
 /// a risk from before a grant. `restricted_patterns` is not hashed itself:
 /// its only effect on the map is whether an override applies, and a
@@ -1004,6 +1093,9 @@ fn fingerprint(index: &RepositoryIndex, excluded: &[ExcludedPath], config: &Conf
             entry.path,
             entry.reason
         ));
+    }
+    for path in eligible_repositories(index) {
+        input.push_str(&format!("repository {}:{path}\n", path.len()));
     }
     for (list, entries) in [
         ("added", &config.project_roots_added),

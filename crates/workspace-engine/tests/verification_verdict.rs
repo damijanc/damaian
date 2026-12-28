@@ -12,8 +12,10 @@ use workspace_engine::finding::{Finding, FindingDraft, FindingSource, Severity, 
 use workspace_engine::plan::TaskPlan;
 use workspace_engine::{
     CheckBaseline, CheckId, CheckOutcome, CheckProvenanceRecord, CheckTermination,
-    FailureFingerprint, FailureProvenance, FindingEvidence, SecretScanner, SkipReason, VerdictKind,
-    VerificationEvent, VerificationOutcome, VerificationReport, fold_verification,
+    FailureFingerprint, FailureProvenance, FindingEvidence, ProjectRoot,
+    REPOSITORY_MAP_SCHEMA_VERSION, RepositoryMap, RootEvidence, SecretScanner, SkipReason,
+    SubprojectState, VerdictKind, VerificationEvent, VerificationOutcome, VerificationReport,
+    fold_verification,
 };
 
 /// What one selected check did in a fixture.
@@ -70,6 +72,18 @@ fn report(
     fixtures: Vec<(CheckId, Fixture)>,
     outcome: Option<VerificationOutcome>,
 ) -> VerificationReport {
+    VerificationReport::build(
+        &fold_verification(events(fixtures, outcome).iter()),
+        &TaskPlan::new("task", 0),
+        &[],
+        &BTreeMap::new(),
+    )
+}
+
+fn events(
+    fixtures: Vec<(CheckId, Fixture)>,
+    outcome: Option<VerificationOutcome>,
+) -> Vec<VerificationEvent> {
     let mut events = vec![VerificationEvent::Started {
         task_id: "task".to_string(),
         attempt: 0,
@@ -145,12 +159,7 @@ fn report(
             outcome,
         });
     }
-    VerificationReport::build(
-        &fold_verification(events.iter()),
-        &TaskPlan::new("task", 0),
-        &[],
-        &BTreeMap::new(),
-    )
+    events
 }
 
 fn classified(provenance: FailureProvenance) -> Fixture {
@@ -497,4 +506,421 @@ fn a_stored_report_without_a_verdict_reads_back_without_one() {
         "reading an old report invents nothing"
     );
     assert!(stored.render().starts_with("Files changed"));
+}
+
+// --- Subprojects (spec 122 Task 1) -----------------------------------------
+
+const PHP: &str = "api/src/Invoice.php";
+const TS: &str = "web/src/index.ts";
+
+/// The map of a folder named `shop` holding these repositories.
+fn map(subprojects: &[&str]) -> RepositoryMap {
+    let root = |path: &str, subproject: bool| ProjectRoot {
+        path: path.to_string(),
+        detected_by: RootEvidence::Repository,
+        languages: Vec::new(),
+        manifests: Vec::new(),
+        entry_points: Vec::new(),
+        test_paths: Vec::new(),
+        generated_paths: Vec::new(),
+        major_directories: Vec::new(),
+        instruction_files: Vec::new(),
+        commands: Vec::new(),
+        user_override: None,
+        subproject,
+    };
+    let mut roots = vec![root("", false)];
+    roots.extend(subprojects.iter().map(|path| root(path, true)));
+    RepositoryMap {
+        repository_id: "repo".to_string(),
+        schema_version: REPOSITORY_MAP_SCHEMA_VERSION,
+        generated_at_ms: 0,
+        fingerprint: String::new(),
+        roots,
+        excluded: Vec::new(),
+    }
+}
+
+fn shop_report(
+    changed: &[&str],
+    fixtures: Vec<(CheckId, Fixture)>,
+    outcome: VerificationOutcome,
+) -> VerificationReport {
+    shop_report_with_plan(
+        changed,
+        fixtures,
+        outcome,
+        &TaskPlan::new("task", 0),
+        &map(&["api", "web"]),
+    )
+}
+
+fn shop_report_with_plan(
+    changed: &[&str],
+    fixtures: Vec<(CheckId, Fixture)>,
+    outcome: VerificationOutcome,
+    plan: &TaskPlan,
+    map: &RepositoryMap,
+) -> VerificationReport {
+    let changed: Vec<String> = changed.iter().map(|path| path.to_string()).collect();
+    VerificationReport::build_for_project(
+        &fold_verification(events(fixtures, Some(outcome)).iter()),
+        plan,
+        &changed,
+        &BTreeMap::new(),
+        map,
+        "shop",
+    )
+}
+
+/// `(name, state, files)` of every subproject listed.
+fn listed(report: &VerificationReport) -> Vec<(&str, SubprojectState, Vec<&str>)> {
+    report
+        .subprojects
+        .iter()
+        .map(|one| {
+            (
+                one.name.as_str(),
+                one.state,
+                one.files.iter().map(String::as_str).collect(),
+            )
+        })
+        .collect()
+}
+
+fn headline(report: &VerificationReport) -> &str {
+    &report.verdict.as_ref().unwrap().headline
+}
+
+#[test]
+fn a_subproject_nothing_checked_is_named_and_the_report_is_not_complete() {
+    let report = shop_report(
+        &[PHP, TS],
+        vec![(check("web"), Fixture::Passed)],
+        VerificationOutcome::Passed,
+    );
+    assert_eq!(
+        listed(&report),
+        [
+            ("api", SubprojectState::NotChecked, vec![PHP]),
+            ("web", SubprojectState::Passed, vec![TS]),
+        ]
+    );
+    assert_eq!(report.subprojects[1].checks, [check("web")]);
+    assert_eq!(kind(&report), VerdictKind::NotVerified);
+    assert_eq!(
+        headline(&report),
+        "Checked in part: web passed, api was not checked"
+    );
+    assert_eq!(
+        summary(&report),
+        "Checked in part: web passed, api was not checked. 1 check passed. 0 of 0 plan steps finished."
+    );
+    let text = report.render();
+    assert!(text.contains("web — passed"), "{text}");
+    assert!(
+        text.contains(&format!("api — not checked: {PHP}")),
+        "{text}"
+    );
+}
+
+#[test]
+fn every_checked_subproject_reads_as_before_with_a_line_each() {
+    let report = shop_report(
+        &[PHP, TS],
+        vec![
+            (check("web"), Fixture::Passed),
+            (check("api"), Fixture::Passed),
+        ],
+        VerificationOutcome::Passed,
+    );
+    assert_eq!(headline(&report), "Checks passed");
+    assert!(report.render().contains("api — passed"));
+    assert!(report.render().contains("web — passed"));
+}
+
+#[test]
+fn a_failed_check_names_its_subproject() {
+    let report = shop_report(
+        &[PHP, TS],
+        vec![
+            (check("web"), Fixture::Passed),
+            (check("api"), classified(FailureProvenance::NewRegression)),
+        ],
+        VerificationOutcome::Failed,
+    );
+    assert_eq!(
+        listed(&report),
+        [
+            ("api", SubprojectState::Failed, vec![PHP]),
+            ("web", SubprojectState::Passed, vec![TS]),
+        ]
+    );
+    assert_eq!(kind(&report), VerdictKind::CausedByTask);
+    assert_eq!(
+        headline(&report),
+        "This task's changes break 1 check in api"
+    );
+    assert_eq!(
+        summary(&report),
+        "Verification failed in api: 1 introduced regression. 0 of 0 plan steps finished."
+    );
+}
+
+/// A headline about failures this task caused must not name a subproject whose
+/// failure is an old one.
+#[test]
+fn only_the_subproject_the_task_broke_is_named_as_broken() {
+    let report = shop_report(
+        &[PHP, TS],
+        vec![
+            (check("web"), classified(FailureProvenance::PreExisting)),
+            (check("api"), classified(FailureProvenance::NewRegression)),
+        ],
+        VerificationOutcome::Failed,
+    );
+    assert_eq!(
+        headline(&report),
+        "This task's changes break 1 check in api"
+    );
+}
+
+#[test]
+fn documentation_alone_lists_no_subproject() {
+    let report = shop_report(
+        &["api/README.md", TS],
+        vec![(check("web"), Fixture::Passed)],
+        VerificationOutcome::Passed,
+    );
+    assert_eq!(
+        listed(&report),
+        [("web", SubprojectState::Passed, vec![TS])]
+    );
+    assert_eq!(headline(&report), "Checks passed");
+}
+
+#[test]
+fn one_touched_subproject_is_named_once() {
+    let report = shop_report(
+        &[TS],
+        vec![(check("web"), Fixture::Passed)],
+        VerificationOutcome::Passed,
+    );
+    assert_eq!(headline(&report), "Checks passed");
+    assert!(!summary(&report).contains("web"), "{}", summary(&report));
+    let text = report.render();
+    let labelled: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with("Subproject"))
+        .collect();
+    assert_eq!(labelled, ["Subproject           web — passed"]);
+
+    let broken = shop_report(
+        &[TS],
+        vec![(check("web"), classified(FailureProvenance::NewRegression))],
+        VerificationOutcome::Failed,
+    );
+    assert_eq!(headline(&broken), "This task's changes break 1 check");
+    assert!(
+        broken
+            .render()
+            .contains("Subproject           web — failed")
+    );
+}
+
+#[test]
+fn the_parents_own_files_are_listed_under_its_name_beside_a_subproject() {
+    let report = shop_report(
+        &["scripts/release.sh", TS],
+        vec![(check("web"), Fixture::Passed)],
+        VerificationOutcome::Passed,
+    );
+    assert_eq!(
+        listed(&report),
+        [
+            (
+                "shop",
+                SubprojectState::NotChecked,
+                vec!["scripts/release.sh"]
+            ),
+            ("web", SubprojectState::Passed, vec![TS]),
+        ]
+    );
+    assert_eq!(report.subprojects[0].path, "");
+    assert_eq!(
+        headline(&report),
+        "Checked in part: web passed, shop was not checked"
+    );
+}
+
+#[test]
+fn a_subproject_state_says_how_its_checks_ended() {
+    let timed_out = |check: CheckId| VerificationEvent::Check {
+        task_id: "task".to_string(),
+        check,
+        outcome: CheckOutcome::Ran {
+            exit_code: None,
+            marker_id: "marker".to_string(),
+            termination: Some(CheckTermination::TimedOut),
+        },
+        file_hashes: BTreeMap::new(),
+        generation: 0,
+    };
+    let state = |fixture: Fixture, extra: Option<VerificationEvent>| {
+        let mut log = events(
+            vec![(check("web"), Fixture::Passed), (check("api"), fixture)],
+            None,
+        );
+        log.extend(extra);
+        VerificationReport::build_for_project(
+            &fold_verification(log.iter()),
+            &TaskPlan::new("task", 0),
+            &[PHP.to_string(), TS.to_string()],
+            &BTreeMap::new(),
+            &map(&["api", "web"]),
+            "shop",
+        )
+        .subprojects[0]
+            .state
+    };
+    assert_eq!(state(Fixture::Passed, None), SubprojectState::Passed);
+    assert_eq!(state(Fixture::Skipped, None), SubprojectState::Declined);
+    assert_eq!(state(Fixture::NoResult, None), SubprojectState::NotFinished);
+    assert_eq!(
+        state(Fixture::NoResult, Some(timed_out(check("api")))),
+        SubprojectState::NotFinished,
+        "a run stopped by a limit is neither passed nor failed"
+    );
+    assert_eq!(
+        state(Fixture::Environment, None),
+        SubprojectState::NotChecked,
+        "a check that could not start checked nothing"
+    );
+}
+
+#[test]
+fn a_declined_subproject_is_named_when_another_one_passed() {
+    let report = shop_report(
+        &[PHP, TS],
+        vec![
+            (check("web"), Fixture::Passed),
+            (check("api"), Fixture::Skipped),
+        ],
+        VerificationOutcome::Passed,
+    );
+    assert_eq!(kind(&report), VerdictKind::NotVerified);
+    assert_eq!(
+        headline(&report),
+        "Checked in part: web passed, api was declined"
+    );
+}
+
+/// The model may run a subproject's check itself, on a plan step. The gate
+/// accepts that run, so the report must not call the subproject unchecked.
+#[test]
+fn a_check_the_model_ran_on_its_step_counts_for_its_subproject() {
+    use workspace_engine::plan::{Evidence, PlanStep, PlannedCheck, StepStatus};
+    let command = "composer test";
+    let step = PlanStep {
+        id: "s1".to_string(),
+        title: "Fix the total".to_string(),
+        detail: None,
+        status: StepStatus::Completed,
+        depends_on: Vec::new(),
+        started_at_ms: None,
+        completed_at_ms: None,
+        evidence: Vec::new(),
+        check: Some(PlannedCheck {
+            version: 1,
+            purpose: "validates the final tree".to_string(),
+            command: command.to_string(),
+            working_directory: "api".to_string(),
+            required: true,
+        }),
+        build: None,
+    };
+    let exit = |code: i32| Evidence::CommandExit {
+        command_hash: Some(workspace_engine::hash::sha256(command)),
+        working_directory: "api".to_string(),
+        exit_code: Some(code),
+        marker_id: "m".to_string(),
+        purpose: Default::default(),
+    };
+    let state = |evidence: Vec<Evidence>| {
+        let mut plan = TaskPlan::new("task", 0);
+        let mut step = step.clone();
+        step.evidence = evidence;
+        plan.steps.push(step);
+        let generation = plan.mutation_generation();
+        let mut log = events(vec![(check("web"), Fixture::Passed)], None);
+        for event in &mut log {
+            if let VerificationEvent::Check { generation: at, .. } = event {
+                *at = generation;
+            }
+        }
+        VerificationReport::build_for_project(
+            &fold_verification(log.iter()),
+            &plan,
+            &[PHP.to_string(), TS.to_string()],
+            &BTreeMap::new(),
+            &map(&["api", "web"]),
+            "shop",
+        )
+        .subprojects[0]
+            .state
+    };
+    assert_eq!(state(Vec::new()), SubprojectState::NotChecked);
+    assert_eq!(state(vec![exit(0)]), SubprojectState::Passed);
+    assert_eq!(state(vec![exit(1)]), SubprojectState::Failed);
+    let patch = Evidence::PatchApplied {
+        marker_id: "p".to_string(),
+        files: Vec::new(),
+    };
+    assert_eq!(
+        state(vec![exit(0), patch]),
+        SubprojectState::NotChecked,
+        "a run from before the last patch did not check these files"
+    );
+}
+
+#[test]
+fn a_single_repository_reports_exactly_as_before() {
+    let fixtures = || {
+        vec![
+            (check(""), Fixture::Passed),
+            (check("api"), classified(FailureProvenance::NewRegression)),
+        ]
+    };
+    let changed = [PHP.to_string(), TS.to_string()];
+    let state = fold_verification(events(fixtures(), Some(VerificationOutcome::Failed)).iter());
+    let plan = TaskPlan::new("task", 0);
+    let before = VerificationReport::build(&state, &plan, &changed, &BTreeMap::new());
+    let report = shop_report_with_plan(
+        &[PHP, TS],
+        fixtures(),
+        VerificationOutcome::Failed,
+        &plan,
+        &map(&[]),
+    );
+    assert_eq!(report, before);
+    assert!(
+        !serde_json::to_string(&report)
+            .unwrap()
+            .contains("subproject")
+    );
+    assert!(!report.render().to_lowercase().contains("subproject"));
+}
+
+#[test]
+fn a_report_stored_before_subprojects_still_loads() {
+    let report = shop_report(
+        &[PHP, TS],
+        vec![(check("web"), Fixture::Passed)],
+        VerificationOutcome::Passed,
+    );
+    let mut value = serde_json::to_value(&report).unwrap();
+    assert_eq!(value["subprojects"][0]["state"], "not_checked");
+    value.as_object_mut().unwrap().remove("subprojects");
+    let stored: VerificationReport = serde_json::from_value(value).unwrap();
+    assert!(stored.subprojects.is_empty());
 }

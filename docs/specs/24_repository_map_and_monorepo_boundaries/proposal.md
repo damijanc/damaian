@@ -213,6 +213,10 @@ Three rules keep the result sane on real repositories:
   excluded, and recorded in `excluded` with the reason. Without this, a
   repository with dependencies vendored in yields hundreds of roots.
 
+[Spec 122](../122_project_setup/proposal.md) adds one kind of root: when the
+opened folder is not in a Git work tree, each repository below it is a root and a
+**subproject**, also without a manifest (`RootEvidence::Repository`).
+
 A depth ceiling bounds the walk. Roots below it are not detected, and the fact
 is recorded in `excluded` rather than being silent — a monorepo nested deeper
 than the ceiling should tell the user, not quietly lose half its packages.

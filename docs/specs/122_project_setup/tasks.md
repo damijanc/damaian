@@ -1,7 +1,7 @@
 # Spec 122 tasks
 
 **Planned:** 2026-12-27
-**Started:** not started
+**Started:** 2026-12-27
 
 Implementation plan for [`proposal.md`](proposal.md), whose design the owner
 approved on 2026-12-27. What exists today and the decisions D1–D21 are in
@@ -88,7 +88,7 @@ in the task named.
 
 | Task | State | Durable result |
 |---|---|---|
-| 1 · Subprojects, and a report that says what was not checked (req 1, 2, 4, 13) | Not started | |
+| 1 · Subprojects, and a report that says what was not checked (req 1, 2, 4, 13) | Done 2026-12-27 (CI pending) | **Landed (map):** the walk reports every `.git` directory and never enters it (`WalkSkip::is_git_directory`), `RepositoryIndex::nested_repositories`, `RootEvidence::Repository`, `ProjectRoot::subproject`, `RepositoryMap::subprojects` and `subproject_for`; map schema version 2. Git is asked whether the opened folder is in a work tree only when a nested repository was found. **Landed (report):** `SubprojectState`, `SubprojectResult` and `VerificationReport::subprojects`; the verdict and the summary say "Checked in part: web passed, api was not checked", a failure names its subproject when more than one is listed, and the text has a **Subprojects** line. **Checks passed locally:** the task's four test groups and the other engine tests of the changed code; the deterministic eval tier; clippy for `workspace-engine` and `damaian-cli`; the fast checks; `specs:check`. The workspace checks are left to CI. **Deviations:** (1) `build` keeps its signature, because `desktop-shell` tests call it. `build_for_project` adds the map and the parent folder's name, and `settled_report` (`chat/verify.rs`) uses it for every report a verification ends with. (2) `SubprojectResult` also has `name`: the path, or the parent folder's name when `path` is `""`. (3) Files beyond the task's list: `chat/repair.rs` (the stalled report), `git_service.rs`, `lib.rs`, and one match arm each in `mcp_server/server_tools.rs` and `damaian-cli`. (4) The gate now reads a map stored by an older build (`load_stored_map`); refusing it would have failed every task that settles before the map is rebuilt. (5) A check the model ran itself on a plan step counts for its subproject, by the gate's own rule. **For later tasks:** a check counts only for the subproject its **directory** is in. One that runs in the parent folder, or in a sibling, is listed there, and the subproject it really tests reads "not checked"; Task 7 has to use a setup's `covers` here. A browser check belongs to no subproject. `NotChecked` also covers a check that could not start. The report card in `app.js` shows the headline but not the list (Task 9). A repository cloned while Damaian runs is found at the next full rescan, at most five minutes later. |
 | 2 · Detection runs the right command (req 18, 27) | Not started | |
 | 3 · Instructions across the project (req 3, 5, 29) | Not started | |
 | 4 · Collecting the facts (req 7, 29) | Not started | |
@@ -128,26 +128,26 @@ pub struct SubprojectResult { pub path: String, pub files: Vec<String>, pub stat
 // VerificationReport gains `subprojects: Vec<SubprojectResult>`, left out when empty
 ```
 
-- [ ] Tests for the map: a parent without Git and three repositories gives three
+- [x] Tests for the map: a parent without Git and three repositories gives three
       subprojects, one of them without a manifest; a root inside one stays a root
       and `subproject_for` names the repository; `vendor/x/.git` and one below
       `MAX_ROOT_DEPTH` do not count; a `.git` **file** does not count; the same
       with the user's `ignore_patterns` set to only `*.log`; the opened folder in a
       Git work tree gives none.
-- [ ] Implement it. The walk reports each `.git` directory whether or not a pattern
+- [x] Implement it. The walk reports each `.git` directory whether or not a pattern
       ignores it, and never enters it. Raise `REPOSITORY_MAP_SCHEMA_VERSION`, and
       let the fingerprint change when a `.git` directory comes or goes.
-- [ ] Tests for the report, in a parent folder: PHP and TypeScript changed and only
+- [x] Tests for the report, in a parent folder: PHP and TypeScript changed and only
       the web check passed gives `api` `NotChecked` with its files, and a headline
       that does not say "Verification complete" but "Checked in part: web passed,
       api was not checked"; one failed check makes the task not done and names its
       subproject; documentation alone is not listed; one touched subproject is
       named once; the parent's own files are listed under the parent folder's name;
       a single repository renders exactly as before.
-- [ ] Implement it in `VerificationReport::build`, `summary` and `render`, with
+- [x] Implement it in `VerificationReport::build`, `summary` and `render`, with
       `subproject_for` on each changed file and each check's directory. "Not checked"
       is not a `CompletionReason`: it does not hold the task back.
-- [ ] A report stored before this task still loads.
+- [x] A report stored before this task still loads.
 
 Checks: `cargo nextest run -p workspace-engine -E 'test(/subproject/) + binary(repository_map) + binary(verification_verdict) + binary(verification_loop)'`.
 

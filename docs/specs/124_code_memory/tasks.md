@@ -346,6 +346,9 @@ new. Search the modern web guidance first.
 - [ ] A page **Memory**, for the selected project: the switch; "How the code works",
       with title, repositories, age and state; "Things you confirmed", with the entries
       of spec 28, their scope and source. Empty lists say what would appear there.
+- [ ] The switch stands first on the page, with the text of requirement 25 word for
+      word and no label such as "Local only". Turning it off changes nothing in the
+      list of things the user confirmed.
 - [ ] A note opens like in the conversation. Its texts can be edited, within the limits
       of Task 1 and with the same refusals shown as sentences. The places cannot.
 - [ ] Delete one, and "Delete all for this project" after a question that says how many,

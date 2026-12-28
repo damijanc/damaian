@@ -7,8 +7,8 @@ projects ([#122 context §4](../122_project_setup/context.md)).
 Depends on: [#28](../28_memory_model_and_storage/proposal.md),
 [#29](../29_memory_creation_and_consent/proposal.md) and
 [#30](../30_memory_retrieval_and_lifecycle/proposal.md) (memory) — built;
-[#122](../122_project_setup/proposal.md) (project setup) — not started. Only its
-Task 1 is needed, which finds the repositories inside an opened folder.
+[#122](../122_project_setup/proposal.md) (project setup) — in progress. Only its
+Task 1 is needed, which finds the repositories inside an opened folder. It is done.
 
 The word "finding" is taken: spec 22 uses it for the results of failed checks. So
 this spec says **note**, and the user reads "Saved to memory".
@@ -189,7 +189,13 @@ and nothing can be listed, edited or deleted in the app.
 25. **A switch turns notes off.** It is on by default. Off means none is saved, used
     or mentioned to the model, and the existing ones stay. The configuration of the
     opened folder can turn it off, and cannot turn it on. As in spec 122, the
-    configuration of a repository inside an opened parent is not read.
+    configuration of a repository inside an opened parent is not read. It covers
+    only these notes, not the sentences of spec 28. Its text (owner, 2026-12-28):
+
+    > **Memory**
+    > Damaian saves notes about how your code works and uses them later. The notes stay
+    > on this computer; the ones it uses are sent to your model provider with your
+    > request.
 
 ### Safety
 

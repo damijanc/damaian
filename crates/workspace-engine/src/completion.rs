@@ -639,7 +639,7 @@ fn command_failure_reason(exit_code: Option<i32>) -> String {
 /// explicit `CommandDeclined` of that same command. One identity matcher serves
 /// both the plan-declared step and the anywhere-in-plan floor lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CommandEvidence {
+pub(crate) enum CommandEvidence {
     Exit(Option<i32>),
     Declined,
 }
@@ -748,6 +748,19 @@ fn latest_matching_evidence_in_plan<'a>(
         latest_matching_evidence_on_step(step, check)
             .map(|(index, evidence)| (step, index, evidence))
     })
+}
+
+/// The current answer a plan step's own command gave for `check`, by the
+/// gate's rules. The report asks this for a check the model ran itself, so a
+/// subproject the gate counts as checked is never reported as unchecked
+/// (spec 122 requirement 13).
+pub(crate) fn current_command_evidence(
+    plan: &TaskPlan,
+    check: &CheckId,
+) -> Option<CommandEvidence> {
+    latest_matching_evidence_in_plan(plan, check)
+        .filter(|(step, index, _)| deferred_evidence_is_current(plan, step, *index))
+        .map(|(_, _, evidence)| evidence)
 }
 
 /// Record what the latest matching command evidence means for the gate.

@@ -78,6 +78,10 @@ pub struct RepositoryIndex {
     pub indexed_at_ms: u128,
     pub files: Vec<FileRecord>,
     pub skipped: Vec<SkippedFile>,
+    /// Directories below the root with a `.git` directory of their own,
+    /// sorted. Empty when the root is itself in a Git work tree: a repository
+    /// nested in one is not the user's project (spec 122 requirement 2).
+    pub nested_repositories: Vec<String>,
 }
 
 impl RepositoryIndex {
@@ -206,6 +210,7 @@ impl ProjectIndexer {
         let repository_id = repository_id_for_root(&root);
         let mut files = Vec::new();
         let mut skipped = Vec::new();
+        let mut nested_repositories = Vec::new();
         let default_patterns = if self.config.ignore_patterns.is_empty() {
             DEFAULT_IGNORE_PATTERNS
                 .iter()
@@ -221,6 +226,11 @@ impl ProjectIndexer {
         // stayed behind.
         crate::tree_walk::walk(&root, &root, "", &rules, &mut |event| match event {
             crate::tree_walk::WalkEvent::Skipped(skip) => {
+                if skip.is_git_directory
+                    && let Some((directory, _)) = skip.path.rsplit_once('/')
+                {
+                    nested_repositories.push(directory.to_string());
+                }
                 skipped.push(SkippedFile {
                     path: skip.path.clone(),
                     reason: skip.reason.clone(),
@@ -235,6 +245,12 @@ impl ProjectIndexer {
                 &mut skipped,
             ),
         })?;
+        nested_repositories.sort();
+        // Asked only when there is something to decide, so an ordinary
+        // repository starts no process here.
+        if !nested_repositories.is_empty() && crate::git_service::is_in_work_tree(&root) {
+            nested_repositories.clear();
+        }
 
         let index = RepositoryIndex {
             repository_id,
@@ -242,6 +258,7 @@ impl ProjectIndexer {
             indexed_at_ms: now_millis(),
             files,
             skipped,
+            nested_repositories,
         };
         self.audit_log.record(
             "repository_indexed",
@@ -460,6 +477,7 @@ mod tests {
             indexed_at_ms: 0,
             files,
             skipped: Vec::new(),
+            nested_repositories: Vec::new(),
         }
     }
 

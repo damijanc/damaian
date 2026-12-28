@@ -368,6 +368,13 @@ fn git_output(root: &Path, args: &[&str]) -> Result<std::process::Output> {
     Ok(read_git(root).args(args).output()?)
 }
 
+/// Whether `root` is inside a Git work tree. `false` when Git cannot say, for
+/// example because it is not installed.
+pub(crate) fn is_in_work_tree(root: &Path) -> bool {
+    git_line(root, &["rev-parse", "--is-inside-work-tree"])
+        .is_ok_and(|line| line.as_deref() == Some("true"))
+}
+
 /// Trimmed stdout of a successful command, or `None` when it failed or was empty.
 fn git_line(root: &Path, args: &[&str]) -> Result<Option<String>> {
     let output = git_output(root, args)?;

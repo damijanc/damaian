@@ -1,6 +1,6 @@
 # Feature Spec: Project Setup
 
-Status: Not started (specified and approved by the owner 2026-12-27; [tasks.md](tasks.md) has eleven tasks)
+Status: In progress (specified, approved by the owner and started 2026-12-27; Task 1 of the eleven in [tasks.md](tasks.md) is Done)
 Order: 122 of 124
 Plan: none yet. This came from a review of language support with the owner on
 2026-12-27, not from a work package.

@@ -845,6 +845,7 @@ fn nested_roots_each_carry_their_own_metadata_and_commands() {
             instruction_files: strings(&["AGENTS.md"]),
             commands: vec![command("Cargo.toml", "cargo test", Medium, "")],
             user_override: None,
+            subproject: false,
         }
     );
     assert_eq!(
@@ -868,6 +869,7 @@ fn nested_roots_each_carry_their_own_metadata_and_commands() {
             ]),
             commands: vec![command("Cargo.toml", "cargo test", Medium, "crates/engine")],
             user_override: None,
+            subproject: false,
         }
     );
     assert_eq!(
@@ -890,6 +892,7 @@ fn nested_roots_each_carry_their_own_metadata_and_commands() {
                 command("test-shortcut", "npm test", Medium, "packages/api"),
             ],
             user_override: None,
+            subproject: false,
         }
     );
 
@@ -1122,6 +1125,7 @@ fn a_removed_root_stays_visible_and_its_files_go_to_the_enclosing_root() {
             instruction_files: vec![],
             commands: vec![],
             user_override: Some(RootOverride::Removed),
+            subproject: false,
         }
     );
     assert_eq!(
@@ -1652,6 +1656,7 @@ fn project_root(path: &str, entry_points: &[&str], test_paths: &[&str]) -> Proje
         instruction_files: Vec::new(),
         commands: vec![command("test", "npm run test", CommandRisk::Medium, path)],
         user_override: None,
+        subproject: false,
     }
 }
 
@@ -2385,5 +2390,309 @@ fn a_resumed_proposal_is_re_classified_at_its_own_directory() {
         audited(&engine, "stored_command_executed"),
         1,
         "re-classified at packages/api, inside the repository"
+    );
+}
+
+// --- Subprojects (spec 122 Task 1) -----------------------------------------
+
+/// A parent folder that is not in Git and holds three repositories: an API
+/// contract with no manifest, a PHP backend with none either (`composer.json`
+/// makes no root), and a TypeScript client with a package of its own inside.
+/// Each repository is an empty `.git` directory, which is all that counts.
+struct Workspace {
+    root: PathBuf,
+    data_dir: PathBuf,
+    ignore_patterns: Vec<String>,
+}
+
+impl Workspace {
+    fn new(name: &str) -> Self {
+        let workspace = Self {
+            root: temp_dir(name),
+            data_dir: temp_dir(&format!("{name}-data")),
+            ignore_patterns: Config::default().ignore_patterns,
+        };
+        for (path, content) in [
+            ("AGENTS.md", "Contract first, then api, then web.\n"),
+            ("contract/openapi.yaml", "openapi: 3.1.0\n"),
+            ("api/composer.json", "{}\n"),
+            ("api/src/Invoice.php", "<?php\nfinal class Invoice {}\n"),
+            (
+                "web/package.json",
+                "{\"scripts\":{\"test\":\"node test.js\"}}",
+            ),
+            ("web/src/index.ts", "export {};\n"),
+            ("web/packages/ui/package.json", "{}\n"),
+            ("web/packages/ui/index.ts", "export {};\n"),
+        ] {
+            workspace.write(path, content);
+        }
+        for repository in ["contract", "api", "web"] {
+            workspace.repository(repository);
+        }
+        workspace
+    }
+
+    fn write(&self, path: &str, content: &str) {
+        let file = self.root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, content).unwrap();
+    }
+
+    /// Makes `path` look like a repository. The file inside must never be
+    /// indexed.
+    fn repository(&self, path: &str) {
+        let git = if path.is_empty() {
+            ".git/HEAD".to_string()
+        } else {
+            format!("{path}/.git/HEAD")
+        };
+        self.write(&git, "ref: refs/heads/main\n");
+    }
+
+    fn policy(&self) -> CommandPolicy {
+        CommandPolicy::new(self.config())
+    }
+
+    fn config(&self) -> Config {
+        Config {
+            data_dir: self.data_dir.clone(),
+            enable_index_watcher: false,
+            shell: "/usr/bin/true".to_string(),
+            ignore_patterns: self.ignore_patterns.clone(),
+            ..Config::default()
+        }
+    }
+
+    fn index(&self) -> RepositoryIndex {
+        let config = self.config();
+        let scanner = SecretScanner::new(config.secret_patterns.clone());
+        let audit_log = AuditLog::new(&self.data_dir, true, scanner.clone());
+        ProjectIndexer::new(config, scanner, audit_log)
+            .index_repository(&self.root)
+            .expect("the fixture should index")
+    }
+
+    fn build(&self) -> RepositoryMap {
+        RepositoryMap::build(&self.index(), &self.policy())
+    }
+
+    fn load(&self) -> (RepositoryMap, MapLoad) {
+        let scanner = SecretScanner::new(Vec::new());
+        RepositoryMapStore::new(&self.data_dir, AuditLog::new(&self.data_dir, true, scanner))
+            .load_or_build(&self.index(), &self.policy())
+            .expect("the map should load")
+    }
+
+    fn git_init(&self) {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&self.root)
+            .args(["init", "--quiet"])
+            .output()
+            .expect("git runs");
+        assert!(output.status.success(), "{output:?}");
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+        let _ = fs::remove_dir_all(&self.data_dir);
+    }
+}
+
+fn subproject_paths(map: &RepositoryMap) -> Vec<&str> {
+    map.subprojects()
+        .into_iter()
+        .map(|root| root.path.as_str())
+        .collect()
+}
+
+fn subproject_of<'a>(map: &'a RepositoryMap, path: &str) -> Option<&'a str> {
+    map.subproject_for(path).map(|root| root.path.as_str())
+}
+
+#[test]
+fn repositories_in_a_parent_without_git_are_subprojects() {
+    let workspace = Workspace::new("subprojects");
+    let map = workspace.build();
+
+    assert_eq!(subproject_paths(&map), ["api", "contract", "web"]);
+    assert_eq!(
+        map_root(&map, "contract").detected_by,
+        RootEvidence::Repository,
+        "a repository is a root without a manifest"
+    );
+    assert_eq!(
+        map_root(&map, "web").detected_by,
+        RootEvidence::Manifest {
+            path: "web/package.json".to_string()
+        },
+        "a manifest stays the evidence when there is one"
+    );
+    assert!(!map_root(&map, "").subproject);
+}
+
+#[test]
+fn a_root_inside_a_subproject_stays_a_root_and_belongs_to_it() {
+    let workspace = Workspace::new("subproject-inner");
+    let map = workspace.build();
+
+    assert!(!map_root(&map, "web/packages/ui").subproject);
+    assert_eq!(
+        map.root_for_path("web/packages/ui/index.ts"),
+        "web/packages/ui"
+    );
+    assert_eq!(subproject_of(&map, "web/packages/ui/index.ts"), Some("web"));
+    assert_eq!(subproject_of(&map, "web"), Some("web"), "its own directory");
+    assert_eq!(subproject_of(&map, "api/src/Invoice.php"), Some("api"));
+    assert_eq!(subproject_of(&map, "AGENTS.md"), None);
+    assert_eq!(subproject_of(&map, "apiary/x.ts"), None);
+}
+
+#[test]
+fn a_vendored_or_too_deep_repository_is_no_subproject() {
+    let workspace = Workspace::new("subproject-limits");
+    workspace.write("api/vendor/x/Lib.php", "<?php\n");
+    workspace.repository("api/vendor/x");
+    let deep = (0..=MAX_ROOT_DEPTH)
+        .map(|level| format!("d{level}"))
+        .collect::<Vec<_>>()
+        .join("/");
+    workspace.write(&format!("{deep}/notes.txt"), "deep\n");
+    workspace.repository(&deep);
+    // Do not leave `vendor/` out of the index, so the rule is what decides.
+    let mut workspace = workspace;
+    workspace.ignore_patterns = strings(&["*.log"]);
+    let map = workspace.build();
+
+    assert_eq!(subproject_paths(&map), ["api", "contract", "web"]);
+    assert!(
+        map.excluded
+            .contains(&excluded(&deep, ExclusionReason::BelowDepthCeiling)),
+        "{:?}",
+        map.excluded
+    );
+}
+
+#[test]
+fn a_git_file_makes_no_subproject() {
+    let workspace = Workspace::new("subproject-git-file");
+    workspace.write("linked/.git", "gitdir: ../elsewhere\n");
+    workspace.write("linked/src/a.ts", "export {};\n");
+    assert_eq!(
+        subproject_paths(&workspace.build()),
+        ["api", "contract", "web"]
+    );
+}
+
+#[test]
+fn subprojects_are_found_when_no_pattern_ignores_git_and_git_is_never_indexed() {
+    let mut workspace = Workspace::new("subproject-patterns");
+    workspace.ignore_patterns = strings(&["*.log"]);
+    let index = workspace.index();
+    assert!(
+        index.files.iter().all(|file| !file.path.contains(".git/")),
+        "{:?}",
+        index
+            .files
+            .iter()
+            .map(|file| &file.path)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        subproject_paths(&workspace.build()),
+        ["api", "contract", "web"]
+    );
+}
+
+/// Requirement 2: a repository nested in the opened one is not a subproject,
+/// and neither the map file nor the model's text says anything about it.
+#[test]
+fn a_folder_in_a_git_work_tree_has_no_subprojects() {
+    let workspace = Workspace::new("subproject-single");
+    workspace.git_init();
+    let map = workspace.build();
+    assert!(subproject_paths(&map).is_empty());
+    assert_eq!(subproject_of(&map, "api/src/Invoice.php"), None);
+    assert!(
+        map.roots.iter().all(|root| root.path != "contract"),
+        "a nested repository without a manifest is no root either"
+    );
+    assert!(!map.to_json().contains("subproject"), "{}", map.to_json());
+
+    // Byte for byte what the same tree gives without the nested repositories.
+    let rendered = map.render_for_model(10_000).text;
+    for repository in ["contract", "api", "web"] {
+        fs::remove_dir_all(workspace.root.join(repository).join(".git")).unwrap();
+    }
+    assert_eq!(rendered, workspace.build().render_for_model(10_000).text);
+}
+
+#[test]
+fn a_removed_root_is_no_subproject() {
+    let workspace = Workspace::new("subproject-removed");
+    let config = Config {
+        project_roots_removed: strings(&["contract"]),
+        ..workspace.config()
+    };
+    let map = RepositoryMap::build(&workspace.index(), &CommandPolicy::new(config));
+    assert_eq!(subproject_paths(&map), ["api", "web"]);
+    assert_eq!(subproject_of(&map, "contract/openapi.yaml"), None);
+}
+
+#[test]
+fn a_subproject_that_comes_or_goes_makes_the_stored_map_stale() {
+    let stale = MapLoad::Rebuilt {
+        reason: RebuildReason::Stale,
+    };
+    let workspace = Workspace::new("subproject-stale");
+    assert_eq!(workspace.load().1, MapLoad::Built);
+    assert_eq!(workspace.load().1, MapLoad::Reused);
+
+    fs::remove_dir_all(workspace.root.join("contract/.git")).unwrap();
+    let (map, outcome) = workspace.load();
+    assert_eq!(outcome, stale);
+    assert_eq!(subproject_paths(&map), ["api", "web"]);
+
+    workspace.repository("contract");
+    assert_eq!(workspace.load().1, stale);
+
+    workspace.git_init();
+    let (map, outcome) = workspace.load();
+    assert_eq!(outcome, stale, "the opened folder became a repository");
+    assert!(subproject_paths(&map).is_empty());
+}
+
+/// The completion gate reads the stored map and never rebuilds it, so a task
+/// that settles right after an update still meets the map of the build before.
+#[test]
+fn a_map_stored_before_subprojects_is_still_read_by_the_gate() {
+    let repo = IndexedMonorepo::new("subproject-old-map");
+    let (map, _) = repo.load();
+    let path = repo.map_file();
+    let mut stored: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    stored["schemaVersion"] = 1.into();
+    fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+
+    let read =
+        workspace_engine::repository_map::load_stored_map(&repo.data_dir, &map.repository_id)
+            .expect("an older map is readable")
+            .expect("the map exists");
+    assert_eq!(read.roots, map.roots);
+    assert_eq!(
+        repo.load().1,
+        MapLoad::Rebuilt {
+            reason: RebuildReason::SchemaMismatch { found: 1 }
+        }
+    );
+
+    stored["schemaVersion"] = (REPOSITORY_MAP_SCHEMA_VERSION + 1).into();
+    fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+    assert!(
+        workspace_engine::repository_map::load_stored_map(&repo.data_dir, &map.repository_id)
+            .is_err(),
+        "a newer build's map is not guessed at"
     );
 }

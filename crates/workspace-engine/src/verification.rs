@@ -23,6 +23,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::command_policy::relative_location;
+use crate::completion::{CommandEvidence, current_command_evidence};
 use crate::error::{ClientError, Result};
 use crate::finding::{Finding, FindingSource, Severity};
 use crate::plan::{PlanReport, TaskPlan};
@@ -1899,6 +1900,96 @@ pub struct ReportBaseline {
     pub label: String,
 }
 
+/// What the checks of one subproject came to (spec 122 requirement 13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubprojectState {
+    Passed,
+    Failed,
+    /// No check ran for its files: there is none, it is left for later, or it
+    /// could not start. Reported, and never a reason to hold the task back.
+    NotChecked,
+    /// A check was stopped, has no recorded result, or ran before the latest
+    /// change. Neither passed nor failed.
+    NotFinished,
+    Declined,
+}
+
+impl SubprojectState {
+    /// The state after the subproject's name, as in "api — not checked".
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::NotChecked => "not checked",
+            Self::NotFinished => "not finished",
+            Self::Declined => "declined",
+        }
+    }
+
+    /// The state as the end of a sentence, as in "api was not checked".
+    fn phrase(&self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::NotChecked => "was not checked",
+            Self::NotFinished => "did not finish",
+            Self::Declined => "was declined",
+        }
+    }
+
+    fn of_run(run: &CheckRun, stale: bool) -> Self {
+        if stale {
+            return Self::NotFinished;
+        }
+        if passing(&run.outcome) {
+            return Self::Passed;
+        }
+        match run.outcome.termination() {
+            None => match run.outcome {
+                CheckOutcome::Skipped(SkipReason::DeclinedByUser) => Self::Declined,
+                _ => Self::NotChecked,
+            },
+            Some(termination) if termination.is_environment_failure() => Self::NotChecked,
+            Some(CheckTermination::Exited { .. }) => Self::Failed,
+            Some(_) => Self::NotFinished,
+        }
+    }
+
+    /// The state of several checks together. One failure decides, and a check
+    /// that did not run keeps the others' pass from standing for all.
+    fn of_all(states: &[Self]) -> Self {
+        let any = |state| states.contains(&state);
+        if any(Self::Failed) {
+            Self::Failed
+        } else if any(Self::NotFinished) || (any(Self::NotChecked) && any(Self::Passed)) {
+            Self::NotFinished
+        } else if any(Self::Declined) {
+            Self::Declined
+        } else if any(Self::Passed) && !any(Self::NotChecked) {
+            Self::Passed
+        } else {
+            Self::NotChecked
+        }
+    }
+}
+
+/// One touched part of a project that holds several repositories (spec 122
+/// requirements 4 and 13).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubprojectResult {
+    /// `""` for the parent folder's own files.
+    pub path: String,
+    /// What a renderer prints: the path, or the parent folder's name.
+    pub name: String,
+    /// The changed files in it, documentation left out.
+    pub files: Vec<String>,
+    pub state: SubprojectState,
+    /// The checks that ran, or were to run, in it.
+    pub checks: Vec<CheckId>,
+}
+
 /// Proposal §5.7's report, as data and as text.
 ///
 /// The four partitions — `passed`, `failed`, `skipped`, `stale` — together hold
@@ -1965,9 +2056,35 @@ pub struct VerificationReport {
     /// The baselines the failed checks were compared against (spec 114 D5).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub baselines: Vec<ReportBaseline>,
+    /// The touched parts of a project that holds several repositories, sorted
+    /// by path (spec 122 requirement 13). Empty for a single repository, whose
+    /// report says nothing about subprojects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subprojects: Vec<SubprojectResult>,
 }
 
 impl VerificationReport {
+    /// [`Self::build`] for the project `map` describes. When the opened folder
+    /// holds several repositories, the report also names each touched one and
+    /// what its checks came to, and the verdict follows. `parent_name` stands
+    /// for the opened folder's own files.
+    pub fn build_for_project(
+        state: &VerificationState,
+        plan: &TaskPlan,
+        files_changed: &[String],
+        current_hashes: &BTreeMap<String, String>,
+        map: &RepositoryMap,
+        parent_name: &str,
+    ) -> Self {
+        let mut report = Self::build(state, plan, files_changed, current_hashes);
+        report.subprojects =
+            subproject_results(state, plan, files_changed, current_hashes, map, parent_name);
+        if !report.subprojects.is_empty() {
+            report.verdict = Some(report.compute_verdict());
+        }
+        report
+    }
+
     /// Build the report from the folded state.
     ///
     /// Staleness is decided **before** a ran check is sorted into passed or
@@ -2022,6 +2139,7 @@ impl VerificationReport {
             repair_stall: state.repair_stall.clone(),
             verdict: None,
             baselines: Vec::new(),
+            subprojects: Vec::new(),
         };
         for check in &state.selected {
             let Some(run) = state.checks.get(check) else {
@@ -2185,7 +2303,14 @@ impl VerificationReport {
         if self.outcome == Some(VerificationOutcome::BuildFailed) {
             return verdict(
                 VerdictKind::BuildFailed,
-                "The change does not build".to_string(),
+                format!(
+                    "The change does not build{}",
+                    self.in_subprojects(|check| {
+                        self.builds
+                            .iter()
+                            .any(|build| build.check == *check && build.status == "does_not_build")
+                    })
+                ),
                 "No other check ran; the build errors go back to the model to fix first.",
             );
         }
@@ -2196,10 +2321,20 @@ impl VerificationReport {
                 .map(|partition| partition.checks.len())
                 .sum()
         };
-        let caused = checks_in(&[
+        let in_classes = |classes: &[FailureProvenance]| -> String {
+            self.in_subprojects(|check| {
+                self.provenance
+                    .iter()
+                    .filter(|partition| classes.contains(&partition.provenance))
+                    .flat_map(|partition| &partition.checks)
+                    .any(|entry| entry.check == *check)
+            })
+        };
+        let caused_classes = [
             FailureProvenance::NewRegression,
             FailureProvenance::Worsened,
-        ]);
+        ];
+        let caused = checks_in(&caused_classes);
         if caused > 0 {
             let detail = if self.outcome == Some(VerificationOutcome::RepairLimitExhausted) {
                 "The repair limit was reached: use Continue repair for another attempt, or fix the failures yourself."
@@ -2214,15 +2349,20 @@ impl VerificationReport {
             };
             return verdict(
                 VerdictKind::CausedByTask,
-                format!("This task's changes break {}", count(caused, "check")),
+                format!(
+                    "This task's changes break {}{}",
+                    count(caused, "check"),
+                    in_classes(&caused_classes)
+                ),
                 detail,
             );
         }
-        let unknown = checks_in(&[
+        let unknown_classes = [
             FailureProvenance::EnvironmentFailure,
             FailureProvenance::Uncertain,
             FailureProvenance::UnknownProvenance,
-        ]);
+        ];
+        let unknown = checks_in(&unknown_classes);
         if unknown > 0 {
             let detail = if checks_in(&[FailureProvenance::Uncertain]) > 0 {
                 "Damaian did not start a repair; decide whether this task should fix them."
@@ -2233,15 +2373,19 @@ impl VerificationReport {
             };
             return verdict(
                 VerdictKind::CauseUnknown,
-                "Checks fail; Damaian could not tell whether this task caused it".to_string(),
+                format!(
+                    "Checks fail{}; Damaian could not tell whether this task caused it",
+                    in_classes(&unknown_classes)
+                ),
                 detail,
             );
         }
-        let not_caused = checks_in(&[
+        let not_caused_classes = [
             FailureProvenance::PreExisting,
             FailureProvenance::UnchangedFailure,
             FailureProvenance::PassesAlone,
-        ]);
+        ];
+        let not_caused = checks_in(&not_caused_classes);
         if not_caused > 0 {
             let detail = if checks_in(&[FailureProvenance::PassesAlone]) == not_caused {
                 "The failing tests pass when run alone, so they depend on the order they run in; no repair was attempted."
@@ -2250,7 +2394,10 @@ impl VerificationReport {
             };
             return verdict(
                 VerdictKind::NotCausedByTask,
-                "Checks fail, but not because of this task's changes".to_string(),
+                format!(
+                    "Checks fail{}, but not because of this task's changes",
+                    in_classes(&not_caused_classes)
+                ),
                 detail,
             );
         }
@@ -2269,13 +2416,16 @@ impl VerificationReport {
             })
             .count();
         let not_run = unfinished + self.skipped.len() + self.stale.len();
+        let partly = self.checked_in_part();
         if not_run > 0 {
             return verdict(
                 VerdictKind::NotVerified,
-                format!(
-                    "Not verified: {} did not run or finish",
-                    count(not_run, "check")
-                ),
+                partly.unwrap_or_else(|| {
+                    format!(
+                        "Not verified: {} did not run or finish",
+                        count(not_run, "check")
+                    )
+                }),
                 if self.skipped.is_empty() {
                     "Run the verification again to check the current files."
                 } else {
@@ -2319,6 +2469,15 @@ impl VerificationReport {
                 detail,
             );
         }
+        // Spec 122 requirement 13: what passed does not speak for a subproject
+        // nothing checked.
+        if let Some(headline) = partly {
+            return verdict(
+                VerdictKind::NotVerified,
+                headline,
+                "Damaian ran no check for part of the change; add a project check there if it needs one.",
+            );
+        }
         verdict(
             VerdictKind::Passed,
             "Checks passed".to_string(),
@@ -2328,6 +2487,50 @@ impl VerificationReport {
                 "Every selected check passed on the current files."
             },
         )
+    }
+
+    /// " in api and web": the subprojects holding a check `wanted` accepts, to
+    /// follow the words about it. Empty when fewer than two are listed, because
+    /// the report names a single one once (spec 122 requirement 4).
+    fn in_subprojects(&self, wanted: impl Fn(&CheckId) -> bool) -> String {
+        if self.subprojects.len() < 2 {
+            return String::new();
+        }
+        let names: Vec<&str> = self
+            .subprojects
+            .iter()
+            .filter(|one| one.checks.iter().any(&wanted))
+            .map(|one| one.name.as_str())
+            .collect();
+        match names.split_last() {
+            None => String::new(),
+            Some((last, [])) => format!(" in {last}"),
+            Some((last, rest)) => format!(" in {} and {last}", rest.join(", ")),
+        }
+    }
+
+    /// "Checked in part: web passed, api was not checked", when something
+    /// passed and a listed subproject did not (spec 122 requirement 13). A
+    /// single subproject keeps today's words unless nothing checked it.
+    fn checked_in_part(&self) -> Option<String> {
+        let whole = self.subprojects.iter().all(|one| match one.state {
+            SubprojectState::Passed => true,
+            SubprojectState::NotChecked => false,
+            _ => self.subprojects.len() == 1,
+        });
+        if self.due || self.passed.is_empty() || whole {
+            return None;
+        }
+        let (passed, others): (Vec<_>, Vec<_>) = self
+            .subprojects
+            .iter()
+            .partition(|one| one.state == SubprojectState::Passed);
+        let parts: Vec<String> = passed
+            .into_iter()
+            .chain(others)
+            .map(|one| format!("{} {}", one.name, one.state.phrase()))
+            .collect();
+        Some(format!("Checked in part: {}", parts.join(", ")))
     }
 
     /// One line for the top of the panel or the end of a turn.
@@ -2346,6 +2549,8 @@ impl VerificationReport {
         if self.due {
             return format!("Verification is due and has not run. {plan_note}");
         }
+        let failed_in =
+            self.in_subprojects(|check| self.failed.iter().any(|failed| failed.check == *check));
         if let Some(VerificationOutcome::BuildFailed) = self.outcome {
             return format!(
                 "The change does not build: {}. No other check ran. {plan_note}",
@@ -2360,7 +2565,7 @@ impl VerificationReport {
         }
         if let Some(VerificationOutcome::RepairLimitExhausted) = self.outcome {
             return format!(
-                "Verification failed: the repair limit was exhausted and {}. {plan_note}",
+                "Verification failed{failed_in}: the repair limit was exhausted and {}. {plan_note}",
                 self.failure_phrase()
             );
         }
@@ -2383,8 +2588,26 @@ impl VerificationReport {
         }
         if !self.failed.is_empty() || matches!(self.outcome, Some(VerificationOutcome::Failed)) {
             return format!(
-                "Verification failed: {}. {plan_note}",
+                "Verification failed{failed_in}: {}. {plan_note}",
                 self.failure_phrase()
+            );
+        }
+        if let Some(partly) = self.checked_in_part() {
+            let stale = if self.stale.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " {} out of date.",
+                    if self.stale.len() == 1 {
+                        "1 check is".to_string()
+                    } else {
+                        format!("{} checks are", self.stale.len())
+                    }
+                )
+            };
+            return format!(
+                "{partly}. {} passed.{stale} {plan_note}",
+                count(self.passed.len(), "check")
             );
         }
         if !self.stale.is_empty() {
@@ -2568,6 +2791,31 @@ impl VerificationReport {
             lines.push(String::new());
         }
         lines.push(section("Files changed", &list_or_none(&self.files_changed)));
+        // Only in a project of several repositories (spec 122 requirement 13).
+        match self.subprojects.as_slice() {
+            [] => {}
+            [one] => lines.push(section(
+                "Subproject",
+                &format!("{} — {}", one.name, one.state.label()),
+            )),
+            several => {
+                let each: Vec<String> = several
+                    .iter()
+                    .map(|one| {
+                        let line = format!("{} — {}", one.name, one.state.label());
+                        if one.state == SubprojectState::NotChecked && !one.files.is_empty() {
+                            format!("{line}: {}", one.files.join(", "))
+                        } else {
+                            line
+                        }
+                    })
+                    .collect();
+                lines.push(section(
+                    "Subprojects",
+                    &each.join("\n                     "),
+                ));
+            }
+        }
         // Only when a build check ran or was reused (spec 109 D10), so every
         // other report renders exactly as it did.
         if !self.builds.is_empty() {
@@ -2800,6 +3048,103 @@ impl VerificationReport {
         }
         "none".to_string()
     }
+}
+
+/// Each touched part of a project of several repositories, with what its checks
+/// came to. Empty when `map` has no subprojects.
+///
+/// A file or a check belongs to the subproject whose directory holds it, else to
+/// the parent folder. A part is listed when a file in it other than
+/// documentation changed, or a check belongs to it. A browser check names a page
+/// rather than a directory, so it belongs to none.
+fn subproject_results(
+    state: &VerificationState,
+    plan: &TaskPlan,
+    files_changed: &[String],
+    current_hashes: &BTreeMap<String, String>,
+    map: &RepositoryMap,
+    parent_name: &str,
+) -> Vec<SubprojectResult> {
+    if map.subprojects().is_empty() {
+        return Vec::new();
+    }
+    #[derive(Default)]
+    struct Part {
+        files: Vec<String>,
+        checks: Vec<(CheckId, SubprojectState)>,
+    }
+    let part_of = |path: &str| {
+        map.subproject_for(path)
+            .map_or(String::new(), |root| root.path.clone())
+    };
+    let mut parts: BTreeMap<String, Part> = BTreeMap::new();
+    for file in files_changed.iter().filter(|file| !is_documentation(file)) {
+        let part = parts.entry(part_of(file)).or_default();
+        part.files.push(file.clone());
+    }
+    let generation = plan.mutation_generation();
+    for check in state.selected.iter().filter(|check| !check.is_browser()) {
+        let result = state
+            .checks
+            .get(check)
+            .map_or(SubprojectState::NotFinished, |run| {
+                SubprojectState::of_run(run, run.is_stale(current_hashes, generation))
+            });
+        let part = parts.entry(part_of(&check.working_directory)).or_default();
+        part.checks.push((check.clone(), result));
+    }
+    for build in &state.build_results {
+        if build.failed() {
+            let part = parts
+                .entry(part_of(&build.check.working_directory))
+                .or_default();
+            part.checks
+                .push((build.check.clone(), SubprojectState::Failed));
+        }
+    }
+    // A check the model ran itself is on its plan step, not in the loop's log.
+    let detected = map.roots.iter().flat_map(|root| {
+        root.commands
+            .iter()
+            .map(|command| CheckId::new(root.path.as_str(), command.command.as_str()))
+    });
+    let planned = plan
+        .steps
+        .iter()
+        .filter_map(|step| step.check.as_ref())
+        .map(|check| CheckId::new(check.working_directory.as_str(), check.command.as_str()));
+    let known: BTreeSet<CheckId> = detected.chain(planned).collect();
+    for check in known {
+        if state.selected.contains(&check) {
+            continue;
+        }
+        let result = match current_command_evidence(plan, &check) {
+            Some(CommandEvidence::Exit(Some(0))) => SubprojectState::Passed,
+            Some(CommandEvidence::Exit(Some(_))) => SubprojectState::Failed,
+            Some(CommandEvidence::Exit(None)) => SubprojectState::NotFinished,
+            Some(CommandEvidence::Declined) => SubprojectState::Declined,
+            None => continue,
+        };
+        let part = parts.entry(part_of(&check.working_directory)).or_default();
+        part.checks.push((check, result));
+    }
+    parts
+        .into_iter()
+        .map(|(path, part)| {
+            let (checks, states): (Vec<_>, Vec<_>) = part.checks.into_iter().unzip();
+            SubprojectResult {
+                name: if path.is_empty() {
+                    parent_name.to_string()
+                } else {
+                    path.clone()
+                },
+                path,
+                files: part.files,
+                state: SubprojectState::of_all(&states),
+                checks,
+            }
+        })
+        .collect()
 }
 
 /// The count phrases of the model-facing [`VerificationReport::summary`].

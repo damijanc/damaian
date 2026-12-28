@@ -648,7 +648,8 @@ $DATA_DIR/repository-map/<repository_id>.json
 The map is derived from the in-memory index plus config. The stored file is
 reused only while its `fingerprint` still matches the inputs: the indexed
 paths, the content of every manifest and `AGENTS.md`, the root overrides, the
-command allowlist and blocklist, and the excluded paths. Anything else
+command allowlist and blocklist, the repositories in a parent folder, and the
+excluded paths. Anything else
 rebuilds it: a changed manifest, a new grant, an unreadable file, or another
 schema version. **To force a rebuild, delete the file.** It is built again on
 the next request or map read. A deleted file is rebuilt silently. A stale,
@@ -674,6 +675,7 @@ carries `reason` (`corrupt`, `schemaMismatch` with `foundSchemaVersion`, or
 |---|---|
 | `repositoryRoot` | The working folder, which is always a root, holding none of the known manifests |
 | `manifest` | `detectedBy.path` names the manifest that made it a root. With several in one directory, the first of `package.json`, `pyproject.toml`, `pytest.ini`, `pom.xml`, `build.gradle`, `go.mod`, `Cargo.toml` is named, so a root with `package.json` and `Cargo.toml` reads `package.json` |
+| `repository` | A repository without a manifest, in a parent folder that is not in Git. Every such repository, with a manifest or without, also has `subproject: true` |
 | `userOverride` | Added by `project_roots_added`, with no manifest of its own |
 
 `userOverride` on a root (`added` or `removed`) records a correction. A
@@ -695,7 +697,11 @@ paths were never candidates and are not listed:
 1. Does the directory hold one of the seven manifests? A `setup.py` alone is not one.
 2. Is it `.gitignore`d, under an `ignore_patterns` match, or under a vendor directory?
 3. Is it listed in `excluded`?
-4. Has an override removed it? The override can come from the repository's own
+4. Is it a repository in a parent folder? It counts only when the parent is not
+   in a Git work tree (`git rev-parse --is-inside-work-tree` fails there) and its
+   `.git` is a directory, not a file. One cloned while Damaian is running can
+   take up to five minutes to appear.
+5. Has an override removed it? The override can come from the repository's own
    `.damaian/config.conf`, which may be committed, or from your
    `config/user.conf`, where the keys apply to every repository.
    `config-show` prints both lists.

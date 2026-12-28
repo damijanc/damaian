@@ -145,6 +145,7 @@ pub(crate) fn repository_map_text(map: &RepositoryMap, load: &MapLoad) -> String
         let evidence = match &root.detected_by {
             RootEvidence::RepositoryRoot => "repository root".to_string(),
             RootEvidence::Manifest { path } => path.clone(),
+            RootEvidence::Repository => "repository".to_string(),
             RootEvidence::UserOverride => "added by you".to_string(),
         };
         if root.user_override == Some(RootOverride::Removed) {
