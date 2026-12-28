@@ -382,7 +382,7 @@ pub const PROJECT_MANIFESTS: [&str; 8] = [
 /// 27), in the order they decide within one directory. npm's come first: a
 /// project that keeps one beside another manager's ran npm before Damaian
 /// read lock files, and still does.
-const LOCK_FILES: [(&str, &str); 6] = [
+pub(crate) const LOCK_FILES: [(&str, &str); 6] = [
     ("package-lock.json", "npm"),
     ("npm-shrinkwrap.json", "npm"),
     ("pnpm-lock.yaml", "pnpm"),

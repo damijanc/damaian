@@ -547,6 +547,7 @@ fn is_engine_notice(kind: Option<&str>) -> bool {
                 | "memory_refusal"
                 | crate::session::message_kind::SKILL_SELECTED
                 | crate::session::message_kind::SKILL_REFUSED
+                | crate::session::message_kind::PROJECT_SETUP
         )
     )
 }

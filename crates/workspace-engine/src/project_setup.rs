@@ -1,0 +1,1612 @@
+//! How a subproject is installed, started and checked (spec 122 requirements
+//! 6, 9, 17, 22 and 24): the setup, where each of its commands comes from, and
+//! where it is kept.
+//!
+//! * A setup authorises nothing. Each command goes through the command policy
+//!   every time, whoever wrote it and whether or not it is saved.
+//! * A setup comes from a proposal or from the user, never from a file of the
+//!   repository. It is kept in Damaian's own data.
+//! * Where a command comes from is decided here, against the files. What a
+//!   proposal says about it counts for nothing.
+//! * Commands, notes and names come from a repository, so they are data
+//!   wherever they are shown.
+
+use crate::command_parse::ShellParameters;
+use crate::command_policy::{ShellLine, chain_line};
+use crate::error::{ClientError, Result};
+use crate::hash::sha256;
+use crate::path_policy::PathPolicy;
+use crate::project_facts::{FactKind, MAX_FILE_BYTES, ProjectFact, ProjectFacts};
+use crate::repository_map::VENDOR_DIRECTORIES;
+use crate::secret_scanner::{SecretScanner, redaction_placeholders};
+use crate::session::{SessionStore, message_kind};
+use crate::shared_file::{CrossProcessLock, write_replacing};
+use crate::verification::CheckId;
+use crate::visible_text::{is_hidden, visible_line};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
+use std::path::{Component, Path, PathBuf};
+
+pub const SETUP_MAX_COMMANDS: usize = 20;
+pub const SETUP_COMMAND_MAX_CHARS: usize = 1_000;
+pub const SETUP_MAX_NOTES: usize = 10;
+pub const SETUP_NOTE_MAX_CHARS: usize = 300;
+/// Where the selected tests go in a [`SetupPart::RelatedTests`] command.
+pub const TESTS_PLACEHOLDER: &str = "<tests>";
+
+/// Sources or globs of one command.
+const MAX_LIST: usize = 20;
+/// A path, a glob or the name of a service.
+const MAX_NAME_CHARS: usize = 300;
+/// Matching a glob takes time that grows steeply with its wildcards.
+const MAX_WILDCARDS: usize = 5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SetupPart {
+    Install,
+    Start,
+    Check,
+    RelatedTests,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CheckKind {
+    Tests,
+    Lint,
+    Types,
+    Build,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "where")]
+pub enum RunsIn {
+    Mac,
+    Docker { service: Option<String> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CommandOrigin {
+    /// It appears in a file named, or invokes a script or target of that file.
+    Declared,
+    /// It was put together from several facts.
+    Combined,
+    /// No file named supports it.
+    Suggested,
+    /// The user wrote it.
+    User,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupCommand {
+    pub part: SetupPart,
+    /// For a check and for related tests.
+    pub kind: Option<CheckKind>,
+    /// Related tests hold [`TESTS_PLACEHOLDER`] once.
+    pub command: String,
+    /// Inside the opened folder, `""` for the folder itself.
+    pub directory: String,
+    /// Globs inside `directory`. Empty means everything in it.
+    pub covers: Vec<String>,
+    pub runs_in: RunsIn,
+    /// The files that support the command. Empty for a suggestion.
+    pub sources: Vec<String>,
+    /// Set by the engine, never by the model.
+    pub origin: CommandOrigin,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSetup {
+    /// `""` is the whole project, or the parent folder's own files.
+    pub subproject: String,
+    pub commands: Vec<SetupCommand>,
+    pub notes: Vec<String>,
+    /// The state of each source when it was last looked at.
+    pub source_hashes: BTreeMap<String, String>,
+}
+
+// ---------------------------------------------------------------------------
+// Checking a setup
+// ---------------------------------------------------------------------------
+
+/// The setup with the origin and the sources of each command as the files say.
+/// A source that does not support its command is taken off it.
+///
+/// Every origin is decided again, [`CommandOrigin::User`] too, so nothing a
+/// proposal says can pass as the user's. For what the user wrote there is
+/// [`check_setup`].
+///
+/// Refuses, in words the model can act on, what [`check_setup`] refuses and a
+/// source outside the opened folder or restricted.
+pub fn verify_sources(
+    root: &Path,
+    facts: &ProjectFacts,
+    setup: ProjectSetup,
+    scanner: &SecretScanner,
+    policy: &PathPolicy,
+) -> Result<ProjectSetup> {
+    if facts.subproject != setup.subproject {
+        return Err(refused("The facts belong to another part of the project."));
+    }
+    let mut setup = check_setup(root, setup, scanner, policy)?;
+    let mut evidence = Evidence::new(root, facts, policy);
+    for command in &mut setup.commands {
+        let (origin, sources) = evidence.origin(command)?;
+        command.origin = origin;
+        command.sources = sources;
+    }
+    setup.source_hashes = hashes(root, policy, &setup.commands);
+    Ok(setup)
+}
+
+/// The setup within its limits, without credentials and with every directory
+/// inside the opened folder. Origins and sources stay as they are.
+pub fn check_setup(
+    root: &Path,
+    mut setup: ProjectSetup,
+    scanner: &SecretScanner,
+    policy: &PathPolicy,
+) -> Result<ProjectSetup> {
+    for note in &mut setup.notes {
+        *note = visible_line(&scanner.redact(note).text);
+    }
+    for command in &mut setup.commands {
+        command.command = command.command.trim().to_string();
+        match command.part {
+            SetupPart::Install | SetupPart::Start => command.kind = None,
+            SetupPart::RelatedTests => command.kind = command.kind.or(Some(CheckKind::Tests)),
+            SetupPart::Check => {}
+        }
+        // A command that names its container settles where it runs.
+        if command.runs_in == RunsIn::Mac
+            && let Some(service) = container_service(&command.command)
+        {
+            command.runs_in = RunsIn::Docker { service };
+        }
+    }
+    check_shape(&setup)?;
+    refuse_secrets(&setup, scanner)?;
+    for (index, command) in setup.commands.iter_mut().enumerate() {
+        command.directory = directory_inside(root, policy, &command.directory)
+            .map_err(|reason| refused(&format!("Command {}: {reason}", index + 1)))?;
+    }
+    Ok(setup)
+}
+
+fn refused(message: &str) -> ClientError {
+    ClientError::InvalidInput(message.to_string())
+}
+
+/// What can be judged without the opened folder, so a stored setup is held to
+/// it as well.
+fn check_shape(setup: &ProjectSetup) -> Result<()> {
+    if setup.commands.len() > SETUP_MAX_COMMANDS {
+        return Err(refused(&format!(
+            "The setup has {} commands and may have {SETUP_MAX_COMMANDS}. Keep the ones that \
+             install, start and check this part of the project.",
+            setup.commands.len()
+        )));
+    }
+    if setup.notes.len() > SETUP_MAX_NOTES {
+        return Err(refused(&format!(
+            "The setup has {} notes and may have {SETUP_MAX_NOTES}. Keep the ones a reader must \
+             know.",
+            setup.notes.len()
+        )));
+    }
+    for (index, note) in setup.notes.iter().enumerate() {
+        if note.chars().count() > SETUP_NOTE_MAX_CHARS {
+            return Err(refused(&format!(
+                "The setup's note {} is over the limit of {SETUP_NOTE_MAX_CHARS} characters. \
+                 Shorten it.",
+                index + 1
+            )));
+        }
+    }
+    for (index, command) in setup.commands.iter().enumerate() {
+        if let Some(problem) = command_problem(command) {
+            return Err(refused(&format!(
+                "The setup's command {} {problem}",
+                index + 1
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn command_problem(command: &SetupCommand) -> Option<String> {
+    let text = command.command.as_str();
+    if text.trim().is_empty() {
+        return Some("is empty.".to_string());
+    }
+    if text.chars().count() > SETUP_COMMAND_MAX_CHARS {
+        return Some(format!(
+            "is over the limit of {SETUP_COMMAND_MAX_CHARS} characters. Name a script or target \
+             of the project instead."
+        ));
+    }
+    if !is_plain(text) {
+        return Some("has a line break or an invisible character. Give one line.".to_string());
+    }
+    if !redaction_placeholders(text).is_empty() {
+        return Some(
+            "holds the mark of a credential that was removed, so it cannot run. Name a script or \
+             target of the project instead."
+                .to_string(),
+        );
+    }
+    let placeholders = text.matches(TESTS_PLACEHOLDER).count();
+    if command.part == SetupPart::RelatedTests {
+        if placeholders != 1 || !placeholder_is_unquoted(text) {
+            return Some(format!(
+                "runs related tests, so it needs {TESTS_PLACEHOLDER} exactly once and outside \
+                 quotes."
+            ));
+        }
+    } else if placeholders > 0 {
+        return Some(format!(
+            "holds {TESTS_PLACEHOLDER}, which only a command for related tests may."
+        ));
+    }
+    if command.part == SetupPart::Check && command.kind.is_none() {
+        return Some("is a check without a kind: tests, lint, types or build.".to_string());
+    }
+    if clean_path(&command.directory).is_none() {
+        return Some("has a directory outside the opened folder.".to_string());
+    }
+    if let RunsIn::Docker {
+        service: Some(service),
+    } = &command.runs_in
+        && !is_name(service)
+    {
+        return Some("has a service whose name cannot be used.".to_string());
+    }
+    if command.sources.len() > MAX_LIST || !command.sources.iter().all(|source| is_name(source)) {
+        return Some(format!(
+            "has a source that is no path, or more than {MAX_LIST} of them."
+        ));
+    }
+    let is_glob = |glob: &String| {
+        is_name(glob) && clean_path(glob).is_some() && wildcards(glob) <= MAX_WILDCARDS
+    };
+    if command.covers.len() > MAX_LIST || !command.covers.iter().all(is_glob) {
+        return Some(format!(
+            "covers files by a pattern that cannot be used. Give at most {MAX_LIST} patterns \
+             inside its directory, each with at most {MAX_WILDCARDS} wildcards."
+        ));
+    }
+    None
+}
+
+fn is_plain(text: &str) -> bool {
+    !text
+        .chars()
+        .any(|character| character.is_control() || is_hidden(character))
+}
+
+fn is_name(text: &str) -> bool {
+    !text.trim().is_empty() && is_plain(text) && text.chars().count() <= MAX_NAME_CHARS
+}
+
+/// Runs of `*`, so `**` is one.
+fn wildcards(glob: &str) -> usize {
+    glob.replace("**", "*").matches('*').count()
+}
+
+/// The engine quotes each test it fills in, which only holds where the shell is
+/// not inside quotes already.
+fn placeholder_is_unquoted(command: &str) -> bool {
+    let end = command.find(TESTS_PLACEHOLDER).unwrap_or(0);
+    let mut open = None;
+    let mut characters = command[..end].chars();
+    while let Some(character) = characters.next() {
+        match open {
+            _ if character == '\\' && open != Some('\'') => {
+                // An escape right before the placeholder would reach into it.
+                if characters.next().is_none() {
+                    return false;
+                }
+            }
+            Some(quote) if quote == character => open = None,
+            Some(_) => {}
+            None if matches!(character, '"' | '\'' | '`') => open = Some(character),
+            None => {}
+        }
+    }
+    open.is_none()
+}
+
+/// Everything but the notes, which are redacted instead: a command, a path or a
+/// name with a part missing would be another one.
+fn refuse_secrets(setup: &ProjectSetup, scanner: &SecretScanner) -> Result<()> {
+    let found = setup.commands.iter().position(|command| {
+        let service = match &command.runs_in {
+            RunsIn::Docker { service } => service.as_ref(),
+            RunsIn::Mac => None,
+        };
+        [&command.command, &command.directory]
+            .into_iter()
+            .chain(&command.covers)
+            .chain(&command.sources)
+            .chain(service)
+            .any(|text| scanner.contains_secrets(text))
+    });
+    match found {
+        Some(index) => Err(refused(&format!(
+            "The setup's command {} holds a credential. Leave it out, or name a script or target \
+             of the project instead.",
+            index + 1
+        ))),
+        None if scanner.contains_secrets(&setup.subproject) => {
+            Err(refused("The name of the subproject holds a credential."))
+        }
+        None => Ok(()),
+    }
+}
+
+/// `path` without `.` and `..`, or `None` when it is absolute or leaves the
+/// folder it starts in.
+fn clean_path(path: &str) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for component in Path::new(path).components() {
+        match component {
+            Component::Normal(part) => parts.push(part.to_str()?),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                parts.pop()?;
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(parts.join("/"))
+}
+
+fn join_path(directory: &str, path: &str) -> Option<String> {
+    if path.starts_with('/') {
+        return None;
+    }
+    clean_path(&format!("./{directory}/{path}"))
+}
+
+fn directory_inside(
+    root: &Path,
+    policy: &PathPolicy,
+    directory: &str,
+) -> std::result::Result<String, String> {
+    let outside = || "its directory is outside the opened folder.".to_string();
+    let directory = clean_path(directory.trim()).ok_or_else(outside)?;
+    if directory.is_empty() {
+        return Ok(directory);
+    }
+    let resolved = match policy.resolve_existing(root, &directory, false) {
+        Ok(resolved) => resolved,
+        Err(ClientError::AccessDenied(_)) => return Err(outside()),
+        Err(_) => return Err(format!("there is no directory `{directory}`.")),
+    };
+    if !resolved.absolute_path.is_dir() {
+        return Err(format!("`{directory}` is not a directory."));
+    }
+    if policy.is_restricted(&directory, true) || policy.is_restricted(&resolved.relative_path, true)
+    {
+        return Err(format!("the directory `{directory}` is restricted."));
+    }
+    Ok(resolved.relative_path)
+}
+
+/// What a source is, once its name and what a link leads to were judged.
+enum Source {
+    File(PathBuf),
+    Missing,
+    Outside,
+    Restricted,
+}
+
+fn source_file(root: &Path, policy: &PathPolicy, path: &str) -> Source {
+    if policy.is_restricted(path, false) {
+        return Source::Restricted;
+    }
+    match policy.resolve_existing(root, path, false) {
+        Ok(resolved) if policy.is_restricted(&resolved.relative_path, false) => Source::Restricted,
+        // A pipe would block whoever opens it.
+        Ok(resolved) if resolved.absolute_path.is_file() => Source::File(resolved.absolute_path),
+        Ok(_) => Source::Missing,
+        Err(ClientError::AccessDenied(_)) => Source::Outside,
+        Err(_) => Source::Missing,
+    }
+}
+
+/// The first part of a file and its length.
+fn read_start(path: &Path) -> Option<(Vec<u8>, u64)> {
+    let file = File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    let mut content = Vec::new();
+    file.take(MAX_FILE_BYTES).read_to_end(&mut content).ok()?;
+    Some((content, length))
+}
+
+/// `None` for a file that is gone or may not be read. A file too large to read
+/// whole, such as a lock file, is told apart by its start and its length.
+fn source_hash(root: &Path, policy: &PathPolicy, path: &str) -> Option<String> {
+    let Source::File(file) = source_file(root, policy, path) else {
+        return None;
+    };
+    let (mut content, length) = read_start(&file)?;
+    if length > MAX_FILE_BYTES {
+        content.extend(length.to_le_bytes());
+    }
+    Some(sha256(content))
+}
+
+fn hashes(root: &Path, policy: &PathPolicy, commands: &[SetupCommand]) -> BTreeMap<String, String> {
+    commands
+        .iter()
+        .flat_map(|command| &command.sources)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|source| Some((source.clone(), source_hash(root, policy, source)?)))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Where a command comes from
+// ---------------------------------------------------------------------------
+
+/// Stands in for [`TESTS_PLACEHOLDER`], whose `<` the shell reads as a redirect.
+const PLACEHOLDER_WORD: &str = "damaian-selected-tests";
+
+/// The files named by a setup and the facts collected from them.
+struct Evidence<'a> {
+    root: &'a Path,
+    facts: &'a ProjectFacts,
+    policy: &'a PathPolicy,
+    texts: BTreeMap<String, Option<String>>,
+}
+
+/// Which sources support something, and from how many facts it was put
+/// together. No source means no support.
+#[derive(Default)]
+struct Support {
+    sources: BTreeSet<String>,
+    facts: usize,
+}
+
+impl Support {
+    fn one_fact(sources: BTreeSet<String>) -> Self {
+        Self {
+            facts: usize::from(!sources.is_empty()),
+            sources,
+        }
+    }
+
+    fn is_none(&self) -> bool {
+        self.sources.is_empty()
+    }
+}
+
+impl<'a> Evidence<'a> {
+    fn new(root: &'a Path, facts: &'a ProjectFacts, policy: &'a PathPolicy) -> Self {
+        Self {
+            root,
+            facts,
+            policy,
+            texts: BTreeMap::new(),
+        }
+    }
+
+    fn origin(&mut self, command: &SetupCommand) -> Result<(CommandOrigin, Vec<String>)> {
+        let mut named: Vec<String> = Vec::new();
+        for source in &command.sources {
+            let outside = || {
+                refused(&format!(
+                    "The source `{source}` is outside the opened folder. Name a file inside it, \
+                     by its path in that folder."
+                ))
+            };
+            let path = clean_path(source.trim()).ok_or_else(outside)?;
+            if named.contains(&path) {
+                continue;
+            }
+            if !self.texts.contains_key(&path) {
+                let text = match source_file(self.root, self.policy, &path) {
+                    Source::Outside => return Err(outside()),
+                    Source::Restricted => {
+                        return Err(refused(&format!(
+                            "The source `{path}` is restricted. Name another file."
+                        )));
+                    }
+                    Source::Missing => None,
+                    Source::File(file) => read_start(&file)
+                        .filter(|(_, length)| *length <= MAX_FILE_BYTES)
+                        .map(|(content, _)| String::from_utf8_lossy(&content).into_owned()),
+                };
+                self.texts.insert(path.clone(), text);
+            }
+            named.push(path);
+        }
+        let support = self.support(command, &named);
+        if support.is_none() {
+            return Ok((CommandOrigin::Suggested, Vec::new()));
+        }
+        named.retain(|source| support.sources.contains(source));
+        let origin = if support.facts > 1 {
+            CommandOrigin::Combined
+        } else {
+            CommandOrigin::Declared
+        };
+        Ok((origin, named))
+    }
+
+    fn support(&self, command: &SetupCommand, named: &[String]) -> Support {
+        // The whole command, as one file spells it out or as one invocation.
+        let mut whole = self.spelled_out(&texts_to_find(&command.command), named);
+        let text = command.command.replace(TESTS_PLACEHOLDER, PLACEHOLDER_WORD);
+        let Some(line) = shell_line(&text) else {
+            return Support::one_fact(whole);
+        };
+        if let [words] = line.commands.as_slice() {
+            whole.extend(self.invoked(words, Some(&command.directory), named));
+        }
+        if !whole.is_empty() {
+            return Support::one_fact(whole);
+        }
+        self.chain(&line, Some(&command.directory), named)
+    }
+
+    /// Every part needs support of its own. `directory` is `None` inside a
+    /// container, whose folders are not the project's.
+    fn chain(&self, line: &ShellLine, directory: Option<&str>, named: &[String]) -> Support {
+        let mut directory = directory.map(str::to_string);
+        let mut together = Support::default();
+        for words in &line.commands {
+            if let [program, target] = words.as_slice()
+                && program == "cd"
+            {
+                if let Some(current) = &directory {
+                    let Some(next) = join_path(current, target) else {
+                        return Support::default();
+                    };
+                    directory = Some(next);
+                }
+                continue;
+            }
+            let part = self.part(words, directory.as_deref(), named);
+            if part.is_none() {
+                return Support::default();
+            }
+            together.facts += part.facts;
+            together.sources.extend(part.sources);
+        }
+        together
+    }
+
+    fn part(&self, words: &[String], directory: Option<&str>, named: &[String]) -> Support {
+        let text = words.join(" ").replace(PLACEHOLDER_WORD, TESTS_PLACEHOLDER);
+        let mut sources = self.spelled_out(&texts_to_find(&text), named);
+        sources.extend(self.invoked(words, directory, named));
+        if !sources.is_empty() {
+            return Support::one_fact(sources);
+        }
+        if let Some(directory) = directory {
+            let install = self.install(words, directory, named);
+            if !install.is_none() {
+                return install;
+            }
+            return self.in_container(words, directory, named);
+        }
+        Support::default()
+    }
+
+    fn facts_of<'b>(
+        &'b self,
+        named: &'b [String],
+        kind: FactKind,
+    ) -> impl Iterator<Item = &'b ProjectFact> {
+        self.facts
+            .facts
+            .iter()
+            .filter(move |fact| fact.kind == kind && named.contains(&fact.source))
+    }
+
+    /// The files that hold one of `texts` as a command.
+    fn spelled_out(&self, texts: &[String], named: &[String]) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        for source in named {
+            let in_file = self
+                .texts
+                .get(source)
+                .and_then(Option::as_ref)
+                .is_some_and(|content| {
+                    let is_document = is_document(source);
+                    texts.iter().any(|text| holds(content, text, is_document))
+                });
+            // A fact is the same file read by its own rules: JSON without its
+            // escapes, a recipe without the marks of `make`.
+            let in_facts = || {
+                self.facts
+                    .facts
+                    .iter()
+                    .filter(|fact| fact.source == *source && is_command_fact(fact.kind))
+                    .any(|fact| {
+                        // npm and Composer find the project's own programs by
+                        // their bare name.
+                        let bare = (fact.kind == FactKind::Script)
+                            .then(|| texts.iter().filter_map(|text| without_bin_folder(text)));
+                        texts
+                            .iter()
+                            .map(String::as_str)
+                            .chain(bare.into_iter().flatten())
+                            .any(|text| holds(&fact.detail, text, false))
+                    })
+            };
+            if in_file || in_facts() {
+                found.insert(source.clone());
+            }
+        }
+        found
+    }
+
+    /// The files that define the script or the targets `words` run.
+    fn invoked(
+        &self,
+        words: &[String],
+        directory: Option<&str>,
+        named: &[String],
+    ) -> BTreeSet<String> {
+        let Some(invocation) = Invocation::read(words) else {
+            return BTreeSet::new();
+        };
+        let place = match directory {
+            Some(directory) => {
+                match join_path(directory, invocation.directory.as_deref().unwrap_or("")) {
+                    Some(place) => Some(place),
+                    None => return BTreeSet::new(),
+                }
+            }
+            None => None,
+        };
+        let mut defined: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for fact in self.facts_of(named, invocation.kind) {
+            let file = file_name(&fact.source).to_ascii_lowercase();
+            if invocation.files.contains(&file.as_str())
+                && place.as_ref().is_none_or(|place| *place == fact.directory)
+            {
+                defined.entry(&fact.source).or_default().insert(&fact.name);
+            }
+        }
+        defined
+            .into_iter()
+            .filter(|(_, names)| {
+                invocation
+                    .names
+                    .iter()
+                    .all(|name| names.contains(name.as_str()))
+            })
+            .map(|(source, _)| source.to_string())
+            .collect()
+    }
+
+    /// `pnpm install`, from the manifest and the lock file that chooses pnpm.
+    fn install(&self, words: &[String], directory: &str, named: &[String]) -> Support {
+        let [program, verb, options @ ..] = words else {
+            return Support::default();
+        };
+        let manager = match (program.as_str(), verb.as_str()) {
+            ("npm", "install" | "ci") => "npm",
+            ("bundle", "install") => "bundler",
+            ("uv" | "pdm" | "pipenv", "sync") => program,
+            ("pnpm" | "yarn" | "bun" | "composer" | "poetry" | "pdm" | "pipenv", "install") => {
+                program
+            }
+            _ => return Support::default(),
+        };
+        // `npm install <package>` changes the project.
+        if options.iter().any(|option| !option.starts_with('-')) {
+            return Support::default();
+        }
+        let here = |fact: &&ProjectFact| fact.directory == directory;
+        let locks: BTreeSet<String> = self
+            .facts_of(named, FactKind::LockFile)
+            .filter(here)
+            .filter(|fact| fact.detail == manager)
+            .map(|fact| fact.source.clone())
+            .collect();
+        let manifests: BTreeSet<String> = self
+            .facts_of(named, FactKind::Manifest)
+            .filter(here)
+            .map(|fact| fact.source.clone())
+            .collect();
+        if locks.is_empty() || manifests.is_empty() {
+            return Support::default();
+        }
+        Support {
+            facts: 2,
+            sources: locks.into_iter().chain(manifests).collect(),
+        }
+    }
+
+    /// `docker compose exec <service> <command>`: the service comes from a
+    /// Compose file, the command from wherever it is declared.
+    fn in_container(&self, words: &[String], directory: &str, named: &[String]) -> Support {
+        let Some(call) = ComposeCall::read(words).filter(|call| !call.sets_values) else {
+            return Support::default();
+        };
+        let files: Option<Vec<String>> = call
+            .files
+            .iter()
+            .map(|file| join_path(directory, file))
+            .collect();
+        let Some(files) = files else {
+            return Support::default();
+        };
+        let services: BTreeSet<String> = self
+            .facts_of(named, FactKind::ComposeService)
+            .filter(|fact| fact.name == call.service)
+            .filter(|fact| {
+                if files.is_empty() {
+                    // Compose looks for its file here and in the folders above.
+                    fact.directory.is_empty()
+                        || directory == fact.directory
+                        || directory.starts_with(&format!("{}/", fact.directory))
+                } else {
+                    files.contains(&fact.source)
+                }
+            })
+            .map(|fact| fact.source.clone())
+            .collect();
+        if services.is_empty() {
+            return Support::default();
+        }
+        let inner = match call.command {
+            [shell, option, script]
+                if matches!(shell.as_str(), "sh" | "bash")
+                    && matches!(option.as_str(), "-c" | "-lc") =>
+            {
+                match shell_line(script) {
+                    Some(line) => self.chain(&line, None, named),
+                    None => Support::default(),
+                }
+            }
+            words => self.part(words, None, named),
+        };
+        if inner.is_none() {
+            return inner;
+        }
+        Support {
+            facts: inner.facts + 1,
+            sources: inner.sources.into_iter().chain(services).collect(),
+        }
+    }
+}
+
+fn is_command_fact(kind: FactKind) -> bool {
+    matches!(
+        kind,
+        FactKind::Script | FactKind::Target | FactKind::CiCommand | FactKind::DocumentedCommand
+    )
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// `None` for a line whose words are not certain before the shell runs.
+fn shell_line(command: &str) -> Option<ShellLine> {
+    chain_line(command, ShellParameters::default())
+        .filter(|line| line.unanalysable.is_none() && line.home_tilde.is_empty())
+        .filter(|line| line.parameter_words.is_empty())
+}
+
+/// The forms in which a file may spell `command` out. A command for related
+/// tests is declared by what stands before its placeholder, since no file holds
+/// the placeholder itself.
+fn texts_to_find(command: &str) -> Vec<String> {
+    let whole = one_space(&command.replace(TESTS_PLACEHOLDER, " "));
+    let mut texts = vec![whole.clone()];
+    if command.contains(TESTS_PLACEHOLDER) {
+        // `--filter` or `--` in front of the tests belongs to them.
+        let words: Vec<&str> = whole.split(' ').collect();
+        let before = command
+            .split(TESTS_PLACEHOLDER)
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .count();
+        if before == words.len() && words.last().is_some_and(|last| last.starts_with('-')) {
+            texts.push(words[..words.len() - 1].join(" "));
+        }
+    }
+    texts.retain(|text| !text.is_empty());
+    texts
+}
+
+fn one_space(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn without_bin_folder(command: &str) -> Option<&str> {
+    let command = command.strip_prefix("./").unwrap_or(command);
+    command
+        .strip_prefix("vendor/bin/")
+        .or_else(|| command.strip_prefix("node_modules/.bin/"))
+}
+
+fn is_document(path: &str) -> bool {
+    let name = file_name(path).to_ascii_lowercase();
+    [".md", ".markdown", ".txt", ".rst", ".adoc"]
+        .iter()
+        .any(|ending| name.ends_with(ending))
+        || name == "readme"
+}
+
+/// Whether `text` holds `command` as a command of its own. A piece of a longer
+/// one does not count: `docker compose exec app phpunit` does not declare
+/// `phpunit`. In the prose of a document, whole words do.
+fn holds(text: &str, command: &str, is_document: bool) -> bool {
+    let mut in_fence = false;
+    let mut continued = String::new();
+    for line in text.lines() {
+        if let Some(start) = line.trim_end().strip_suffix('\\') {
+            continued.push_str(start);
+            continued.push(' ');
+            continue;
+        }
+        let line = one_space(&(std::mem::take(&mut continued) + line));
+        if is_document && (line.starts_with("```") || line.starts_with("~~~")) {
+            in_fence = !in_fence;
+            continue;
+        }
+        let is_prose = is_document && !in_fence;
+        if !is_prose && line.starts_with('#') {
+            continue;
+        }
+        if line.match_indices(command).any(|(start, _)| {
+            let (before, after) = (&line[..start], &line[start + command.len()..]);
+            let in_code_span = before.matches('`').count() % 2 == 1;
+            if is_prose && !in_code_span {
+                stands_in_prose(before, command, after)
+            } else {
+                starts_a_command(before) && ends_a_command(after)
+            }
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+/// One word, such as `test`, is only a word in prose.
+fn stands_in_prose(before: &str, command: &str, after: &str) -> bool {
+    let is_edge = |character: char| character.is_whitespace() || "()\"'.,;:!?*".contains(character);
+    command.contains(' ')
+        && before.chars().next_back().is_none_or(is_edge)
+        && after.chars().next().is_none_or(is_edge)
+}
+
+fn starts_a_command(before: &str) -> bool {
+    // A quote opens right before the command, or it closed something else.
+    if before.ends_with(['"', '\'', '`', '(']) {
+        return true;
+    }
+    let before = before.trim_end();
+    // What `make`, a list or a prompt puts in front.
+    before.chars().all(|mark| "@-+*>$% ".contains(mark))
+        || before.ends_with("&&")
+        || before.ends_with(['|', ';', ':'])
+        || before.ends_with(" $")
+        || before == "RUN"
+}
+
+fn ends_a_command(after: &str) -> bool {
+    if after.starts_with(['"', '\'', '`', ')']) {
+        return true;
+    }
+    let rest = after.trim_start();
+    rest.is_empty()
+        || rest.starts_with("&&")
+        || rest.starts_with(['|', ';'])
+        || (rest.starts_with('#') && rest.len() < after.len())
+}
+
+/// A script or targets run by the tool that knows them.
+struct Invocation {
+    kind: FactKind,
+    /// The files, in lower case, that can define the names.
+    files: &'static [&'static str],
+    /// Where the tool is told to look, from where it is run.
+    directory: Option<String>,
+    names: Vec<String>,
+}
+
+impl Invocation {
+    fn read(words: &[String]) -> Option<Self> {
+        let (program, arguments) = words.split_first()?;
+        let (kind, files): (_, &'static [&'static str]) = match program.as_str() {
+            "make" | "gmake" => (FactKind::Target, &["makefile", "gnumakefile"]),
+            "just" => (FactKind::Target, &["justfile", ".justfile"]),
+            "npm" | "pnpm" | "yarn" | "bun" => (FactKind::Script, &["package.json"]),
+            "composer" => (FactKind::Script, &["composer.json"]),
+            _ => return None,
+        };
+        let (directory, names) = match program.as_str() {
+            "make" | "gmake" => make_targets(arguments)?,
+            "just" => (None, vec![arguments.first()?.clone()]),
+            manager => script_run(manager, arguments)?,
+        };
+        Some(Self {
+            kind,
+            files,
+            directory,
+            names,
+        })
+    }
+}
+
+/// `None` when an option could make it run something else, and without a
+/// target.
+fn make_targets(arguments: &[String]) -> Option<(Option<String>, Vec<String>)> {
+    let mut directory = None;
+    let mut names = Vec::new();
+    let mut arguments = arguments.iter();
+    while let Some(argument) = arguments.next() {
+        let jobs = argument
+            .strip_prefix("-j")
+            .is_some_and(|count| count.chars().all(|digit| digit.is_ascii_digit()));
+        if argument == "-C" || argument == "--directory" {
+            directory = Some(arguments.next()?.clone());
+        } else if let Some(place) = argument.strip_prefix("--directory=") {
+            directory = Some(place.to_string());
+        } else if jobs
+            || matches!(
+                argument.as_str(),
+                "-s" | "--silent" | "-k" | "--keep-going" | "-B" | "--no-print-directory"
+            )
+        {
+            continue;
+        } else if argument.starts_with('-') {
+            return None;
+        } else if let Some((_, value)) = argument.split_once('=') {
+            // A value the file does not spell out may come from anywhere.
+            if value != PLACEHOLDER_WORD {
+                return None;
+            }
+        } else {
+            names.push(argument.clone());
+        }
+    }
+    (!names.is_empty()).then_some((directory, names))
+}
+
+/// The script a package manager runs. What follows its name is for the script.
+fn script_run(manager: &str, arguments: &[String]) -> Option<(Option<String>, Vec<String>)> {
+    let mut directory = None;
+    let mut arguments = arguments.iter();
+    let mut word = arguments.next()?;
+    let mut said_run = false;
+    loop {
+        let place = match manager {
+            "npm" => ["--prefix", "-C"],
+            "pnpm" => ["--dir", "-C"],
+            "composer" => ["--working-dir", "-d"],
+            _ => ["--cwd", "--cwd"],
+        };
+        if place.contains(&word.as_str()) {
+            directory = Some(arguments.next()?.clone());
+        } else if let Some(value) = word
+            .strip_prefix(place[0])
+            .and_then(|rest| rest.strip_prefix('='))
+        {
+            directory = Some(value.to_string());
+        } else if matches!(
+            word.as_str(),
+            "-s" | "--silent" | "-q" | "--quiet" | "-n" | "--no-interaction"
+        ) {
+            // Says nothing about which script runs.
+        } else if word.starts_with('-') {
+            return None;
+        } else if !said_run && matches!(word.as_str(), "run" | "run-script") {
+            said_run = true;
+        } else {
+            break;
+        }
+        word = arguments.next()?;
+    }
+    let runs_a_script = said_run
+        || match manager {
+            "npm" => matches!(word.as_str(), "test" | "t" | "start" | "stop" | "restart"),
+            // `bun test` is Bun's own test runner.
+            "bun" => false,
+            _ => !is_own_command(word),
+        };
+    let name = if word == "t" && !said_run {
+        "test"
+    } else {
+        word
+    };
+    runs_a_script.then(|| (directory, vec![name.to_string()]))
+}
+
+/// What pnpm, yarn and Composer do themselves, whatever the project's scripts
+/// are called.
+fn is_own_command(word: &str) -> bool {
+    matches!(
+        word,
+        "install"
+            | "i"
+            | "add"
+            | "require"
+            | "remove"
+            | "rm"
+            | "uninstall"
+            | "update"
+            | "up"
+            | "upgrade"
+            | "exec"
+            | "dlx"
+            | "global"
+            | "workspace"
+            | "workspaces"
+            | "publish"
+            | "pack"
+            | "audit"
+            | "outdated"
+            | "why"
+            | "list"
+            | "ls"
+            | "show"
+            | "link"
+            | "unlink"
+            | "import"
+            | "init"
+            | "create"
+            | "create-project"
+            | "dedupe"
+            | "rebuild"
+            | "prune"
+            | "store"
+            | "cache"
+            | "config"
+            | "validate"
+            | "dump-autoload"
+            | "dumpautoload"
+            | "diagnose"
+            | "self-update"
+            | "set"
+            | "node"
+    )
+}
+
+/// `docker compose exec` or `run`, taken apart.
+struct ComposeCall<'a> {
+    files: Vec<&'a str>,
+    service: &'a str,
+    command: &'a [String],
+    /// It hands values or another program to the container.
+    sets_values: bool,
+}
+
+impl<'a> ComposeCall<'a> {
+    fn read(words: &'a [String]) -> Option<Self> {
+        let mut rest = match words {
+            [docker, compose, rest @ ..] if docker == "docker" && compose == "compose" => rest,
+            [compose, rest @ ..] if compose == "docker-compose" => rest,
+            _ => return None,
+        };
+        let mut files = Vec::new();
+        loop {
+            let (word, after) = rest.split_first()?;
+            rest = after;
+            match word.as_str() {
+                "exec" | "run" => break,
+                "-f" | "--file" => {
+                    let (file, after) = rest.split_first()?;
+                    files.push(file.as_str());
+                    rest = after;
+                }
+                "-p"
+                | "--project-name"
+                | "--profile"
+                | "--env-file"
+                | "--project-directory"
+                | "--ansi"
+                | "--progress"
+                | "--parallel" => rest = rest.split_first()?.1,
+                option if option.starts_with("--file=") => {
+                    files.push(&option["--file=".len()..]);
+                }
+                option if option.starts_with('-') => {}
+                _ => return None,
+            }
+        }
+        let mut sets_values = false;
+        loop {
+            let (word, after) = rest.split_first()?;
+            rest = after;
+            match word.as_str() {
+                "-e" | "--env" | "--entrypoint" => {
+                    sets_values = true;
+                    rest = rest.split_first()?.1;
+                }
+                "-u" | "--user" | "-w" | "--workdir" | "--index" | "--name" | "-v" | "--volume"
+                | "-p" | "--publish" | "-l" | "--label" => rest = rest.split_first()?.1,
+                option if option.starts_with('-') => {
+                    sets_values |=
+                        option.starts_with("--env") || option.starts_with("--entrypoint");
+                }
+                service => {
+                    return Some(Self {
+                        files,
+                        service,
+                        command: rest,
+                        sets_values,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// The service a command runs in, `Some(None)` for a container without one, and
+/// `None` when the command itself does not say that it runs in a container.
+fn container_service(command: &str) -> Option<Option<String>> {
+    let line = shell_line(&command.replace(TESTS_PLACEHOLDER, PLACEHOLDER_WORD))?;
+    line.commands.iter().find_map(|words| {
+        if let Some(call) = ComposeCall::read(words) {
+            return Some(Some(call.service.to_string()));
+        }
+        matches!(words.as_slice(), [docker, verb, ..]
+            if docker == "docker" && matches!(verb.as_str(), "exec" | "run"))
+        .then_some(None)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// A source that changed (requirement 24)
+// ---------------------------------------------------------------------------
+
+/// The sources that are not as they were, or gone. Reads only those files, so a
+/// caller collects facts only when this names one.
+pub fn changed_sources(root: &Path, setup: &ProjectSetup, policy: &PathPolicy) -> Vec<String> {
+    setup
+        .source_hashes
+        .iter()
+        .filter(|(source, hash)| source_hash(root, policy, source).as_ref() != Some(*hash))
+        .map(|(source, _)| source.clone())
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetupChange {
+    /// What still holds, with the sources as they are now.
+    ///
+    /// While something was dropped, this is not to be saved: the saved setup
+    /// still knows which part has to be worked out again, and a smaller one
+    /// would not.
+    pub setup: ProjectSetup,
+    pub dropped: Vec<SetupCommand>,
+    /// For the conversation.
+    pub notices: Vec<String>,
+}
+
+/// Looks again at every command with a changed source. One its sources still
+/// support stays, another is dropped so that it is worked out again. A command
+/// the user wrote always stays, with a notice when nothing supports it.
+pub fn recheck_sources(
+    root: &Path,
+    facts: &ProjectFacts,
+    setup: &ProjectSetup,
+    scanner: &SecretScanner,
+    policy: &PathPolicy,
+) -> Result<SetupChange> {
+    if facts.subproject != setup.subproject {
+        return Err(refused("The facts belong to another part of the project."));
+    }
+    let changed = changed_sources(root, setup, policy);
+    let mut change = SetupChange {
+        setup: setup.clone(),
+        dropped: Vec::new(),
+        notices: Vec::new(),
+    };
+    if changed.is_empty() {
+        return Ok(change);
+    }
+    let mut evidence = Evidence::new(root, facts, policy);
+    change.setup.commands.clear();
+    for command in &setup.commands {
+        let Some(source) = command
+            .sources
+            .iter()
+            .find(|source| changed.contains(source))
+        else {
+            change.setup.commands.push(command.clone());
+            continue;
+        };
+        // A source that is outside or restricted by now supports nothing.
+        let found = evidence
+            .origin(command)
+            .ok()
+            .filter(|(origin, _)| *origin != CommandOrigin::Suggested);
+        let mut command = command.clone();
+        match found {
+            _ if command.origin == CommandOrigin::User => {
+                if found.is_none() {
+                    change.notices.push(visible_line(
+                        &scanner
+                            .redact(&format!(
+                                "`{source}` has changed. Damaian still uses the command you \
+                                 wrote: `{}`.",
+                                command.command
+                            ))
+                            .text,
+                    ));
+                }
+                change.setup.commands.push(command);
+            }
+            Some((origin, sources)) => {
+                command.origin = origin;
+                command.sources = sources;
+                change.setup.commands.push(command);
+            }
+            None => change.dropped.push(command),
+        }
+    }
+    change.setup.source_hashes = hashes(root, policy, &change.setup.commands);
+    Ok(change)
+}
+
+// ---------------------------------------------------------------------------
+// Where setups are kept
+// ---------------------------------------------------------------------------
+
+/// What is known about one command in one directory of a project on this Mac.
+///
+/// Related tests are known by the setup's own text, with its placeholder: the
+/// filled-in command is another one each time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandHistory {
+    pub passed_once: bool,
+    pub last_full_ms: Option<u64>,
+}
+
+impl CommandHistory {
+    /// A failure, or a run whose length says nothing, takes nothing back.
+    pub(crate) fn add(&mut self, passed: bool, full_ms: Option<u64>) {
+        self.passed_once |= passed;
+        self.last_full_ms = full_ms.or(self.last_full_ms);
+    }
+}
+
+const FILE_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetupFile {
+    version: u32,
+    setups: Vec<ProjectSetup>,
+    history: Vec<StoredHistory>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredHistory {
+    #[serde(flatten)]
+    check: CheckId,
+    #[serde(flatten)]
+    known: CommandHistory,
+}
+
+impl SetupFile {
+    fn empty() -> Self {
+        Self {
+            version: FILE_VERSION,
+            setups: Vec::new(),
+            history: Vec::new(),
+        }
+    }
+
+    /// Whether a saved setup has this command. The text and the directory are
+    /// all that names it, so the history of one that changed has no command.
+    fn holds(&self, check: &CheckId) -> bool {
+        self.setups
+            .iter()
+            .flat_map(|setup| &setup.commands)
+            .any(|command| {
+                command.command == check.command && command.directory == check.working_directory
+            })
+    }
+
+    fn forget_the_rest(&mut self) {
+        let history = std::mem::take(&mut self.history);
+        self.history = history
+            .into_iter()
+            .filter(|entry| self.holds(&entry.check))
+            .collect();
+    }
+}
+
+/// The saved setups of each project, in `setups/<repository_id>.json` of the
+/// data directory.
+///
+/// Not in `user.conf`, so neither repository configuration nor a permission
+/// profile can reach them (spec 122 D27). A file that cannot be read, a newer
+/// version's among them, counts as no setup and is never written over.
+#[derive(Debug, Clone)]
+pub struct SetupStore {
+    folder: PathBuf,
+    scanner: SecretScanner,
+}
+
+impl SetupStore {
+    pub fn new(data_dir: impl AsRef<Path>, scanner: SecretScanner) -> Self {
+        Self {
+            folder: data_dir.as_ref().join("setups"),
+            scanner,
+        }
+    }
+
+    /// The setups the user or Damaian saved for this project.
+    pub fn saved(&self, repository_id: &str) -> Result<Vec<ProjectSetup>> {
+        Ok(self
+            .read(repository_id)?
+            .map(|file| file.setups)
+            .unwrap_or_default())
+    }
+
+    /// Saves a setup that [`verify_sources`] or [`check_setup`] accepted, in
+    /// place of the one its subproject had.
+    pub fn save(&self, repository_id: &str, setup: &ProjectSetup) -> Result<()> {
+        let mut setup = setup.clone();
+        for note in &mut setup.notes {
+            *note = self.scanner.redact(note).text;
+        }
+        check_shape(&setup)?;
+        refuse_secrets(&setup, &self.scanner)?;
+        self.change(repository_id, |file| {
+            match file
+                .setups
+                .iter_mut()
+                .find(|saved| saved.subproject == setup.subproject)
+            {
+                Some(saved) => *saved = setup,
+                None => file.setups.push(setup),
+            }
+        })
+    }
+
+    pub fn remove(&self, repository_id: &str, subproject: &str) -> Result<()> {
+        self.change(repository_id, |file| {
+            file.setups.retain(|saved| saved.subproject != subproject);
+        })
+    }
+
+    pub fn history(&self, repository_id: &str, check: &CheckId) -> Result<CommandHistory> {
+        Ok(self
+            .read(repository_id)?
+            .and_then(|file| file.history.into_iter().find(|entry| entry.check == *check))
+            .map(|entry| entry.known)
+            .unwrap_or_default())
+    }
+
+    /// Records a finished run of a saved command. `full_ms` is how long it
+    /// took when it ran everything, and `None` for a run of some tests. A
+    /// command that is not saved is known in its session only, by
+    /// [`record_setup_run`].
+    pub fn record_run(
+        &self,
+        repository_id: &str,
+        check: &CheckId,
+        passed: bool,
+        full_ms: Option<u64>,
+    ) -> Result<()> {
+        if !self
+            .read(repository_id)?
+            .is_some_and(|file| file.holds(check))
+        {
+            return Ok(());
+        }
+        self.change(repository_id, |file| {
+            let position = file
+                .history
+                .iter()
+                .position(|entry| entry.check == *check)
+                .unwrap_or_else(|| {
+                    file.history.push(StoredHistory {
+                        check: check.clone(),
+                        known: CommandHistory::default(),
+                    });
+                    file.history.len() - 1
+                });
+            file.history[position].known.add(passed, full_ms);
+        })
+    }
+
+    fn path(&self, repository_id: &str) -> Result<PathBuf> {
+        let is_id = !repository_id.is_empty()
+            && repository_id
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || "_-:".contains(character));
+        if !is_id {
+            return Err(refused("That is not the id of a project."));
+        }
+        Ok(self.folder.join(format!("{repository_id}.json")))
+    }
+
+    /// `None` for a file that is not there or cannot be read.
+    fn read(&self, repository_id: &str) -> Result<Option<SetupFile>> {
+        Ok(match read_file(&self.path(repository_id)?)? {
+            Stored::File(file) => Some(file),
+            Stored::Missing | Stored::Unreadable => None,
+        })
+    }
+
+    fn change(&self, repository_id: &str, edit: impl FnOnce(&mut SetupFile)) -> Result<()> {
+        let path = self.path(repository_id)?;
+        let lock = self
+            .folder
+            .join("locks")
+            .join(format!("{repository_id}.lock"));
+        let _lock = CrossProcessLock::acquire(&lock)?;
+        let mut file = match read_file(&path)? {
+            Stored::File(file) => file,
+            Stored::Missing => SetupFile::empty(),
+            Stored::Unreadable => {
+                return Err(refused(&format!(
+                    "{} cannot be read by this version of Damaian, so it was left as it is. \
+                     Correct it or move it away to save a setup.",
+                    path.display()
+                )));
+            }
+        };
+        edit(&mut file);
+        file.forget_the_rest();
+        let content = serde_json::to_vec_pretty(&file)
+            .map_err(|error| ClientError::Io(format!("setup serialization: {error}")))?;
+        write_replacing(&path, &content)
+    }
+}
+
+enum Stored {
+    File(SetupFile),
+    Missing,
+    Unreadable,
+}
+
+fn read_file(path: &Path) -> Result<Stored> {
+    let content = match fs::read(path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Stored::Missing),
+        Err(error) => return Err(error.into()),
+    };
+    // The version first: a newer file may have another shape. Then the limits
+    // of a new setup, because the file can be edited by hand.
+    let file = serde_json::from_slice::<serde_json::Value>(&content)
+        .ok()
+        .filter(|value| value["version"] == FILE_VERSION)
+        .and_then(|value| serde_json::from_value::<SetupFile>(value).ok())
+        .filter(|file| file.setups.iter().all(|setup| check_shape(setup).is_ok()));
+    Ok(file.map_or(Stored::Unreadable, Stored::File))
+}
+
+fn repository_of(sessions: &SessionStore, session_id: &str) -> Result<String> {
+    sessions
+        .read_session(session_id)?
+        .map(|session| session.repository_id)
+        .ok_or_else(|| refused(&format!("Unknown session: {session_id}")))
+}
+
+/// Saves a setup for the session's project, with what the session learned about
+/// its commands before it was saved.
+pub fn save_setup(
+    store: &SetupStore,
+    sessions: &SessionStore,
+    session_id: &str,
+    setup: &ProjectSetup,
+) -> Result<()> {
+    let repository_id = repository_of(sessions, session_id)?;
+    store.save(&repository_id, setup)?;
+    for command in &setup.commands {
+        let check = CheckId::new(command.directory.as_str(), command.command.as_str());
+        let known = sessions.setup_history(session_id, store, &check)?;
+        if known != CommandHistory::default() {
+            store.record_run(
+                &repository_id,
+                &check,
+                known.passed_once,
+                known.last_full_ms,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Records a finished run of a setup's command: for the session always, and for
+/// the project when the command is saved.
+pub fn record_setup_run(
+    store: &SetupStore,
+    sessions: &SessionStore,
+    session_id: &str,
+    check: &CheckId,
+    passed: bool,
+    full_ms: Option<u64>,
+) -> Result<()> {
+    let repository_id = repository_of(sessions, session_id)?;
+    sessions.append_setup_run(session_id, check, passed, full_ms)?;
+    store.record_run(&repository_id, check, passed, full_ms)
+}
+
+/// Remembers a setup without asking when an `AGENTS.md` declares every command
+/// of it (requirement 22), and says so in one line of the conversation. Returns
+/// whether the setup is remembered.
+///
+/// `setup` is one [`verify_sources`] returned. A saved setup in which the user
+/// wrote a command is never replaced.
+pub fn remember_declared_setup(
+    store: &SetupStore,
+    sessions: &SessionStore,
+    session_id: &str,
+    task_id: &str,
+    setup: &ProjectSetup,
+) -> Result<bool> {
+    let is_declared = |command: &SetupCommand| {
+        command.origin == CommandOrigin::Declared
+            && command
+                .sources
+                .iter()
+                .any(|source| is_instructions_for(source, &setup.subproject))
+    };
+    if setup.commands.is_empty() || !setup.commands.iter().all(is_declared) {
+        return Ok(false);
+    }
+    let repository_id = repository_of(sessions, session_id)?;
+    let saved = store
+        .saved(&repository_id)?
+        .into_iter()
+        .find(|saved| saved.subproject == setup.subproject);
+    if let Some(saved) = &saved
+        && saved
+            .commands
+            .iter()
+            .any(|command| command.origin == CommandOrigin::User)
+    {
+        return Ok(false);
+    }
+    save_setup(store, sessions, session_id, setup)?;
+    if saved.is_some_and(|saved| saved.commands == setup.commands) {
+        return Ok(true);
+    }
+    let line = if setup.subproject.is_empty() {
+        "Damaian will use the checks from AGENTS.md.".to_string()
+    } else {
+        format!(
+            "Damaian will use the checks from AGENTS.md for `{}`.",
+            visible_line(&setup.subproject)
+        )
+    };
+    sessions.append_message_with_kind(
+        session_id,
+        Some(task_id),
+        "assistant",
+        &line,
+        Some(message_kind::PROJECT_SETUP),
+    )?;
+    Ok(true)
+}
+
+/// Whether `path` is an `AGENTS.md` whose rules cover the subproject: the one
+/// beside the repositories, or one inside the subproject. A sibling's is not.
+fn is_instructions_for(path: &str, subproject: &str) -> bool {
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let is_inside = subproject.is_empty()
+        || folder == subproject
+        || folder.starts_with(&format!("{subproject}/"));
+    name.eq_ignore_ascii_case("AGENTS.md")
+        && (folder.is_empty() || is_inside)
+        && !folder
+            .split('/')
+            .any(|segment| VENDOR_DIRECTORIES.contains(&segment))
+}

@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use workspace_engine::{
-    CURRENT_DATA_SCHEMA_VERSION, DataSchemaOutcome, SessionStore, ensure_data_dir_schema,
+    CURRENT_DATA_SCHEMA_VERSION, DataSchemaOutcome, ProjectSetup, SecretScanner, SessionStore,
+    SetupStore, ensure_data_dir_schema,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -164,4 +165,25 @@ fn malformed_version_is_refused_rather_than_treated_as_missing() {
         "refusal should name the data directory: {message}"
     );
     assert_eq!(snapshot(&data_dir), before);
+}
+
+/// Spec 122: setups are a folder an older Damaian never looks into, so they
+/// must not raise the version, which would make it refuse everything else.
+#[test]
+fn saved_setups_do_not_change_the_version() {
+    let data_dir = data_dir_with_session("setups");
+    ensure_data_dir_schema(&data_dir).expect("existing install should be adopted");
+    SetupStore::new(&data_dir, SecretScanner::default())
+        .save("repo-1", &ProjectSetup::default())
+        .expect("the setup should be saved");
+
+    let outcome = ensure_data_dir_schema(&data_dir).expect("it should still be accepted");
+
+    assert_eq!(outcome, DataSchemaOutcome::Current);
+    assert_eq!(
+        fs::read_to_string(marker_path(&data_dir)).expect("marker should be readable"),
+        "schema_version=1\n"
+    );
+    let sessions = SessionStore::new(&data_dir).list_sessions(None).unwrap();
+    assert_eq!(sessions.len(), 1);
 }

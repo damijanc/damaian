@@ -2,7 +2,7 @@
 //! `docs/specs/15_install_and_update_verification.md` §5.2.
 //!
 //! The data directory holds `config/`, `sessions/`, `audit/`, `patches/`,
-//! `rollback/`, and `models/`, all read by convention. Nothing recorded which
+//! `rollback/`, `models/` and `setups/`, all read by convention. Nothing recorded which
 //! layout wrote them, so a version boundary was undetectable: an older build
 //! meeting data a newer one had reorganised would write straight over it. This
 //! module makes the boundary explicit and refuses to cross it in the direction
@@ -18,6 +18,10 @@ use std::path::{Path, PathBuf};
 
 /// The layout this build understands. Bump it in the same change that alters
 /// a persisted format, and add the migration for the boundary it creates.
+///
+/// A new folder that older builds never look into is no such change: raising
+/// the version for it would make them refuse everything else. `setups/` (spec
+/// 122) has a version of its own in each file.
 pub const CURRENT_DATA_SCHEMA_VERSION: u32 = 1;
 
 /// The marker file, in the same flat `key=value` format as `config/user.conf`

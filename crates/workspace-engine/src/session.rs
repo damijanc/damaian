@@ -13,12 +13,14 @@ use crate::mode::SessionMode;
 use crate::model::{TokenUsage, UsageSource};
 use crate::plan::TaskPlan;
 use crate::process_registry::ProcessIdentity;
+use crate::project_setup::{CommandHistory, ProjectSetup, SetupStore};
 use crate::protected_paths::{
     ProtectedPath, ProtectedPathAction, ProtectedPathSource, TASK_PROTECTED_PATHS_EVENT,
     TaskProtectedPaths, TaskProtectedPathsEvent,
 };
 use crate::secret_scanner::SecretScanner;
 use crate::task_budget::TaskExecutionBudget;
+use crate::verification::CheckId;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
@@ -904,6 +906,10 @@ pub mod message_kind {
     /// A skill, or one of its declared needs, was refused (spec 118 §5.6,
     /// §5.8). The row's text says which.
     pub const SKILL_REFUSED: &str = "skill_refused";
+    /// What Damaian does about a project's setup without asking (spec 122
+    /// requirements 22 and 24). The engine's line, not the model's, and it
+    /// names folders and commands of the repository, so it is plain text.
+    pub const PROJECT_SETUP: &str = "project_setup";
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4671,6 +4677,107 @@ impl SessionStore {
             })
             .flatten()
             .collect())
+    }
+
+    // Project setups (spec 122 Task 5). These events say what is known about
+    // the project on this Mac, not what was said, so a rewind keeps them, as it
+    // keeps the approvals for this session.
+
+    /// Puts a setup in force for this session, in place of the one its
+    /// subproject had. It must be one that
+    /// [`crate::project_setup::verify_sources`] or
+    /// [`crate::project_setup::check_setup`] accepted: they remove credentials,
+    /// and this writes what it is given.
+    pub fn append_project_setup(&self, session_id: &str, setup: &ProjectSetup) -> Result<()> {
+        let payload = serde_json::json!({ "setup": setup });
+        self.append_session_event(session_id, "project_setup_in_force", &payload.to_string())
+    }
+
+    /// Records **Not now**: the offer to save this subproject's setup is not
+    /// made again in this session, which goes on using the setup.
+    pub fn append_setup_declined(&self, session_id: &str, subproject: &str) -> Result<()> {
+        let payload = serde_json::json!({ "subproject": subproject });
+        self.append_session_event(session_id, "project_setup_declined", &payload.to_string())
+    }
+
+    pub fn setup_declined(&self, session_id: &str, subproject: &str) -> Result<bool> {
+        Ok(self
+            .project_setup_events(session_id, "project_setup_declined")
+            .iter()
+            .any(|payload| payload["subproject"] == subproject))
+    }
+
+    /// The session's own setup, else the saved one. Reads stored state only.
+    pub fn setup_in_force(
+        &self,
+        session_id: &str,
+        store: &SetupStore,
+        subproject: &str,
+    ) -> Result<Option<ProjectSetup>> {
+        let own = self
+            .project_setup_events(session_id, "project_setup_in_force")
+            .into_iter()
+            .rev()
+            .filter_map(|mut payload| serde_json::from_value(payload["setup"].take()).ok())
+            .find(|setup: &ProjectSetup| setup.subproject == subproject);
+        if own.is_some() {
+            return Ok(own);
+        }
+        let Some(session) = self.read_session(session_id)? else {
+            return Ok(None);
+        };
+        Ok(store
+            .saved(&session.repository_id)?
+            .into_iter()
+            .find(|setup| setup.subproject == subproject))
+    }
+
+    /// One finished run of a setup's command, for this session. Call
+    /// [`crate::project_setup::record_setup_run`], which also keeps it for the
+    /// project when the command is saved.
+    pub(crate) fn append_setup_run(
+        &self,
+        session_id: &str,
+        check: &CheckId,
+        passed: bool,
+        full_ms: Option<u64>,
+    ) -> Result<()> {
+        let payload = serde_json::json!({ "check": check, "passed": passed, "fullMs": full_ms });
+        self.append_session_event(session_id, "project_setup_run", &payload.to_string())
+    }
+
+    /// What this session and the project know about a command.
+    pub fn setup_history(
+        &self,
+        session_id: &str,
+        store: &SetupStore,
+        check: &CheckId,
+    ) -> Result<CommandHistory> {
+        let mut history = match self.read_session(session_id)? {
+            Some(session) => store.history(&session.repository_id, check)?,
+            None => CommandHistory::default(),
+        };
+        for payload in self.project_setup_events(session_id, "project_setup_run") {
+            if CheckId::deserialize(&payload["check"]).is_ok_and(|ran| ran == *check) {
+                history.add(payload["passed"] == true, payload["fullMs"].as_u64());
+            }
+        }
+        Ok(history)
+    }
+
+    /// The payloads of one kind of setup event, oldest first. Only the lines
+    /// that name it are parsed.
+    fn project_setup_events(&self, session_id: &str, event_type: &str) -> Vec<serde_json::Value> {
+        let Ok(content) = fs::read_to_string(self.session_log_path(session_id)) else {
+            return Vec::new();
+        };
+        content
+            .lines()
+            .filter(|line| line.contains(event_type))
+            .filter_map(|line| parse_event(line, 0))
+            .filter(|event| event.event_type == event_type)
+            .map(|event| event.payload)
+            .collect()
     }
 
     /// Records one skill selection in the session log (proposal §5.8).

@@ -12,6 +12,7 @@ use crate::config::ConfigOverlay;
 use crate::error::{ClientError, Result};
 use crate::hash::{create_id, now_millis, repository_id_for_root};
 use crate::path_policy::PathPolicy;
+use crate::project_setup::{CommandOrigin, RunsIn, SetupCommand, SetupPart};
 use crate::repository_map::{RepositoryMap, RootOverride};
 use crate::session::{CommandSessionApproval, SessionStore};
 use crate::session_approval::RepositoryState;
@@ -427,6 +428,45 @@ impl ValidationOrchestrator {
         )
     }
 
+    /// Proposes a command of a project's setup (spec 122 requirement 17).
+    /// `command` is `setup.command`, with the tests filled in for related
+    /// tests. The setup only adds what the card says, where the command comes
+    /// from and that it runs in Docker: whether it asks, runs or is blocked is
+    /// the policy's answer to the text, as for any other command.
+    pub fn propose_setup_command(
+        &self,
+        repository_root: impl AsRef<Path>,
+        working_directory: impl AsRef<Path>,
+        command: &str,
+        setup: &SetupCommand,
+    ) -> Result<CommandProposal> {
+        let from = match setup.origin {
+            CommandOrigin::Suggested => {
+                "Suggested by the model, not found in the project".to_string()
+            }
+            CommandOrigin::User => "From the project setup you wrote".to_string(),
+            CommandOrigin::Declared | CommandOrigin::Combined => {
+                format!("From {}", setup.sources.join(" and "))
+            }
+        };
+        let runs_in = match &setup.runs_in {
+            RunsIn::Mac => None,
+            RunsIn::Docker { service: None } => Some("Runs in Docker".to_string()),
+            RunsIn::Docker {
+                service: Some(service),
+            } => Some(format!("Runs in Docker, in the service `{service}`")),
+        };
+        self.store_proposal_with_reason(
+            repository_root,
+            working_directory,
+            command,
+            &from,
+            matches!(setup.part, SetupPart::Check | SetupPart::RelatedTests),
+            Vec::new(),
+            runs_in,
+        )
+    }
+
     /// `detected` marks a proposal from [`Self::propose_detected_validations`],
     /// whose purpose is `Check` whatever its text.
     fn store_proposal(
@@ -437,6 +477,30 @@ impl ValidationOrchestrator {
         reason: &str,
         detected: bool,
         extra_causes: Vec<ApprovalCause>,
+    ) -> Result<CommandProposal> {
+        self.store_proposal_with_reason(
+            repository_root,
+            working_directory,
+            command,
+            reason,
+            detected,
+            extra_causes,
+            None,
+        )
+    }
+
+    /// [`Self::store_proposal`] with a last line for the card that is no cause:
+    /// it explains the command and has no part in the decision.
+    #[allow(clippy::too_many_arguments)] // `store_proposal` and one more.
+    fn store_proposal_with_reason(
+        &self,
+        repository_root: impl AsRef<Path>,
+        working_directory: impl AsRef<Path>,
+        command: &str,
+        reason: &str,
+        detected: bool,
+        extra_causes: Vec<ApprovalCause>,
+        explanation: Option<String>,
     ) -> Result<CommandProposal> {
         let classification =
             self.classify_command_at(&repository_root, &working_directory, command);
@@ -457,6 +521,7 @@ impl ValidationOrchestrator {
             proposal.reasons.push(cause.plain_words());
             proposal.causes.push(cause);
         }
+        proposal.reasons.extend(explanation);
         self.command_store.save_proposal(&proposal)?;
         self.audit_log.record(
             "command_proposal_stored",

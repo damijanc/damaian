@@ -55,6 +55,8 @@ pub mod popular_skills;
 pub mod pre_task_tree;
 pub mod process_registry;
 pub mod profile;
+pub mod project_facts;
+pub mod project_setup;
 pub mod protected_paths;
 pub mod provenance;
 pub mod provider_capabilities;
@@ -290,6 +292,13 @@ pub use profile::{
     ProfileCapabilities, ProfileId, ProfileImport, ProfileImportReview, ProfileSelection,
     custom_profile_ids, export_profile, import_profile, profile_import_base, review_profile_import,
     review_profile_rejections, select_profile, split_profile_keys,
+};
+pub use project_facts::{FactKind, ProjectFact, ProjectFacts, collect_facts};
+pub use project_setup::{
+    CheckKind, CommandHistory, CommandOrigin, ProjectSetup, RunsIn, SETUP_COMMAND_MAX_CHARS,
+    SETUP_MAX_COMMANDS, SETUP_MAX_NOTES, SETUP_NOTE_MAX_CHARS, SetupChange, SetupCommand,
+    SetupPart, SetupStore, TESTS_PLACEHOLDER, changed_sources, check_setup, recheck_sources,
+    record_setup_run, remember_declared_setup, save_setup, verify_sources,
 };
 pub use protected_paths::{
     PROTECTED_PATH_PROMPT_PHRASES, ProtectedPath, ProtectedPathAction, ProtectedPathError,
