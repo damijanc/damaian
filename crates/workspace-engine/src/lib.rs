@@ -6,6 +6,7 @@ pub mod chat;
 pub mod chat_commands;
 pub mod checkpoint;
 pub mod clarification;
+pub mod code_notes;
 pub mod command_parse;
 pub mod command_policy;
 pub mod command_purpose;
@@ -123,6 +124,11 @@ pub use clarification::{
     ANSWER_MAX_CHARS, AskUserInput, MAX_QUESTIONS_PER_TURN_CEILING, OPTION_MAX_CHARS, OPTIONS_MAX,
     OPTIONS_MIN, PendingDecision, PendingQuestionRef, QUESTION_MAX_CHARS, QuestionState,
     validate_answer,
+};
+pub use code_notes::{
+    CodeNote, CodeNoteStore, NewNote, NoteCheck, NoteError, NotePlace, NoteRefusal, NoteRepository,
+    NoteResult, NoteStep, OpenRepositories, PlaceProtection, PlaceState, ProtectionRules,
+    StoredNote, UndoOutcome, check_place,
 };
 pub use command_policy::{
     ApprovalCause, CommandClassification, CommandPolicy, CommandRisk, PROJECT_MANIFESTS,

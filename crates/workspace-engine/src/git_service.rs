@@ -7,7 +7,7 @@ use crate::worktree_access::WorktreeRefusal;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1485,6 +1485,18 @@ impl GitService {
             &["rev-parse", "--is-shallow-repository"],
         )?
         .is_some_and(|value| value == "true"))
+    }
+
+    /// The top level of the work tree that `root_path` is in, or `None` when it
+    /// is in none. Not audited, like the identity lookups around it.
+    pub fn top_level(&self, root_path: impl AsRef<Path>) -> Result<Option<PathBuf>> {
+        Ok(git_line(root_path.as_ref(), &["rev-parse", "--show-toplevel"])?.map(PathBuf::from))
+    }
+
+    /// The policy this service filters by, for a reader that must judge paths by
+    /// the same one (spec 124).
+    pub(crate) fn path_policy(&self) -> &PathPolicy {
+        &self.path_policy
     }
 
     /// The configured `origin` URL, if there is one. Tier 2 of spec 28 §5.2's

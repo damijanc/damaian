@@ -1,6 +1,6 @@
 # Feature Spec: A Memory for How the Code Works
 
-Status: Not started (specified 2026-12-27 as a folder spec; design approved by the owner on 2026-12-27; tasks.md has eight tasks)
+Status: In progress (specified and approved by the owner 2026-12-27, started 2026-12-28; Tasks 1 and 2 of the eight in [tasks.md](tasks.md) are done)
 Order: 124 of 124
 Plan: none yet. It came from the owner's need to follow a feature through several
 projects ([#122 context §4](../122_project_setup/context.md)).
@@ -205,8 +205,8 @@ and nothing can be listed, edited or deleted in the app.
     mode.
 27. **Protected later means not used.** When a place becomes restricted or ignored,
     the whole note is left out until that changes. The restrictions of a single
-    session (spec 27) count too. For a repository that is not open, the result of
-    the last check counts.
+    session (spec 27) count too, in that session only. For a repository that is not
+    open, the result of the last check counts.
 28. **Texts are redacted again on the way out,** to the model and to the page.
 
 ## 5. Design

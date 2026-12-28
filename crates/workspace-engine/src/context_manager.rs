@@ -2890,7 +2890,7 @@ fn build_manifest(
 /// than "everything under `src`". The directory entry itself is admitted too,
 /// so `list_directory` can show the directory the user selected rather than
 /// refusing the only listing that is entirely inside the restriction.
-fn restriction_admits(path: &str, selected: &str) -> bool {
+pub(crate) fn restriction_admits(path: &str, selected: &str) -> bool {
     selected.is_empty()
         || path == selected
         || (selected.ends_with('/')

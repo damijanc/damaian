@@ -1013,7 +1013,7 @@ pub fn is_instruction_shaped(statement: &str) -> bool {
 /// The same ignore rule set the store uses: configured patterns at the root
 /// plus every per-directory `.gitignore` from the root down to the file's
 /// directory. Kept here so the proposal gate and the store cannot drift.
-fn is_ignored_in_repository(
+pub(crate) fn is_ignored_in_repository(
     root: &Path,
     configured_patterns: &[String],
     relative_path: &str,

@@ -1,7 +1,7 @@
 # Spec 124 tasks
 
 **Planned:** 2026-12-27
-**Started:** not started
+**Started:** 2026-12-28
 
 Implementation plan for [`proposal.md`](proposal.md), whose design the owner
 approved on 2026-12-27.
@@ -81,8 +81,8 @@ the task named.
 
 | Task | State | Durable result |
 |---|---|---|
-| 1 · The note and its store (req 1, 2, 4, 9, 15, 18, 24, 28) | Not started | |
-| 2 · Places: which repository, and still the same? (req 3, 12, 19, 20, 27) | Not started | |
+| 1 · The note and its store (req 1, 2, 4, 9, 15, 18, 24, 28) | Done 2026-12-28 (CI pending) | **Landed:** `code_notes.rs` with the types, limits and `CodeNoteStore`, and 40 tests in `tests/code_notes.rs`. Nothing uses the store yet. One lock (`notes/.lock`) covers the whole folder, since the limit of 200 counts across files. Links are never followed, neither a file nor a folder. **Checks passed locally:** the task's two test groups and the `shared_file`, secret and audit tests (242); clippy for `workspace-engine`; `cargo check` for `desktop-shell` and `damaian-cli`; the fast checks; `specs:check`. The workspace checks are left to CI. **Deviations:** (1) `update` refuses a note the user edited (`NoteError::EditedByUser`), checked under the lock, so an edit made during a task is never overwritten. A new method, `correct`, replaces it: Task 3 uses it for `user_corrected`. `undo` gives `ChangedSince` for such a note, since no version holds the edit. `hold` accepts only an edited note. (2) After an undo the old version number returns, and the next change takes a new one (`lastVersion` in the head). So an old Undo button never takes back a later change. (3) When older versions exist no more, `undo` gives `NothingToUndo` and does not remove the note. (4) `NoteRefusal::Empty` is new. What a step hands on, an outside place and a question may have 300 characters each; more than five questions is `TooLong`. (5) An edit that changes no text, such as other line ends, does not count as the user's. (6) A held file that cannot be read is an entry of its own in `list`. **For later tasks:** `CodeNote::checked_at_ms` is the latest check of a step, so the caller sets `NoteStep::checked_at_ms`. The store does not check line numbers or paths, also not in a head edited by hand: Task 2 must refuse `..` and absolute paths in `locate`. Task 2 also needs a way to store `protected` and a new check without a new version. A note with only outside places belongs to no repository, so no project would show it: Task 3 should refuse it. `RepositoryFull` does not name the repository, which Task 5's line needs. Returned texts are redacted, so a kept step with a planted key is saved with its placeholder. `delete` refuses an unreadable file; Task 7 offers Finder for those. Settings needs a way to write the user's texts without a new `bodyHash` (D14). Deleting a file by hand leaves its `versions/` and `held/` files behind, which Task 7 or 8 should clean up or mention. |
+| 2 · Places: which repository, and still the same? (req 3, 12, 19, 20, 27) | Done 2026-12-28 (CI pending) | **Landed:** `OpenRepositories`, `check_place`, `PlaceState` and `CodeNoteStore::record_check` in `code_notes.rs`, `GitService::top_level`, and 25 tests, most of them with real Git repositories. Nothing uses it yet. **Checks passed locally:** the task's test group (88); clippy for `workspace-engine`; `cargo check` for `desktop-shell` and `damaian-cli`; the fast checks; `specs:check`. The workspace checks are left to CI. **Deviations:** (1) Protection has an interface of its own, which the task did not name. `withholds(note, rules)` says whether to leave a note out, and `protections(note, rules)` gives what to store. `ProtectionRules` brings the ignore patterns and the session's paths; the restricted patterns come from the `GitService`. (2) A session's restriction withholds a note in that session and is never stored. Otherwise it would hide the note in other sessions while that repository is closed. (3) `locate` also gives `None` when a link leads out of the opened folder; `check_place` then says `Missing`. A file that is gone still has a path. (4) `record_check` stores the protection in the held and the kept versions too, so Undo does not bring back an old answer. It works on a note the user edited, and the edit stays theirs. A new audit event, `code_note_protection_changed`, is written only when a protection changed. (5) The keys are kept in the process, not in the object, because the shell makes an engine for each request. They are kept by path and by the folder's number on the disk, so another repository at the same path does not get the old key. (6) `is_ignored_in_repository` and `restriction_admits` are now visible inside the crate. **For later tasks:** `place` refuses a restricted file but not an ignored one, and does not know the session's paths: Task 3 must ask `withholds` before it saves. It must also ask it for a held version, which is a note of its own. Pass the session's paths through `ContextManager::normalise_restriction` first. Hold an `OpenRepositories` for one request only, since the map can change. `check_place` gives where the lines are now, and the stored numbers stay. `record_check` gives a conflict for another version or a step that does not exist. `withholds` has no deadline, since a note must not be shown unjudged; it reads the `.gitignore` files again for each place, and with several clones also the file, so Task 4 should measure it with many notes. Looking for moved lines hashes one window for each line of the file, which was not timed on a very large one. When Git fails, a repository is known by its path alone. A repository that gets its first commit while Damaian runs keeps its old key until a restart. Its own notes are still found, but not from another clone. A worktree inside an opened parent is not a subproject (#122), so a file there counts as the parent's own. |
 | 3 · The model saves and opens notes (req 5–9, 11–13, 15–17, 21, 25, 26) | Not started | |
 | 4 · The index in the context (req 10, 14, 25–28) | Not started | |
 | 5 · The conversation shows it, with Undo (req 6, 14, 17, 18) | Not started | |
@@ -131,23 +131,23 @@ A file is a JSON head between two `---` lines (with `"schema": 1`, dates,
 repositories, places, and `bodyHash`), and a Markdown body: `# title`, the summary,
 `## 1` and so on for the steps, `## Open questions`.
 
-- [ ] Tests for the file: a note survives writing and reading; a text edited by hand
+- [x] Tests for the file: a note survives writing and reading; a text edited by hand
       is read, and `edited_by_user` is true (D14); a removed step, a broken head or an
       unknown schema gives `Unreadable`, and no write touches that file; a file deleted
       by hand is gone from the next `list`; the folder is `0700`.
-- [ ] Tests for what is refused: a planted key in each text field; an instruction as
+- [x] Tests for what is refused: a planted key in each text field; an instruction as
       the **second** sentence of the summary (`is_instruction_shaped` for each
       sentence and line); 121 characters in a title, 501 in a summary, 301 in a step; no
       step, and 21; the 201st note of one repository. Nothing is cut short, and
       nothing is written.
-- [ ] Tests for changes: an update raises `version` and keeps the last five; `undo`
+- [x] Tests for changes: an update raises `version` and keeps the last five; `undo`
       restores the previous one, or removes a first version; `undo` with an older
       `expected_version` changes nothing and gives `ChangedSince`; `delete` also
       removes versions and the held one.
-- [ ] Two processes update one note at the same time: one wins, the other gets a
+- [x] Two processes update one note at the same time: one wins, the other gets a
       conflict, and no file is half written. Use `shared_file::CrossProcessLock` and
       `write_replacing`.
-- [ ] Implement it. Every text the store returns has passed `SecretScanner::redact`.
+- [x] Implement it. Every text the store returns has passed `SecretScanner::redact`.
 
 Checks: `cargo nextest run -p workspace-engine -E 'binary(code_notes) + binary(memory)'`.
 
@@ -171,23 +171,23 @@ pub enum PlaceState { Unchanged { start: u32, end: u32 }, Changed, Missing, NotC
 pub fn check_place(place: &NotePlace, repositories: &OpenRepositories, deadline: Option<Instant>) -> PlaceState;
 ```
 
-- [ ] Tests for `place`, with real Git repositories in temporary folders: a file in a
+- [x] Tests for `place`, with real Git repositories in temporary folders: a file in a
       subproject gets that repository's key; a file of a parent without Git gets the
       parent's path key; the opened folder inside a repository gives a path from the
       top level; 41 lines, line 0 and lines past the end are refused.
-- [ ] Tests for `locate`: the parent renamed; one repository opened by itself; a
+- [x] Tests for `locate`: the parent renamed; one repository opened by itself; a
       worktree of it; a repository that got its first commit since (D12); two clones in
       one folder, where the one with unchanged lines is taken, else the first by path;
       a repository that is not open.
-- [ ] Tests for `check_place`: twenty lines added above; one named line edited; only
+- [x] Tests for `check_place`: twenty lines added above; one named line edited; only
       white space at a line end changed; the file deleted; the file replaced by a
       symbolic link that leads outside; the same lines twice, where the place nearest to
       the old one is taken; a place without a letter or digit in it is refused by
       `place`, since it would be found anywhere.
-- [ ] Tests for protection: a path that is now restricted, ignored or excluded for this
+- [x] Tests for protection: a path that is now restricted, ignored or excluded for this
       session withholds the whole note; `protected` is stored, and still withholds it
       when that repository is not open; it is cleared when the path is allowed again.
-- [ ] Implement it. Paths go through `PathPolicy`. No Git call is made while the store
+- [x] Implement it. Paths go through `PathPolicy`. No Git call is made while the store
       is empty; count the calls in a test.
 
 Checks: `cargo nextest run -p workspace-engine -E 'binary(code_notes) + test(/project_key|identity/)'`.
