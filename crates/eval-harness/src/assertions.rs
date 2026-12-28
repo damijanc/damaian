@@ -178,6 +178,20 @@ pub fn evaluate(
             );
         }
 
+        if let Some(wanted) = &asserts.follow_up_request_contains {
+            let request = run.follow_up_request.as_deref().unwrap_or_default();
+            let missing: Vec<&String> = wanted
+                .iter()
+                .filter(|needle| !request.contains(needle.as_str()))
+                .collect();
+            push(
+                "follow_up_request_contains",
+                missing.is_empty(),
+                format!("{wanted:?}"),
+                format!("missing: {missing:?}"),
+            );
+        }
+
         let compacted = run.compacted_request.as_deref().unwrap_or_default();
         if let Some(wanted) = &asserts.compacted_request_contains {
             let missing: Vec<&String> = wanted

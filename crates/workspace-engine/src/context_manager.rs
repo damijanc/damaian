@@ -296,6 +296,8 @@ pub enum ContextKind {
     Pinned,
     /// Text of a page `fetch_url` retrieved (spec 51 §5.4).
     ExternalReference,
+    /// One line for each note about how the code works (spec 124 requirement 10).
+    CodeNoteIndex,
     /// A remembered statement (spec 30 §5.2).
     Memory,
     /// A command the user ran from the chat with **Play** (spec 123).
@@ -319,6 +321,7 @@ impl ContextKind {
             Self::PlanState => "plan_state",
             Self::Pinned => "pinned",
             Self::ExternalReference => "external_reference",
+            Self::CodeNoteIndex => "code_note_index",
             Self::Memory => "memory",
             Self::CommandRun => "command_run",
         }
@@ -347,7 +350,7 @@ impl ContextKind {
             Self::RetrievedFile => ContextCategory::SearchResults,
             Self::ExplicitFile => ContextCategory::FileRanges,
             Self::ExternalReference => ContextCategory::ExternalReference,
-            Self::Memory => ContextCategory::Memory,
+            Self::CodeNoteIndex | Self::Memory => ContextCategory::Memory,
         }
     }
 }
@@ -506,7 +509,8 @@ pub enum ExclusionReason {
     Missing,
     /// A memory recalled at assembly was deleted, expired, superseded, or had
     /// its evidence withdrawn before the request was sent (spec 30 §5.6). The
-    /// item and its `memory` manifest row are both dropped.
+    /// item and its `memory` manifest row are both dropped. Also the index of
+    /// notes, when one of them may not be used any more (spec 124).
     MemoryNoLongerActive,
 }
 
@@ -869,7 +873,7 @@ impl PreparedContext {
             .items
             .iter()
             .enumerate()
-            .filter(|(_, item)| item.category == ContextCategory::Memory)
+            .filter(|(_, item)| item.kind == ContextKind::Memory)
             .nth(position)
             .map(|(index, _)| index)
             .ok_or_else(|| {
@@ -882,6 +886,16 @@ impl PreparedContext {
             ExclusionReason::MemoryNoLongerActive,
             detail,
         )))
+    }
+
+    /// Drops the index of notes when one of them may no longer be used
+    /// (spec 124 requirement 27).
+    pub(crate) fn remove_code_note_index(&mut self, detail: String) -> Option<ExclusionRecord> {
+        let index = self
+            .items
+            .iter()
+            .position(|item| item.kind == ContextKind::CodeNoteIndex)?;
+        Some(self.remove_item(index, ExclusionReason::MemoryNoLongerActive, detail))
     }
 
     /// The one removal path. Callers decide the reason and the detail; the
@@ -906,10 +920,10 @@ impl PreparedContext {
         // are 1:1 with those items in item order (C14), so the ref for this
         // index is the count of `Memory` items before it. Leaving it behind
         // would show a statement the request no longer carries.
-        if category == ContextCategory::Memory {
+        if item.kind == ContextKind::Memory {
             let position = self.items[..index]
                 .iter()
-                .filter(|item| item.category == ContextCategory::Memory)
+                .filter(|item| item.kind == ContextKind::Memory)
                 .count();
             if position < self.manifest.memory.len() {
                 self.manifest.memory.remove(position);
@@ -1639,6 +1653,19 @@ impl ContextManager {
         skill: Option<&crate::skills::SelectedSkill>,
         project_setups: &[String],
     ) -> Result<ContextPlan> {
+        self.build_context_for_turn(request, skill, project_setups, None)
+    }
+
+    /// [`Self::build_context_with_setups`] with the index of the notes about how
+    /// the code works (spec 124), for a turn of the user. It stands before the
+    /// recalled entries and is dropped as a whole when there is no room.
+    pub fn build_context_for_turn(
+        &self,
+        request: ContextRequest<'_>,
+        skill: Option<&crate::skills::SelectedSkill>,
+        project_setups: &[String],
+        code_note_index: Option<&str>,
+    ) -> Result<ContextPlan> {
         let ContextRequest {
             repository_root,
             repository_id,
@@ -2009,6 +2036,22 @@ impl ContextManager {
             push_text(
                 &mut pending,
                 external_reference_item(&self.scanner, reference),
+            );
+        }
+
+        // Before the recalled entries, so it has the first claim on what their
+        // category may take (spec 124 §5).
+        if let Some(index) = code_note_index {
+            push_text(
+                &mut pending,
+                add_text(
+                    &self.scanner,
+                    ContextKind::CodeNoteIndex,
+                    None,
+                    None,
+                    None,
+                    index,
+                ),
             );
         }
 
@@ -3345,6 +3388,7 @@ mod tests {
             (ContextKind::PlanState, "plan_state"),
             (ContextKind::Pinned, "pinned"),
             (ContextKind::ExternalReference, "external_reference"),
+            (ContextKind::CodeNoteIndex, "code_note_index"),
             (ContextKind::Memory, "memory"),
             (ContextKind::CommandRun, "command_run"),
         ] {
@@ -4271,6 +4315,91 @@ mod tests {
                 .expect("a missing row is not an error")
                 .is_none()
         );
+
+        fs::remove_dir_all(repo).unwrap();
+    }
+
+    const CODE_NOTE_INDEX: &str = "[n_1] How a price gets to the shop · shop";
+
+    fn assemble_with_index(
+        engine: &crate::workspace_engine::WorkspaceEngine,
+        repo: &Path,
+        memory: &[RecalledMemory],
+        limit: usize,
+    ) -> ContextPlan {
+        engine
+            .context_manager
+            .build_context_for_turn(
+                ContextRequest {
+                    repository_root: repo,
+                    repository_id: "repo_memory",
+                    task_id: "task_memory",
+                    prompt: "Review the Docker setup",
+                    index: None,
+                    explicit_paths: &[],
+                    limit,
+                    window: None,
+                    hook_context: &[],
+                    plan: None,
+                    pinned: &[],
+                    restriction: None,
+                    conversation_summary: None,
+                    external_references: &[],
+                    memory,
+                    command_runs: &[],
+                },
+                None,
+                &[],
+                Some(CODE_NOTE_INDEX),
+            )
+            .expect("the assembly should succeed")
+    }
+
+    #[test]
+    fn the_index_of_notes_stands_before_the_recalled_entries_and_is_not_one() {
+        let (engine, repo) = memory_repo("note-index", |_| {});
+        let entries = [
+            user_confirmed("mem_first", MEMORY_STATEMENT),
+            user_confirmed("mem_second", SECOND_STATEMENT),
+        ];
+        let limit = engine.config.context_token_budget();
+        let plan = assemble_with_index(&engine, &repo, &entries, limit);
+        let kinds: Vec<ContextKind> = plan
+            .items
+            .iter()
+            .filter(|item| item.category == ContextCategory::Memory)
+            .map(|item| item.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ContextKind::CodeNoteIndex,
+                ContextKind::Memory,
+                ContextKind::Memory
+            ]
+        );
+        assert!(rendered(&plan).contains(CODE_NOTE_INDEX));
+
+        // The rows of the entries are found by their position among the entries.
+        let left = |prepared: &PreparedContext| -> Vec<String> {
+            let rows = &prepared.manifest.memory;
+            rows.iter().map(|row| row.entry_id.clone()).collect()
+        };
+        let position = plan.items.len() - 3;
+        let mut without_index = PreparedContext::from_plan(&plan);
+        without_index.remove_optional(position).unwrap();
+        assert_eq!(left(&without_index), ["mem_first", "mem_second"]);
+        let mut without_first = PreparedContext::from_plan(&plan);
+        without_first.remove_optional(position + 1).unwrap();
+        assert_eq!(left(&without_first), ["mem_second"]);
+        let mut dropped = PreparedContext::from_plan(&plan);
+        dropped
+            .remove_memory("mem_first", "deleted".to_string())
+            .unwrap();
+        assert_eq!(left(&dropped), ["mem_second"]);
+        let text: String = dropped.items.into_iter().map(|item| item.content).collect();
+        assert!(text.contains(CODE_NOTE_INDEX) && text.contains(SECOND_STATEMENT));
+        assert!(!text.contains(MEMORY_STATEMENT));
 
         fs::remove_dir_all(repo).unwrap();
     }

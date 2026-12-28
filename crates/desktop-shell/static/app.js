@@ -4286,6 +4286,12 @@ const CONTEXT_CATEGORY_LABELS = {
   memory: "Memory",
 };
 
+// Items without a path that have a name of their own in the panel.
+const CONTEXT_KIND_LABELS = {
+  user_prompt: "Your message",
+  code_note_index: "Notes about the code",
+};
+
 const CONTEXT_REASON_LABELS = {
   restricted_path: "restricted path",
   secret_bearing: "contains a secret",
@@ -4591,7 +4597,7 @@ function renderMemoryItems(list, manifest) {
   const references = manifest.memory || [];
   const indices = [];
   (manifest.included || []).forEach((item, index) => {
-    if (item.category === "memory") indices.push(index);
+    if (item.kind === "memory") indices.push(index);
   });
   const display = memoryDisplayFor(manifest);
   references.forEach((reference, position) => {
@@ -4656,12 +4662,15 @@ function contextCategoryRow(manifest, category) {
   tokens.textContent = `${formatContextTokens(usage?.used ?? 0)} tokens`;
   const count = document.createElement("span");
   count.className = "context-category-count";
-  // Memory is counted in entries, matching what the panel lists below it;
-  // every other category is a list of context items.
+  // Memory is counted in entries, matching what the panel lists below it, with
+  // the index of notes as one; every other category is a list of context items.
+  const plainItems = category === "memory" ? items.filter((item) => item.kind !== "memory") : items;
   const countValue =
-    category === "memory" ? (manifest.memory || []).length : (usage?.items ?? items.length);
-  const countNoun = category === "memory" ? "entry" : "item";
-  count.textContent = `${countValue} ${countNoun}${countValue === 1 ? "" : "s"}`;
+    category === "memory"
+      ? plainItems.length + (manifest.memory || []).length
+      : (usage?.items ?? items.length);
+  const [one, many] = category === "memory" ? ["entry", "entries"] : ["item", "items"];
+  count.textContent = `${countValue} ${countValue === 1 ? one : many}`;
   summary.append(label, tokens, count);
   if (category === "required") {
     const locked = document.createElement("span");
@@ -4692,13 +4701,7 @@ function contextCategoryRow(manifest, category) {
 
   const list = document.createElement("div");
   list.className = "context-items";
-  if (category === "memory") {
-    ensureMemoryDisplay(manifest);
-    renderMemoryItems(list, manifest);
-    details.append(list);
-    return details;
-  }
-  items.forEach((item) => {
+  plainItems.forEach((item) => {
     const row = document.createElement("div");
     row.className = "context-item";
     if (item.path) {
@@ -4711,7 +4714,7 @@ function contextCategoryRow(manifest, category) {
       row.append(name);
     } else {
       const name = document.createElement("span");
-      name.textContent = item.kind === "user_prompt" ? "Your message" : item.kind || category;
+      name.textContent = CONTEXT_KIND_LABELS[item.kind] || item.kind || category;
       row.append(name);
     }
     const meta = document.createElement("span");
@@ -4746,6 +4749,10 @@ function contextCategoryRow(manifest, category) {
     }
     list.append(row);
   });
+  if (category === "memory") {
+    ensureMemoryDisplay(manifest);
+    renderMemoryItems(list, manifest);
+  }
   details.append(list);
   return details;
 }

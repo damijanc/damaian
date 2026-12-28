@@ -1,6 +1,6 @@
 # Feature Spec: A Memory for How the Code Works
 
-Status: In progress (specified and approved by the owner 2026-12-27, started 2026-12-28; Tasks 1 to 3 of the eight in [tasks.md](tasks.md) are done)
+Status: In progress (specified and approved by the owner 2026-12-27, started 2026-12-28; Tasks 1 to 4 of the eight in [tasks.md](tasks.md) are done)
 Order: 124 of 124
 Plan: none yet. It came from the owner's need to follow a feature through several
 projects ([#122 context §4](../122_project_setup/context.md)).

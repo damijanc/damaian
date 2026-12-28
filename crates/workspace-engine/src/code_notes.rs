@@ -29,7 +29,7 @@ use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 pub const NOTE_TITLE_MAX_CHARS: usize = 120;
 pub const NOTE_SUMMARY_MAX_CHARS: usize = 500;
@@ -280,6 +280,14 @@ impl CodeNoteStore {
             }
         }
         Ok(notes)
+    }
+
+    /// The ids of the notes, without reading one.
+    pub fn ids(&self) -> NoteResult<Vec<String>> {
+        self.refuse_linked_root()?;
+        let files = self.note_files()?;
+        let ids = files.iter().map(|file| file.trim_end_matches(".md"));
+        Ok(ids.filter(|id| is_note_id(id)).map(String::from).collect())
     }
 
     /// `None` when there is no such note.
@@ -961,7 +969,7 @@ fn holds_instruction(text: &str) -> bool {
     })
 }
 
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -1559,9 +1567,14 @@ impl OpenRepositories {
         match located {
             Located::File {
                 named, resolved, ..
-            } => Some([named, resolved].into_iter().any(|path| {
-                is_restricted(path) || is_ignored_in_repository(&self.root, ignore_patterns, path)
-            })),
+            } => {
+                let is_protected = |path: &String| {
+                    is_restricted(path)
+                        || is_ignored_in_repository(&self.root, ignore_patterns, path)
+                };
+                // Without a link the two are the same, and asking costs reads.
+                Some(is_protected(named) || (resolved != named && is_protected(resolved)))
+            }
             // Its `.gitignore` files could be outside the folder too.
             Located::LeadsOutside { named } => is_restricted(named).then_some(true),
         }
@@ -1700,6 +1713,25 @@ pub fn check_place(
     repositories: &OpenRepositories,
     deadline: Option<Instant>,
 ) -> PlaceState {
+    check_copies(place, repositories, deadline, copy_state)
+}
+
+/// [`check_place`] for the index of the context, which is made for each message:
+/// an earlier state counts while the file has the same size and time.
+pub(crate) fn check_place_again(
+    place: &NotePlace,
+    repositories: &OpenRepositories,
+    deadline: Option<Instant>,
+) -> PlaceState {
+    check_copies(place, repositories, deadline, known_copy_state)
+}
+
+fn check_copies(
+    place: &NotePlace,
+    repositories: &OpenRepositories,
+    deadline: Option<Instant>,
+    copy_state: impl Fn(&NotePlace, &Located, Option<Instant>) -> PlaceState,
+) -> PlaceState {
     if matches!(place, NotePlace::Outside { .. }) {
         return PlaceState::NotChecked;
     }
@@ -1714,6 +1746,51 @@ pub fn check_place(
         }
     }
     first.unwrap_or(PlaceState::NotChecked)
+}
+
+/// The file, the lines and their hash.
+type CheckedLines = (PathBuf, u32, u32, String);
+type FileStamp = (u64, SystemTime);
+
+static KNOWN_STATES: OnceLock<Mutex<HashMap<CheckedLines, (FileStamp, PlaceState)>>> =
+    OnceLock::new();
+/// More than the 200 notes of one repository with 20 steps each. Beyond it, all
+/// are forgotten and found again.
+const KNOWN_STATES_MAX: usize = 10_000;
+
+fn known_copy_state(place: &NotePlace, copy: &Located, deadline: Option<Instant>) -> PlaceState {
+    let (
+        NotePlace::Lines {
+            start, end, hash, ..
+        },
+        Located::File { path, .. },
+    ) = (place, copy)
+    else {
+        return copy_state(place, copy, deadline);
+    };
+    // Before the lines are read, so a change in between is seen the next time.
+    let stamp =
+        fs::symlink_metadata(path).and_then(|metadata| Ok((metadata.len(), metadata.modified()?)));
+    let Ok(stamp) = stamp else {
+        return copy_state(place, copy, deadline);
+    };
+    let key = (path.clone(), *start, *end, hash.clone());
+    let known = KNOWN_STATES.get_or_init(Mutex::default);
+    let lock = || known.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((seen, state)) = lock().get(&key)
+        && *seen == stamp
+    {
+        return *state;
+    }
+    let state = copy_state(place, copy, deadline);
+    if state != PlaceState::NotCheckedYet {
+        let mut known = lock();
+        if known.len() >= KNOWN_STATES_MAX {
+            known.clear();
+        }
+        known.insert(key, (stamp, state));
+    }
+    state
 }
 
 fn copy_state(place: &NotePlace, copy: &Located, deadline: Option<Instant>) -> PlaceState {

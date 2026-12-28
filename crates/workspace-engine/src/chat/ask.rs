@@ -482,7 +482,8 @@ impl ChatOrchestrator {
         };
         let sent_runs = crate::chat_commands::ended_run_ids(&command_runs);
         let project_setups = self.project_setup_texts(&session.id);
-        let mut context = self.context_manager.build_context_with_setups(
+        let code_note_index = self.code_note_index(repository_root, &session.id, prompt);
+        let mut context = self.context_manager.build_context_for_turn(
             ContextRequest {
                 repository_root,
                 repository_id: &index.repository_id,
@@ -503,6 +504,7 @@ impl ChatOrchestrator {
             },
             selected_skill.as_ref(),
             &project_setups,
+            code_note_index.as_deref(),
         )?;
         // Spec 30 §5.6: the world can change between assembly and the call.
         // This drops an entry that is no longer sendable and its manifest row,

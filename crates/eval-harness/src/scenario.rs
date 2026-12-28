@@ -358,6 +358,9 @@ pub struct Asserts {
     pub memory_absent: Option<Vec<String>>,
     /// Strings the audit log must contain, such as a refusal reason.
     pub memory_audit_contains: Option<Vec<String>>,
+    /// Strings that the first model request of the follow-up turn must contain,
+    /// such as what the index of notes says after a file has changed (spec 124).
+    pub follow_up_request_contains: Option<Vec<String>>,
     /// Exactly how many `memory_recalled` audit events the run wrote (spec 30
     /// Task 6). One per entry the model was actually sent, so a run that
     /// assembled a memory and then dropped it reads zero. Counted rather than
@@ -515,6 +518,9 @@ pub struct Scenario {
     /// scenario can measure what a later turn inherits. `None` is one turn, as
     /// every scenario before this one had.
     pub follow_up_prompt: Option<String>,
+    /// A file and its new content, written between the first turn and the
+    /// follow-up (spec 124). Needs a `follow_up_prompt`.
+    pub modify_before_follow_up: Option<(String, String)>,
     /// Messages written before the first ask (spec 55 §5.9).
     pub seed_conversation: Vec<SeedMessage>,
     /// Files written after the fixture's baseline commit, without committing
@@ -619,6 +625,8 @@ struct RawScenario {
     /// responses continue from where the first turn stopped.
     #[serde(default)]
     follow_up_prompt: Option<String>,
+    #[serde(default)]
+    modify_before_follow_up: Option<ModifyAfterProposal>,
     /// Messages written before the first ask, so a scenario can start with a
     /// conversation long enough to compact (spec 55 §5.9).
     #[serde(default)]
@@ -859,6 +867,13 @@ pub fn load(path: &Path) -> Result<Scenario> {
             )));
         }
     }
+    if raw.modify_before_follow_up.is_some() && raw.follow_up_prompt.is_none() {
+        return Err(ClientError::InvalidInput(format!(
+            "{}: modify_before_follow_up needs a follow_up_prompt",
+            path.display()
+        )));
+    }
+
     // A placeholder with nothing to substitute would reach the model as a
     // literal URL and fail as a parse error, which reads like an engine defect
     // rather than a scenario mistake. Refuse it at the boundary instead.
@@ -915,6 +930,9 @@ pub fn load(path: &Path) -> Result<Scenario> {
         user_present: raw.user_present,
         stub_pages,
         follow_up_prompt: raw.follow_up_prompt,
+        modify_before_follow_up: raw
+            .modify_before_follow_up
+            .map(|change| (change.path, change.content)),
         seed_conversation: raw.seed_conversation,
         seed_files: raw.seed_files,
         seed_memory: raw.seed_memory,

@@ -4,9 +4,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use workspace_engine::{
     AgentCommandProposal, AgentPatchProposal, CancelToken, ChatTurnOptions, ClientError, Config,
-    ConfigOverlay, ContextCategory, ContextDecision, CurlModelTransport, MemoryProposal,
-    MemoryScope, MemoryState, MemoryStore, MemoryStoreConfig, MemoryTarget, MockModelAdapter,
-    ModelAdapter, ModelProviderConfig, ModelRequest, ProcessRegistry, ProjectIdentity,
+    ConfigOverlay, ContextDecision, ContextKind, CurlModelTransport, MemoryProposal, MemoryScope,
+    MemoryState, MemoryStore, MemoryStoreConfig, MemoryTarget, MockModelAdapter, ModelAdapter,
+    ModelProviderConfig, ModelRequest, ModelRun, ProcessRegistry, ProjectIdentity,
     ProjectKeySource, ProposalOrigin, Result, RoundBudgetDecision, SecretScanner, SessionStore,
     SkillReviewDecision, SkillSource, Task, TaskExecutionBudget, TaskStatus, TaskTerminalOutcome,
     ToolCall, TurnProgress, TurnSink, UsageSource, UserConfirmation, VerificationEvent,
@@ -79,6 +79,9 @@ pub struct Run {
     /// check failed (spec 109 D10). `None` when no build failed. Deterministic
     /// tier only, like `answer_request`.
     pub build_failure_request: Option<String>,
+    /// The first model request of the follow-up turn, flattened (spec 124).
+    /// Deterministic tier only, like `answer_request`.
+    pub follow_up_request: Option<String>,
     /// The report the verification continuation produced, when the scenario
     /// asked for one (spec 23 Task 9). `None` for every other scenario.
     pub verification: Option<VerificationReport>,
@@ -333,7 +336,7 @@ pub fn run(scenario: &Scenario) -> Result<Run> {
         &materialized,
         &engine,
         &scanner,
-        &mut adapter,
+        &mut CopiesNoteId(&mut adapter),
         "deterministic",
         "mock",
         "mock",
@@ -351,6 +354,10 @@ pub fn run(scenario: &Scenario) -> Result<Run> {
     (run.compacted_request, run.compacted_system_prompt) = compacted_requests(&adapter.requests);
     run.pinned_state_unchanged = pinned_state_survived(&run.trace, &adapter.requests);
     run.request = adapter.requests.first().map(flattened_request);
+    run.follow_up_request = scenario.follow_up_prompt.as_deref().and_then(|prompt| {
+        let mut requests = adapter.requests.iter().map(flattened_request);
+        requests.find(|request| request.contains(prompt))
+    });
     run.system_prompt = adapter
         .requests
         .first()
@@ -520,6 +527,49 @@ fn compacted_requests(requests: &[ModelRequest]) -> (Option<String>, Option<Stri
 }
 
 /// One request's message contents, joined for substring assertions.
+/// What a scripted call writes for the id of the first note that the index in its
+/// context names (spec 124). The id is made during the run, so a script cannot
+/// hold it.
+const NOTE_ID_PLACEHOLDER: &str = "{{first_note_id}}";
+
+/// Fills in [`NOTE_ID_PLACEHOLDER`], as a model copies an id from its context.
+struct CopiesNoteId<'a>(&'a mut MockModelAdapter);
+
+impl ModelAdapter for CopiesNoteId<'_> {
+    fn stream_response(
+        &mut self,
+        request: &ModelRequest,
+        cancel: &CancelToken,
+        on_token: &mut dyn FnMut(&str),
+        on_wait: &mut dyn FnMut(u64),
+    ) -> Result<ModelRun> {
+        let mut run = self.0.stream_response(request, cancel, on_token, on_wait)?;
+        for call in &mut run.tool_calls {
+            if call.arguments_json.contains(NOTE_ID_PLACEHOLDER) {
+                let request = flattened_request(request);
+                let id = request
+                    .split_once("--- code_note_index ---")
+                    .and_then(|(_, index)| index.split_once("\n[")?.1.split_once(']'))
+                    .map_or("", |(id, _)| id);
+                call.arguments_json = call.arguments_json.replace(NOTE_ID_PLACEHOLDER, id);
+            }
+        }
+        Ok(run)
+    }
+
+    fn stream_response_with_reasoning(
+        &mut self,
+        request: &ModelRequest,
+        cancel: &CancelToken,
+        on_token: &mut dyn FnMut(&str),
+        on_wait: &mut dyn FnMut(u64),
+        _on_reasoning: &mut dyn FnMut(usize),
+    ) -> Result<ModelRun> {
+        // A scenario has no reasoning to report.
+        self.stream_response(request, cancel, on_token, on_wait)
+    }
+}
+
 fn flattened_request(request: &ModelRequest) -> String {
     request
         .messages
@@ -801,6 +851,7 @@ fn skip_if_blocked(scenario: &Scenario) -> Option<Run> {
         patch_proposal: None,
         apply_error: None,
         continuation_request: None,
+        follow_up_request: None,
         answer_request: None,
         plan_changes_request: None,
         build_failure_request: None,
@@ -1453,7 +1504,7 @@ fn drive(
                 .included
                 .iter()
                 .enumerate()
-                .filter(|(_, item)| item.category == ContextCategory::Memory)
+                .filter(|(_, item)| item.kind == ContextKind::Memory)
                 .nth(position)
                 .map(|(index, _)| index)
                 .ok_or_else(|| {
@@ -1645,6 +1696,11 @@ fn drive(
         && let Ok(first) = &outcome
     {
         let session_id = first.session.id.clone();
+        if let Some((path, content)) = &scenario.modify_before_follow_up {
+            let target = materialized.root.join(path);
+            std::fs::write(&target, content)
+                .map_err(|error| ClientError::Io(format!("{}: {error}", target.display())))?;
+        }
         let cancel = CancelToken::new();
         let mut on_follow_up_token = |_token: &str| {};
         let mut on_progress = |_event: TurnProgress| {};
@@ -2180,6 +2236,7 @@ fn drive(
         // Filled by `run` after the deterministic adapter's requests are
         // available; the live tier has no request record to read.
         continuation_request: None,
+        follow_up_request: None,
         answer_request: None,
         plan_changes_request: None,
         build_failure_request: None,

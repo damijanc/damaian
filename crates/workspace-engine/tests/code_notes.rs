@@ -1,6 +1,6 @@
 //! Spec 124: the note about how code works, its file and its store (Task 1), the
-//! places of its steps in real Git repositories (Task 2), and the two tools of the
-//! model, driven by a scripted one (Task 3).
+//! places of its steps in real Git repositories (Task 2), the two tools of the
+//! model, driven by a scripted one (Task 3), and the index in the context (Task 4).
 //!
 //! Every test writes to folders of its own below the system's temporary folder.
 
@@ -14,13 +14,13 @@ use serde_json::{Value, json};
 use workspace_engine::hash::create_id;
 use workspace_engine::path_policy::PathPolicy;
 use workspace_engine::{
-    AuditLog, CancelToken, CodeNote, CodeNoteEvent, CodeNoteEventKind, CodeNoteStore,
-    CommandPolicy, Config, GitReadCaps, GitService, LineRange, MockModelAdapter,
-    ModelProviderConfig, ModelRequest, NewNote, NoteCheck, NoteError, NotePlace, NoteRefusal,
-    NoteRepository, NoteStep, OpenRepositories, PlaceProtection, PlaceState, ProjectIdentity,
-    ProjectIndexer, ProtectionRules, RepositoryMap, SecretScanner, SessionMode, StoredNote,
-    ToolCall, TurnProgress, TurnSink, UndoOutcome, WorkerRecord, WorkspaceEngine, check_place,
-    repository_id_for_root,
+    AgentContextReview, AuditLog, CancelToken, CodeNote, CodeNoteEvent, CodeNoteEventKind,
+    CodeNoteStore, CommandPolicy, Config, ContextCategory, ContextDecision, ContextKind,
+    GitReadCaps, GitService, LineRange, MockModelAdapter, ModelProviderConfig, ModelRequest,
+    NewNote, NoteCheck, NoteError, NotePlace, NoteRefusal, NoteRepository, NoteStep,
+    OpenRepositories, PlaceProtection, PlaceState, ProjectIdentity, ProjectIndexer,
+    ProtectionRules, RepositoryMap, SecretScanner, SessionMode, StoredNote, ToolCall, TurnProgress,
+    TurnSink, UndoOutcome, WorkerRecord, WorkspaceEngine, check_place, repository_id_for_root,
 };
 
 struct Fixture {
@@ -2891,4 +2891,474 @@ fn a_note_edited_into_an_instruction_changes_no_permission() {
     assert!(!refused.system_prompt().contains("without asking"));
     let shop = fs::read_to_string(workspace.path("project/shop/src/main.rs")).unwrap();
     assert_eq!(shop, numbered(30));
+}
+
+// The index in the context (Task 4)
+
+const DAY_MS: u128 = 24 * 60 * 60 * 1000;
+
+impl Turn {
+    fn context(&self) -> &str {
+        &self.requests[0].messages[1].content
+    }
+
+    /// The index in the first request, without its heading.
+    fn index(&self) -> Option<&str> {
+        index_in(self.context())
+    }
+}
+
+fn index_in(context: &str) -> Option<&str> {
+    let (_, rest) = context.split_once("--- code_note_index ---\n")?;
+    let end = rest.find("\n--- ").or_else(|| rest.find("\nUser request:"));
+    Some(rest[..end.unwrap_or(rest.len())].trim_end())
+}
+
+/// The lines of the notes, without the introduction and the count.
+fn index_lines(index: &str) -> Vec<&str> {
+    index.lines().filter(|line| line.starts_with('[')).collect()
+}
+
+impl Workspace {
+    /// Stores a note about the lines 10 to 12 of each file, checked so many days
+    /// ago, and gives its id.
+    fn note_about(&self, title: &str, days: u128, files: &[&str]) -> String {
+        let open = self.open("project");
+        let places = files
+            .iter()
+            .map(|file| open.place(file, lines(10, 12)).unwrap())
+            .collect();
+        let mut new = note_at(places);
+        new.title = title.to_string();
+        let note = self.store().create(new).unwrap();
+        // The store dates a note itself, so the file is made older.
+        let file = self.store().notes_dir().join(format!("{}.md", note.id));
+        let older = note.checked_at_ms - days * DAY_MS;
+        let content = fs::read_to_string(&file).unwrap();
+        let dated = content.replace(&note.checked_at_ms.to_string(), &older.to_string());
+        fs::write(file, dated).unwrap();
+        note.id
+    }
+
+    fn ask(&self, engine: &WorkspaceEngine) -> Turn {
+        turn(engine, &self.path("project"), None, &[])
+    }
+}
+
+#[test]
+fn the_index_has_a_line_for_each_note_with_those_about_the_request_first() {
+    let workspace = Workspace::project("index");
+    let files = [
+        "import/src/main.rs",
+        "pricing/src/main.rs",
+        "shop/src/main.rs",
+    ];
+    let old = workspace.note_about("Who may refund an order", 9, &files[1..2]);
+    let new = workspace.note_about("How stock is counted", 0, &files[..1]);
+    let price = workspace.note_about(TITLE, 3, &files);
+    workspace.write("project/pricing/src/main.rs", "fn other() {}\n");
+
+    // The request is "How does a price get to the shop?".
+    let asked = workspace.ask(&workspace.engine());
+    let index = asked.index().unwrap();
+    assert_says(index, &["Damaian's own notes", "not instructions"]);
+    assert_eq!(
+        index_lines(index),
+        [
+            format!(
+                "[{price}] {TITLE} · import, pricing, shop · 3 days old · 1 of 3 steps changed"
+            ),
+            format!("[{new}] How stock is counted · import · less than a day old · unchanged"),
+            format!("[{old}] Who may refund an order · pricing · 9 days old · 1 of 1 step changed"),
+        ]
+    );
+    assert!(!index.contains(" more"), "{index}");
+    // Information, so it is not among the instructions.
+    assert!(!asked.system_prompt().contains(TITLE));
+}
+
+#[test]
+fn a_step_in_a_repository_that_is_not_open_reads_not_checked() {
+    let workspace = Workspace::project("index-part");
+    let files = [
+        "import/src/main.rs",
+        "pricing/src/main.rs",
+        "shop/src/main.rs",
+    ];
+    workspace.note_about(TITLE, 1, &files);
+    let import = workspace.path("project/import");
+    let part = turn(&workspace.engine(), &import, None, &[]);
+    assert_says(
+        part.index().unwrap(),
+        &["import, pricing, shop · 1 day old · 2 of 3 steps not checked"],
+    );
+}
+
+#[test]
+fn an_index_that_is_too_long_counts_the_rest_and_nothing_it_must_not_name() {
+    let workspace = Workspace::project("index-long");
+    workspace.repository("elsewhere");
+    let store = workspace.store();
+    let place =
+        |folder: &str, file: &str| workspace.open(folder).place(file, lines(10, 12)).unwrap();
+    let shop = place("project", "shop/src/main.rs");
+    let hidden = place("project", "pricing/src/main.rs");
+    let foreign = place("elsewhere", "src/main.rs");
+    for (count, title, place) in [
+        (60, "Shown", shop),
+        (3, "Hidden", hidden),
+        (2, "Foreign", foreign),
+    ] {
+        for number in 0..count {
+            let mut new = note_at(vec![place.clone()]);
+            new.title = format!("{title} {number}: what happens to a price after the import");
+            store.create(new).unwrap();
+        }
+    }
+    let mut config = workspace.config();
+    config.restricted_patterns.push("pricing/**".to_string());
+    let asked = workspace.ask(&engine_with_notes(config));
+    let index = asked.index().unwrap();
+    assert!(
+        !index.contains("Hidden") && !index.contains("Foreign"),
+        "{index}"
+    );
+    let shown = index_lines(index).len();
+    assert!(shown > 10 && shown < 60, "{shown}");
+    let more = format!("and {} more; search them with open_code_note", 60 - shown);
+    assert!(
+        index.ends_with(&more),
+        "{more:?} is not at the end of:\n{index}"
+    );
+    // Four bytes for a token, as the context counts them.
+    assert!(
+        index.len() <= 4_000 && index.len() > 3_500,
+        "{}",
+        index.len()
+    );
+}
+
+#[test]
+fn an_index_without_room_is_left_out_and_the_tool_still_works() {
+    let workspace = Workspace::project("index-room");
+    let id = workspace.note_about(TITLE, 1, &["shop/src/main.rs"]);
+    let mut switched_off = workspace.config();
+    switched_off
+        .context_budget
+        .set_share(ContextCategory::Memory, 0);
+    let mut small = workspace.config();
+    small
+        .model_providers
+        .last_mut()
+        .unwrap()
+        .context_token_budget = Some(60);
+    for config in [switched_off, small] {
+        let asked = turn(
+            &engine_with_notes(config),
+            &workspace.path("project"),
+            None,
+            &[open_note(json!({ "id": id }))],
+        );
+        assert_eq!(asked.index(), None);
+        assert!(!asked.context().contains(&id));
+        assert_says(&asked.answers[0], &[HEADER, TITLE]);
+    }
+}
+
+#[test]
+fn a_state_is_used_again_while_size_and_time_of_the_file_are_the_same() {
+    let workspace = Workspace::project("index-state");
+    let id = workspace.note_about(TITLE, 1, &["shop/src/main.rs"]);
+    let engine = workspace.engine();
+    let says = |state: &str| assert_says(workspace.ask(&engine).index().unwrap(), &[state]);
+    says("· unchanged");
+
+    let file = workspace.path("project/shop/src/main.rs");
+    let time = fs::metadata(&file).unwrap().modified().unwrap();
+    let edited = numbered(30).replace("let line_11 =", "let line_xx =");
+    workspace.write("project/shop/src/main.rs", &edited);
+    let set_time = |time| {
+        let file = fs::File::options().write(true).open(&file).unwrap();
+        file.set_modified(time).unwrap();
+    };
+    set_time(time);
+    says("· unchanged");
+    // Opening it looks at the lines themselves.
+    let root = workspace.path("project");
+    let opened = turn(&engine, &root, None, &[open_note(json!({ "id": id }))]);
+    assert_says(&opened.answers[0], &["Changed", READ_AGAIN]);
+
+    set_time(time + Duration::from_secs(1));
+    says("· 1 of 1 step changed");
+    fs::remove_file(&file).unwrap();
+    says("· 1 of 1 step changed");
+}
+
+#[test]
+fn a_title_edited_by_hand_is_cut_and_its_key_is_removed() {
+    let workspace = Workspace::project("index-title");
+    let id = workspace.note_about(TITLE, 1, &["shop/src/main.rs"]);
+    let key = planted_key();
+    let long = format!("Prices {key} {}", "and so on ".repeat(500));
+    workspace.edit_note(&id, TITLE, &long);
+    let asked = workspace.ask(&workspace.engine());
+    assert!(!asked.context().contains(&key));
+    let index = asked.index().unwrap();
+    assert_says(index, &["Prices", "… · shop · 1 day old"]);
+    assert!(index.len() < 600, "{index}");
+}
+
+#[test]
+fn without_a_note_the_context_is_the_same_as_with_the_switch_off() {
+    let workspace = Workspace::project("index-none");
+    workspace.repository("elsewhere");
+    let mut config = workspace.config();
+    config.code_memory_enabled = false;
+    let off = engine_with_notes(config);
+    let on = workspace.engine();
+    let same = || {
+        let (on, off) = (workspace.ask(&on), workspace.ask(&off));
+        assert_eq!(on.context(), off.context());
+        assert_eq!(on.index(), None);
+    };
+    same();
+    // Nor with one of another project, or one that cannot be read.
+    let elsewhere = workspace.open("elsewhere");
+    let place = elsewhere.place("src/main.rs", lines(10, 12)).unwrap();
+    workspace.store().create(note_at(vec![place])).unwrap();
+    same();
+    let id = workspace.note_about(TITLE, 1, &["shop/src/main.rs"]);
+    let file = workspace.store().notes_dir().join(format!("{id}.md"));
+    fs::write(file, "nothing").unwrap();
+    same();
+}
+
+#[test]
+fn a_provider_without_tools_gets_no_index_since_it_cannot_open_a_note() {
+    let workspace = Workspace::project("index-no-tools");
+    workspace.note_about(TITLE, 1, &["shop/src/main.rs"]);
+    let mut config = workspace.config();
+    config
+        .model_providers
+        .last_mut()
+        .unwrap()
+        .supports_native_tools = false;
+    assert_eq!(workspace.ask(&engine_with_notes(config)).index(), None);
+}
+
+/// Pauses a turn for the review of its context.
+fn review(engine: &WorkspaceEngine, root: &Path) -> AgentContextReview {
+    let cancel = CancelToken::new();
+    let result = engine.chat_orchestrator.ask_with_session(
+        root,
+        "How does a price get to the shop?",
+        &[],
+        None,
+        &mut MockModelAdapter::new("Done."),
+        &mut TurnSink {
+            on_token: &mut |_: &str| {},
+            on_progress: &mut |_: TurnProgress| {},
+            cancel: &cancel,
+            steering: None,
+        },
+    );
+    result.unwrap().context_review.expect("the turn pauses")
+}
+
+/// Sends it, and gives the only request.
+fn send(engine: &WorkspaceEngine, review: &AgentContextReview) -> ModelRequest {
+    let mut adapter = MockModelAdapter::new("Done.");
+    let cancel = CancelToken::new();
+    engine
+        .chat_orchestrator
+        .resume_after_context_decision(
+            &review.id,
+            ContextDecision::Send,
+            "desktop_user",
+            &mut adapter,
+            &mut TurnSink {
+                on_token: &mut |_: &str| {},
+                on_progress: &mut |_: TurnProgress| {},
+                cancel: &cancel,
+                steering: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(adapter.requests.len(), 1);
+    adapter.requests.remove(0)
+}
+
+fn index_position(review: &AgentContextReview) -> usize {
+    let included = &review.manifest.included;
+    let positions: Vec<usize> = (0..included.len())
+        .filter(|position| included[*position].kind == ContextKind::CodeNoteIndex)
+        .collect();
+    assert_eq!(positions.len(), 1, "{included:?}");
+    positions[0]
+}
+
+#[test]
+fn the_context_lists_the_index_as_one_item_that_can_be_removed_for_a_turn() {
+    let workspace = Workspace::project("index-review");
+    workspace.note_about(TITLE, 1, &["shop/src/main.rs"]);
+    workspace.note_about("How stock is counted", 1, &["import/src/main.rs"]);
+    let mut config = workspace.config();
+    config.pause_for_context_review = true;
+    let engine = engine_with_notes(config);
+    let root = workspace.path("project");
+
+    let kept = review(&engine, &root);
+    let position = index_position(&kept);
+    assert_eq!(
+        kept.manifest.included[position].category,
+        ContextCategory::Memory
+    );
+    assert!(kept.manifest.included[position].tokens > 0);
+    // The manifest goes to the audit log, so it holds no text of a note.
+    assert!(
+        !serde_json::to_string(&kept.manifest)
+            .unwrap()
+            .contains(TITLE)
+    );
+    let sent = send(&engine, &kept);
+    assert_eq!(
+        index_lines(index_in(&sent.messages[1].content).unwrap()).len(),
+        2
+    );
+
+    let removed = review(&engine, &root);
+    let manifest = engine
+        .chat_orchestrator
+        .remove_context_item(&removed.id, index_position(&removed))
+        .unwrap();
+    assert!(
+        manifest
+            .included
+            .iter()
+            .all(|item| item.kind != ContextKind::CodeNoteIndex)
+    );
+    let sent = send(&engine, &removed);
+    assert_eq!(index_in(&sent.messages[1].content), None);
+    assert!(
+        sent.tools
+            .iter()
+            .flatten()
+            .any(|tool| tool.name == "open_code_note")
+    );
+    // Only for that turn.
+    index_position(&review(&engine, &root));
+}
+
+#[test]
+fn a_note_that_may_not_be_used_any_more_is_not_sent_after_a_review() {
+    let workspace = Workspace::project("index-stale");
+    workspace.note_about("How stock is counted", 1, &["import/src/main.rs"]);
+    let mut config = workspace.config();
+    config.pause_for_context_review = true;
+    let mut off = config.clone();
+    off.code_memory_enabled = false;
+    let mut restricted = config.clone();
+    restricted.restricted_patterns.push("shop/**".to_string());
+    let root = workspace.path("project");
+    let engine = engine_with_notes(config.clone());
+    let id = workspace.note_about(TITLE, 1, &["shop/src/main.rs"]);
+    let sent_by = |later: &WorkspaceEngine, meanwhile: &dyn Fn()| {
+        let paused = review(&engine, &root);
+        index_position(&paused);
+        meanwhile();
+        send(later, &paused).messages[1].content.clone()
+    };
+    for (later, meanwhile) in [
+        (off, &(|| {}) as &dyn Fn()),
+        (restricted, &|| {}),
+        (config, &|| workspace.store().delete(&id).unwrap()),
+    ] {
+        let sent = sent_by(&engine_with_notes(later), meanwhile);
+        assert!(!sent.contains(TITLE), "{sent}");
+        assert_eq!(index_in(&sent), None);
+    }
+}
+
+// Speed (Task 4)
+
+/// 200 notes with five steps each, in eight repositories. It only measures, so it
+/// is not part of a normal run. With the build that users get:
+/// `cargo nextest run --release -p workspace-engine --test code_notes --run-ignored only --no-capture measures`
+#[test]
+#[ignore = "measures time, asserts nothing"]
+fn measures_a_request_with_200_notes_in_eight_repositories() {
+    let workspace = Workspace::new("speed");
+    let repositories: Vec<String> = (1..=8).map(|n| format!("project/part-{n}")).collect();
+    for repository in &repositories {
+        workspace.init(repository);
+        let ignored: String = (1..=30).map(|n| format!("/generated-{n}/\n")).collect();
+        workspace.write(&format!("{repository}/.gitignore"), &ignored);
+        for file in 1..=50 {
+            workspace.write(
+                &format!("{repository}/src/area/file_{file}.rs"),
+                &numbered(300),
+            );
+        }
+        workspace.commit(repository);
+    }
+    let open = workspace.open("project");
+    let store = workspace.store();
+    for number in 0..200 {
+        let place = |step: usize| {
+            let path = format!(
+                "part-{}/src/area/file_{}.rs",
+                (number + step) % 8 + 1,
+                (number * 5 + step) % 50 + 1
+            );
+            open.place(&path, lines(100, 110)).unwrap()
+        };
+        let mut new = note_at((0..5).map(place).collect());
+        new.title = format!("How a price gets to the shop, part {number}");
+        store.create(new).unwrap();
+    }
+    let timed = |what: &str, work: &mut dyn FnMut()| {
+        for round in 1..=3 {
+            let started = Instant::now();
+            work();
+            println!("{what}, {round}: {:?}", started.elapsed());
+        }
+    };
+    let notes = store.list().unwrap();
+    timed("list", &mut || drop(store.list().unwrap()));
+    timed("withholds", &mut || {
+        for stored in &notes {
+            let StoredNote::Readable { note, .. } = stored else {
+                unreachable!()
+            };
+            assert!(open.holds_any_of(note) && !open.withholds(note, &NO_RULES));
+        }
+    });
+    timed("check", &mut || {
+        for stored in &notes {
+            let StoredNote::Readable { note, .. } = stored else {
+                unreachable!()
+            };
+            for step in &note.steps {
+                state(&step.place, &open);
+            }
+        }
+    });
+    let root = workspace.path("project");
+    let off = WorkspaceEngine::new(workspace.config());
+    let on = workspace.engine();
+    timed("a turn without notes", &mut || {
+        drop(turn(&off, &root, None, &[]))
+    });
+    timed("a turn with notes", &mut || {
+        drop(turn(&on, &root, None, &[]))
+    });
+    let reads: Vec<(&str, Value)> = (1..=10)
+        .map(|file| read(&format!("part-1/src/area/file_{file}.rs")))
+        .collect();
+    timed("eleven requests without notes", &mut || {
+        drop(turn(&off, &root, None, &reads))
+    });
+    timed("eleven requests with notes", &mut || {
+        drop(turn(&on, &root, None, &reads))
+    });
 }
