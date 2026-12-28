@@ -47,6 +47,9 @@ fn main() {
     if args.get(1).map(String::as_str) == Some(desktop_shell::SESSION_HOST_FLAG) {
         std::process::exit(desktop_shell::run_session_host_from_args(args));
     }
+    // Before any host starts, because hosts and workers learn it from this
+    // process. This app has the terminal a chat command runs in (spec 123).
+    desktop_shell::enable_chat_commands();
     if let Ok(exe) = env::current_exe() {
         desktop_shell::enable_session_hosts(exe);
     }
@@ -578,6 +581,18 @@ mod tests {
         assert_eq!(ended["run"]["runId"], "run-1");
         assert_eq!(ended["run"]["state"], "passed");
         assert_eq!(ended["run"]["endedAtMs"], 3_000);
+    }
+
+    /// Every host learns it from the process that starts it, so it has to be
+    /// said before the first one, and never by a worker or host itself.
+    #[test]
+    fn the_app_says_it_can_run_chat_commands_before_any_host_starts() {
+        let source = include_str!("main.rs");
+        let call = ["desktop_shell::enable_", "chat_commands();"].concat();
+        let at = source.find(&call).expect("the app says so");
+        let host_branch = source.find("run_session_host_from_args(args)").unwrap();
+        let builder = source.find("tauri::Builder::default()").unwrap();
+        assert!(host_branch < at && at < builder);
     }
 
     /// The system's own Quit item ends the app through `terminate:`, which

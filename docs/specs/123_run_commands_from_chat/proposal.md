@@ -1,6 +1,6 @@
 # Feature Spec: Run Commands From Chat
 
-Status: In progress (specified, approved by the owner and started 2026-12-27; Tasks 1 to 3 of five in [tasks.md](tasks.md) are done)
+Status: In progress (specified, approved by the owner and started 2026-12-27; Tasks 1 to 4 of five in [tasks.md](tasks.md) are done)
 Order: 123 of 123
 Plan: none. The owner asked for it on 2026-12-27 while reviewing spec 122.
 Depends on: [#46](../46_process_registry_and_orphan_sweep/proposal.md) (process

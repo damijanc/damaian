@@ -78,7 +78,7 @@ pub(crate) fn handle_chat_commands(
         request,
         200,
         "application/json",
-        &serde_json::Value::from(answers).to_string(),
+        &serde_json::json!({ "answers": answers }).to_string(),
     )
 }
 

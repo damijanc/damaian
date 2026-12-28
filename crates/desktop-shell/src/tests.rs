@@ -2965,7 +2965,7 @@ fn terminal_panel_has_a_persisted_resize_handle() {
     assert!(set.contains("localStorage.setItem(terminalHeightStorageKey"));
     assert!(super::APP_JS.contains("\nwireTerminalResize();\n"));
     assert!(
-        app_js_function("createTerminalInstance")
+        app_js_function("drawTerminal")
             .contains(r#"termResizeObserver.observe($("terminal-xterm"))"#),
         "a height change must still refit xterm"
     );
@@ -5581,6 +5581,8 @@ fn serves_the_ui_for_manual_inspection() {
     let question_session = pending_question_session(&engine, &repository_id);
     let thinking_session = thinking_session(&engine, &repository_id);
     let status_session = status_rows_session(&engine, &repository_id, &repo_arg);
+    let command_block_session =
+        super::command_block_tests::command_block_session(&engine, &repository_id, &repo);
     // Spec 52 requirement 7: a hidden server session with two ordinary call
     // rows, so the sidebar toggle and the read-only header can be inspected.
     let mcp_server_session = engine
@@ -5643,6 +5645,9 @@ fn serves_the_ui_for_manual_inspection() {
     );
     println!(
         "  status rows session (spec 116: all eight tagged kinds as quiet rows) = {status_session}"
+    );
+    println!(
+        "  command block session (spec 123: every state of a finished run) = {command_block_session}"
     );
     println!(
         "  MCP server session (spec 52: hidden until \"Show MCP server sessions\", then read-only) = {}",

@@ -805,6 +805,9 @@ mod image_route_tests;
 /// can run them.
 #[cfg(test)]
 mod chat_command_route_tests;
+/// Spec 123, Task 4: the command block in the page.
+#[cfg(test)]
+mod command_block_tests;
 
 /// Spec 118 Task 6: the skill routes, and a chat request that names a skill.
 #[cfg(test)]

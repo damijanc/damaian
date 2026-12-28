@@ -4647,6 +4647,158 @@ body.review-panel-resizing {
   overflow-wrap: anywhere;
 }
 
+/* A code block of an answer with its buttons beside it, and under a command the
+   user ran, how that went (spec 123). The frame draws the block's surface, so
+   the buttons have a column of their own and never cover the text. */
+.command-block {
+  margin-bottom: 10px;
+}
+
+.command-block-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  border-radius: 8px;
+  background: var(--code);
+  color: #e6edf3;
+}
+
+/* Wide enough to read; what does not fit beside it goes below. */
+.command-block-line > pre {
+  flex: 1 1 200px;
+  min-width: 0;
+  margin: 0;
+  background: transparent;
+}
+
+.command-block-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  margin-left: auto;
+  padding: 8px 8px 8px 0;
+}
+
+/* On the dark surface, where the usual --muted and hover shade vanish. */
+.command-block-line .icon-btn {
+  color: #aab4be;
+}
+
+.command-block-line .icon-btn:hover:not(:disabled),
+.command-block-line .icon-btn[aria-expanded="true"] {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.command-block-state {
+  min-width: 0;
+  color: #aab4be;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  padding: 0 6px 0 14px;
+}
+
+.command-block-state:empty {
+  padding: 0;
+}
+
+.command-block-state[data-state="passed"] {
+  color: var(--ok-line);
+}
+
+.command-block-state[data-state="failed"] {
+  color: var(--danger-line);
+}
+
+/* The spinner in place of Play says it; this is for screen readers. */
+.command-block-state[data-state="running"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  padding: 0;
+  clip-path: inset(50%);
+}
+
+.command-block .is-running {
+  cursor: default;
+  opacity: 1;
+}
+
+.command-block .is-running .icon {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  border-top-color: #ffffff;
+  border-radius: 50%;
+  animation: command-block-spin 0.9s linear infinite;
+}
+
+.command-block .is-running .icon path {
+  display: none;
+}
+
+@keyframes command-block-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.command-block-result {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  margin-top: 6px;
+}
+
+.command-block-result[hidden],
+.command-block .icon-btn[hidden] {
+  display: none;
+}
+
+.command-block-output {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--code-soft);
+  padding: 4px;
+}
+
+/* About ten lines; the rest of what is kept scrolls. */
+.command-block-output > pre {
+  max-height: 200px;
+  margin: 0;
+  overflow: auto;
+  background: transparent;
+  color: var(--ink);
+  padding: 6px 8px;
+}
+
+.command-block-output > pre:focus-visible {
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  outline: 1px solid var(--accent);
+}
+
+.command-block-output > pre.is-empty {
+  color: var(--muted);
+}
+
+.command-block-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .command-block .is-running .icon {
+    animation: none;
+  }
+}
+
 /* The row under a `worker-prompt` block: its action, then where it led. */
 .worker-prompt-footer {
   display: flex;

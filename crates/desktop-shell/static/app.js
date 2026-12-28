@@ -52,6 +52,10 @@ let term = null;
 let termFit = null;
 let termId = "";
 let termSessionSeq = 0;
+// The start of a shell that has no id yet.
+let termStarting = null;
+// A run or something the user started occupies the shell, or it is starting.
+let terminalBusy = false;
 let termResizeObserver = null;
 let termInputChain = Promise.resolve();
 let projectPaths = [];
@@ -232,6 +236,8 @@ const ICON_PATHS = {
   ],
   folderPlus: ["M3 7h6l2 2h10v10H3z", "M12 12v5M9.5 14.5h5"],
   compose: ["M12 20h8", "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"],
+  play: ["M8 5v14l11-7z"],
+  copy: ["M9 9h11v11H9z", "M5 15H4V4h11v1"],
   pin: ["M9 4h6", "M10 4v5l-3 4h10l-3-4V4", "M12 13v7"],
 };
 
@@ -5080,11 +5086,14 @@ function applyRepositoryState(value, persist = true) {
   if (!$("settings-shell").hidden) {
     void refreshLanguageServers(projectPath).catch(() => {});
   }
-  // Switching repositories restarts the shell in the new working folder.
-  if (terminalOpen) {
-    void restartTerminal().catch((error) => toast(error.message));
-  } else {
-    void closeTerminalSession();
+  // Switching repositories restarts the shell in the new working folder. A
+  // command in it goes on (spec 123): the next Play changes the folder itself.
+  if (!terminalBusy && !commandStarting) {
+    if (terminalOpen) {
+      void restartTerminal().catch((error) => toast(error.message));
+    } else {
+      void closeTerminalSession();
+    }
   }
   renderProjectList();
   return projectPath;
@@ -5480,10 +5489,13 @@ function wireTerminalResize() {
   });
 }
 
-// Lazily build the xterm.js instance and wire it to the pty transport.
+// Lazily build the xterm.js instance and wire it to the pty transport. It
+// takes output before it is drawn, so a command can run without the panel.
 function createTerminalInstance() {
   if (term) return;
   term = new Terminal({
+    cols: 80,
+    rows: 24,
     fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
     fontSize: 13,
     cursorBlink: true,
@@ -5492,7 +5504,6 @@ function createTerminalInstance() {
   });
   termFit = new FitAddon.FitAddon();
   term.loadAddon(termFit);
-  term.open($("terminal-xterm"));
   // Every keystroke, escape sequence and paste flows straight to the shell.
   term.onData((data) => sendTerminalInput(data));
   // Some webviews deliver keydown events with keyCode 0 / empty `code`, which
@@ -5524,6 +5535,13 @@ function createTerminalInstance() {
     sendTerminalInput(seq);
     return false;
   });
+}
+
+// Draws the terminal. Only once the panel is visible, because xterm measures
+// its font then.
+function drawTerminal() {
+  if (termResizeObserver) return;
+  term.open($("terminal-xterm"));
   // Keep the pty window size in step with the visible viewport.
   termResizeObserver = new ResizeObserver(() => fitTerminal());
   termResizeObserver.observe($("terminal-xterm"));
@@ -5582,11 +5600,30 @@ function terminalKeySequence(event) {
 
 async function ensureTerminal() {
   createTerminalInstance();
+  drawTerminal();
   fitTerminal();
-  if (!termId) {
-    await startTerminalSession();
-  }
+  await startTerminal();
+  // The panel may have opened while the shell was starting with 80 columns.
+  fitTerminal();
   focusTerminalSoon();
+}
+
+// A shell, with or without the panel. The panel and Play can ask at once.
+async function startTerminal() {
+  createTerminalInstance();
+  if (termId) return;
+  if (!termStarting) {
+    const starting = startTerminalSession().finally(() => {
+      if (termStarting === starting) termStarting = null;
+    });
+    termStarting = starting;
+  }
+  await termStarting;
+}
+
+function setTerminalBusy(busy) {
+  terminalBusy = busy;
+  syncCommandBlocks();
 }
 
 // Focus after layout settles — on a freshly-shown panel the element may not be
@@ -5611,12 +5648,20 @@ async function startTerminalSession() {
   const seq = ++termSessionSeq;
   const channel = new Channel();
   channel.onmessage = (message) => {
+    // A run stopped with its terminal ends after the next one has started.
+    if (message.type === "runOutput" || message.type === "runEnded") {
+      handleCommandRunEvent(message);
+      return;
+    }
     if (seq !== termSessionSeq || !term) return;
     if (message.type === "output") {
       term.write(base64ToBytes(message.data));
+    } else if (message.type === "busy") {
+      setTerminalBusy(message.busy);
     } else if (message.type === "exit") {
       term.write("\r\n\x1b[90m[process exited]\x1b[0m\r\n");
       termId = "";
+      setTerminalBusy(false);
     }
   };
 
@@ -5626,6 +5671,11 @@ async function startTerminalSession() {
     rows: term.rows || 24,
     onOutput: channel,
   });
+  if (seq !== termSessionSeq) {
+    // Replaced while it was starting.
+    void invoke("terminal_close", { id: payload.id }).catch(() => {});
+    return;
+  }
   termId = payload.id;
   $("terminal-cwd").textContent = payload.cwd || "";
   $("terminal-title").textContent = payload.cwd ? terminalTitleForPath(payload.cwd) : "Terminal";
@@ -5670,7 +5720,9 @@ function fitTerminal() {
 async function closeTerminalSession() {
   const id = termId;
   termId = "";
+  termStarting = null;
   termSessionSeq += 1;
+  setTerminalBusy(false);
   const invoke = tauriInvoke();
   if (id && invoke) {
     try {
@@ -9188,6 +9240,7 @@ async function finalizeChatMessage(target, content) {
   // Only here, never in `updateChatMessage`: a block still streaming can
   // change under the button (spec 57 C8).
   attachWorkerPromptActions(target, sessionId);
+  attachCommandBlocks(target, sessionId, chatRepo, content);
   $("chat-log").scrollTop = $("chat-log").scrollHeight;
 }
 
@@ -11566,6 +11619,368 @@ function attachWorkerPromptActions(target, sessionId) {
       });
     pre.after(footer);
   });
+}
+
+// Commands handed to the user (spec 123). Every code block of an answer can be
+// copied. One the model marked `run-command` also gets Play when the engine
+// allows it: the page asks and never judges a command itself. A run happens in
+// the open terminal and shows its state under its block.
+//
+// The runs this window knows, by run id: those stored in the open session, and
+// those started here, which go on while the user is elsewhere. `live` marks
+// one whose end the terminal will report to this page.
+const commandRuns = new Map();
+// The click `terminal_run` has not answered yet. It can take ten seconds.
+let commandStarting = null;
+// What brings a drawn block up to date, by its element.
+const commandBlockSyncs = new WeakMap();
+
+function canRunChatCommands() {
+  return Boolean(tauriInvoke() && window.__TAURI__?.core?.Channel);
+}
+
+// Whether `content` ends before its last code block does, as an answer that was
+// stopped can. Fences as the server's renderer reads them.
+function endsInsideCodeBlock(content) {
+  let open = "";
+  for (const line of String(content || "").split(/\r?\n/)) {
+    const [, fence, rest] = /^\s*(`{3,}|~{3,})(.*)$/.exec(line) || [];
+    if (!fence) continue;
+    if (!open) open = fence;
+    else if (fence[0] === open[0] && fence.length >= open.length && !rest.trim()) open = "";
+  }
+  return Boolean(open);
+}
+
+// Only for an answer whose text is final, and before anything else is added to
+// its body. `sessionId` and `chatRepo` are those of the answer, because the
+// user may have moved on.
+function attachCommandBlocks(target, sessionId, chatRepo, content) {
+  if (!target.message?.classList.contains("assistant")) return;
+  const codes = [...target.body.querySelectorAll("pre > code")];
+  // Half a command must not be offered.
+  const unfinished = endsInsideCodeBlock(content) ? codes.at(-1) : null;
+  const canRun = sessionId && canRunChatCommands();
+  // A worker's session belongs to its own checkout.
+  const runRepo = isWorkerSession(sessionId) ? patchRepoFor(sessionId) : chatRepo;
+  const marked = [];
+  for (const code of codes) {
+    if (code === unfinished || code.className === "language-worker-prompt") continue;
+    const runnable = canRun && code.className === "language-run-command";
+    const block = createCommandBlock(code, runnable ? { target, sessionId, repo: runRepo } : null);
+    if (runnable) marked.push(block);
+  }
+  if (marked.length) void offerCommandRuns(marked, runRepo);
+}
+
+// An answer that followed a decision or a check. It was drawn while it
+// streamed and is not rendered again.
+function finishResumedAnswer(target, payload, answerRepo, content) {
+  if (payload.taskId) target.message.dataset.taskId = payload.taskId;
+  attachCommandBlocks(target, payload.sessionId || currentSessionId, answerRepo, content);
+}
+
+async function offerCommandRuns(blocks, blockRepo) {
+  try {
+    const commands = JSON.stringify(blocks.map((block) => block.command));
+    const payload = await api("/api/chat-commands", form({ repo: blockRepo, commands }));
+    blocks.forEach((block, index) => {
+      block.offer(payload.answers[index]);
+    });
+  } catch {
+    // The blocks can still be copied.
+  }
+}
+
+const PLAY_LABEL = "Run in terminal";
+const commandRunMenu = createContextMenu();
+
+// Puts a code block into a frame with its buttons beside it. `owner` is null
+// for a block that can only be copied.
+function createCommandBlock(code, owner) {
+  // The server's highlighter keeps the line break that ended the last line.
+  const command = code.textContent.replace(/\n$/, "");
+  const pre = code.parentElement;
+  const frame = document.createElement("div");
+  frame.className = "command-block";
+  const line = document.createElement("div");
+  line.className = "command-block-line";
+  const actions = document.createElement("div");
+  actions.className = "command-block-actions";
+  pre.replaceWith(frame);
+  line.append(pre, actions);
+  frame.append(line);
+
+  const copy = createCommandBlockButton("Copy", icon("copy"));
+  copy.addEventListener("click", () => void copyCommandBlock(command));
+  actions.append(copy);
+  if (!owner) return null;
+
+  const { target, sessionId, repo: blockRepo } = owner;
+  const taskId = () => target.message.dataset.taskId || "";
+  let answer = null;
+
+  const state = document.createElement("span");
+  state.className = "command-block-state";
+  state.setAttribute("role", "status");
+  const play = createCommandBlockButton(PLAY_LABEL, icon("play"));
+  play.addEventListener("click", () => {
+    void runChatCommand({ sessionId, taskId: taskId(), repo: blockRepo, command });
+  });
+  const more = createCommandBlockButton("More about this result");
+  more.setAttribute("aria-haspopup", "menu");
+  more.setAttribute("aria-expanded", "false");
+  const dots = document.createElement("span");
+  dots.className = "dots-icon";
+  dots.setAttribute("aria-hidden", "true");
+  more.append(dots);
+  more.addEventListener("click", (event) => {
+    event.stopPropagation();
+    commandRunMenu.toggle(more, {
+      sections: [
+        [
+          {
+            label: "Look at this result",
+            onSelect: () => void askAboutCommandRun("Look at this result."),
+          },
+        ],
+      ],
+    });
+  });
+  actions.prepend(state, play);
+  actions.append(more);
+
+  const result = document.createElement("div");
+  result.className = "command-block-result";
+  const box = document.createElement("div");
+  box.className = "command-block-output";
+  const output = document.createElement("pre");
+  output.tabIndex = 0;
+  output.setAttribute("aria-label", "Output");
+  const openTerminal = createCommandBlockButton("Show terminal", icon("terminal"));
+  openTerminal.addEventListener("click", () => {
+    setTerminalOpen(true);
+    // In a narrow window the panel is below the whole conversation.
+    $("terminal-panel").scrollIntoView({ block: "nearest" });
+  });
+  box.append(output, openTerminal);
+  const changed = document.createElement("p");
+  changed.className = "command-block-note";
+  changed.textContent = "Files changed while it ran";
+  const look = document.createElement("button");
+  look.type = "button";
+  look.className = "btn-sm";
+  look.textContent = "Look at the failure";
+  look.addEventListener("click", () => void askAboutCommandRun("Look at why this failed."));
+  result.append(box, changed, look);
+  frame.append(result);
+
+  const sync = () => {
+    const run = latestCommandRun(sessionId, taskId(), command);
+    const starting =
+      commandStarting?.sessionId === sessionId &&
+      commandStarting.taskId === taskId() &&
+      commandStarting.command === command;
+    const running = starting || run?.state === "running";
+    const busy = terminalBusy || Boolean(commandStarting);
+
+    const text = running ? "Running" : run ? commandRunText(run) : answer?.reason || "";
+    if (state.textContent !== text) state.textContent = text;
+    state.dataset.state = running ? "running" : run?.state || "";
+    state.title = run?.state === "failed" && run.exitCode ? `Exit code ${run.exitCode}` : "";
+
+    play.hidden = !running && !answer?.playable;
+    play.disabled = running || busy;
+    play.title = running ? "Running" : busy ? "The terminal is busy" : PLAY_LABEL;
+    play.setAttribute("aria-label", running ? "Running" : PLAY_LABEL);
+    play.classList.toggle("is-running", running);
+    more.hidden = running || run?.state !== "passed";
+
+    result.hidden = !run || starting;
+    if (result.hidden) return;
+    showCommandOutput(output, run);
+    changed.hidden = !run.filesChanged;
+    look.hidden = run.state !== "failed";
+  };
+  commandBlockSyncs.set(frame, sync);
+  sync();
+  return {
+    command,
+    offer(offered) {
+      answer = offered;
+      sync();
+    },
+  };
+}
+
+// As text: what a command prints is never markup.
+function showCommandOutput(output, run) {
+  const none = {
+    running: "No output yet",
+    unknown: "The output is in the terminal",
+  };
+  const text = run.output.trimEnd() || none[run.state] || "No output";
+  output.classList.toggle("is-empty", !run.output.trim());
+  // Setting the same text again would drop a selection.
+  if (output.textContent === text) return;
+  // New output is followed unless the user scrolled up in it.
+  const follow = output.scrollHeight - output.scrollTop - output.clientHeight < 8;
+  output.textContent = text;
+  if (follow) output.scrollTop = output.scrollHeight;
+}
+
+function createCommandBlockButton(label, ...content) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "icon-btn";
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.append(...content);
+  return button;
+}
+
+async function copyCommandBlock(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Copied");
+  } catch {
+    toast("Could not copy. Select the text instead.");
+  }
+}
+
+function commandRunText(run) {
+  const took = run.endedAtMs ? formatRunDuration(run.endedAtMs - run.startedAtMs) : "";
+  switch (run.state) {
+    case "passed":
+      return took ? `Passed in ${took}` : "Passed";
+    case "failed":
+      return took ? `Failed after ${took}` : "Failed";
+    case "stopped":
+      return "Stopped";
+    default:
+      return "Damaian can't see when this command ends";
+  }
+}
+
+// "20 s", "1 min 12 s", "47 min", "2 h 5 min": written out, because it is read
+// as part of a sentence, unlike the clocks of `formatElapsed`.
+function formatRunDuration(ms) {
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 1) return "less than 1 s";
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  const join = (large, small, unit) => (small ? `${large} ${small} ${unit}` : large);
+  // Beyond ten minutes the seconds say nothing.
+  if (minutes < 60) return join(`${minutes} min`, minutes < 10 ? seconds % 60 : 0, "s");
+  return join(`${Math.floor(minutes / 60)} h`, minutes % 60, "min");
+}
+
+// A block belongs to a run of the same command in the same task.
+function latestCommandRun(sessionId, taskId, command) {
+  let latest = null;
+  for (const run of commandRuns.values()) {
+    if (run.sessionId !== sessionId || run.taskId !== taskId || run.command !== command) continue;
+    if (!latest || run.startedAtMs >= latest.startedAtMs) latest = run;
+  }
+  return latest;
+}
+
+// The runs stored in a session. One this window watches is newer here.
+function rememberCommandRuns(sessionId, runs) {
+  for (const [runId, run] of commandRuns) {
+    if (run.sessionId !== sessionId && run.state !== "running") commandRuns.delete(runId);
+  }
+  for (const run of runs) {
+    if (!commandRuns.get(run.runId)?.live) commandRuns.set(run.runId, { ...run, sessionId });
+  }
+  followStoredCommandRuns(sessionId);
+}
+
+let storedCommandRunsTimer = null;
+
+// After the page itself was reloaded, a run it started ends without telling
+// it, so its result is read from the session.
+function followStoredCommandRuns(sessionId) {
+  clearTimeout(storedCommandRunsTimer);
+  const waits = [...commandRuns.values()].some(
+    (run) => run.sessionId === sessionId && run.state === "running" && !run.live,
+  );
+  if (!waits) return;
+  storedCommandRunsTimer = setTimeout(async () => {
+    if (sessionId !== currentSessionId) return;
+    let runs = [];
+    try {
+      const query = `repo=${encodeURIComponent(repo())}&session_id=${encodeURIComponent(sessionId)}`;
+      runs = (await api(`/api/session?${query}`)).chatCommandRuns || [];
+    } catch {
+      // Asked again below.
+    }
+    if (sessionId !== currentSessionId) return;
+    rememberCommandRuns(sessionId, runs);
+    syncCommandBlocks();
+  }, 3000);
+}
+
+function syncCommandBlocks() {
+  const log = $("chat-log");
+  const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 8;
+  for (const frame of log.querySelectorAll(".command-block")) commandBlockSyncs.get(frame)?.();
+  if (atEnd) log.scrollTop = log.scrollHeight;
+}
+
+// The click on Play, and the only place that starts a command.
+async function runChatCommand(request) {
+  if (terminalBusy || commandStarting) return;
+  commandStarting = request;
+  syncCommandBlocks();
+  try {
+    await startTerminal();
+    const { sessionId, taskId, repo: runRepo, command } = request;
+    const startedAtMs = Date.now();
+    const runId = await tauriInvoke()("terminal_run", {
+      id: termId,
+      sessionId,
+      taskId,
+      repo: runRepo,
+      command,
+    });
+    const run = { runId, sessionId, taskId, command, startedAtMs, state: "running", output: "" };
+    // A short command may have reported already.
+    commandRuns.set(runId, { ...run, live: true, ...commandRuns.get(runId) });
+  } catch (error) {
+    toast(errorMessage(error, "The command could not run"));
+  } finally {
+    commandStarting = null;
+    syncCommandBlocks();
+  }
+}
+
+// `runOutput` and `runEnded` from the terminal. They can come before
+// `terminal_run` has returned, and the end after the terminal was replaced.
+function handleCommandRunEvent(message) {
+  const runId = message.runId || message.run.runId;
+  const news = message.run || { output: message.text };
+  commandRuns.set(runId, { ...commandRuns.get(runId), ...news, live: true });
+  syncCommandBlocks();
+}
+
+// Sends an ordinary user message. The engine adds the run to it.
+async function askAboutCommandRun(prompt) {
+  // A note into running work would not carry the run.
+  const working = workerView
+    ? workerComposer(workerView)?.action.wireCommand !== "message"
+    : sessionSubmitting() ||
+      runningTurnStream(currentSessionId) ||
+      workingSessionsById.has(currentSessionId);
+  if (working) {
+    toast("Damaian is still working on this session. Ask again when it is done.");
+    return;
+  }
+  if (pendingDecisionApplies()) {
+    toast("Damaian is waiting for your decision first.");
+    return;
+  }
+  await sendChatPrompt({ prompt, restorePrompt: false, agentic: true });
 }
 
 function spawnedWorkerEntry(row) {
@@ -15770,6 +16185,7 @@ function createQuestionCard(question, questionRepo, { answered = null, onAnswer 
               assistantText = payload.response;
               updateChatMessage(assistantMessage, assistantText);
             }
+            finishResumedAnswer(assistantMessage, payload, questionRepo, assistantText);
             // The answer's Thinking row, live (spec 116 req. 5).
             prependThinkingRow(assistantMessage.body, payload.thinking);
             appendProposals(assistantMessage, payload, questionRepo);
@@ -15968,6 +16384,7 @@ function createFetchApproval(proposal, proposalRepo, sessionId = currentSessionI
               assistantText = payload.response;
               updateChatMessage(assistantMessage, assistantText);
             }
+            finishResumedAnswer(assistantMessage, payload, proposalRepo, assistantText);
             // The answer's Thinking row, live (spec 116 req. 5).
             prependThinkingRow(assistantMessage.body, payload.thinking);
             appendProposals(assistantMessage, payload, proposalRepo);
@@ -16041,6 +16458,7 @@ async function runVerificationStream(streamCall, targetRepo) {
           text = payload.response;
           updateChatMessage(target, text);
         }
+        finishResumedAnswer(target, payload, targetRepo, text);
         // The answer's Thinking row, live (spec 116 req. 5).
         prependThinkingRow(target.body, payload.thinking);
         appendProposals(target, payload, targetRepo);
@@ -17390,6 +17808,7 @@ function createFallbackOffer(proposal, proposalRepo) {
               assistantText = payload.response;
               updateChatMessage(assistantMessage, assistantText);
             }
+            finishResumedAnswer(assistantMessage, payload, proposalRepo, assistantText);
             // The answer's Thinking row, live (spec 116 req. 5).
             prependThinkingRow(assistantMessage.body, payload.thinking);
             appendProposals(assistantMessage, payload, proposalRepo);
@@ -17558,6 +17977,7 @@ function createContextReview(review, reviewRepo) {
               assistantText = payload.response;
               updateChatMessage(assistantMessage, assistantText);
             }
+            finishResumedAnswer(assistantMessage, payload, reviewRepo, assistantText);
             // The answer's Thinking row, live (spec 116 req. 5).
             prependThinkingRow(assistantMessage.body, payload.thinking);
             appendProposals(assistantMessage, payload, reviewRepo);
@@ -17693,6 +18113,7 @@ function createRoundBudgetOffer(proposal, proposalRepo) {
               assistantText = payload.response;
               updateChatMessage(assistantMessage, assistantText);
             }
+            finishResumedAnswer(assistantMessage, payload, proposalRepo, assistantText);
             // The answer's Thinking row, live (spec 116 req. 5).
             prependThinkingRow(assistantMessage.body, payload.thinking);
             appendProposals(assistantMessage, payload, proposalRepo);
@@ -18063,6 +18484,7 @@ function createPlanReview(
               assistantText = payload.response;
               updateChatMessage(assistantMessage, assistantText);
             }
+            finishResumedAnswer(assistantMessage, payload, proposalRepo, assistantText);
             // The answer's Thinking row, live (spec 116 req. 5).
             prependThinkingRow(assistantMessage.body, payload.thinking);
             appendProposals(assistantMessage, payload, proposalRepo);
@@ -19920,6 +20342,7 @@ function createCommandApprovalPreview(
               assistantText = payload.response;
               updateChatMessage(assistantMessage, assistantText);
             }
+            finishResumedAnswer(assistantMessage, payload, proposalRepo, assistantText);
             // The answer's Thinking row, live (spec 116 req. 5).
             prependThinkingRow(assistantMessage.body, payload.thinking);
             appendProposals(assistantMessage, payload, proposalRepo);
@@ -20131,6 +20554,8 @@ async function loadSession(sessionId) {
   if (!current()) return;
   swapComposerDraft(payload.session.id);
   currentSessionId = payload.session.id;
+  // Before the messages are drawn: their blocks show these results.
+  rememberCommandRuns(currentSessionId, payload.chatCommandRuns || []);
   currentSessionOrigin = payload.session.origin || "user";
   currentSessionTitle = payload.session.title || "";
   currentSessionMode = { sessionId: payload.session.id, mode: payload.session.mode || "code" };
@@ -20980,6 +21405,16 @@ $("terminal-clear-btn").addEventListener("click", () => {
 
 $("terminal-new-btn").addEventListener("click", async () => {
   try {
+    if (
+      terminalBusy &&
+      !(await confirmDialog(
+        "Start a new terminal?",
+        "A command is still running. A new terminal stops it.",
+        { danger: true, confirmLabel: "Stop and start new" },
+      ))
+    ) {
+      return;
+    }
     await restartTerminal();
   } catch (error) {
     toast(error.message);
@@ -21778,6 +22213,7 @@ async function askAgainFromExhausted(sessionId, taskId) {
           if (payload.response && payload.response !== assistantText) {
             assistantText = payload.response;
           }
+          if (payload.taskId) assistantMessage.message.dataset.taskId = payload.taskId;
           await finalizeChatMessage(assistantMessage, assistantText);
           // The answer's Thinking row, live (spec 116 req. 5).
           prependThinkingRow(assistantMessage.body, payload.thinking);

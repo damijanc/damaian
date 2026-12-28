@@ -69,7 +69,7 @@ fn the_chat_commands_route_answers_each_command_in_order() {
 
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(!response.contains(&key), "{response}");
-    let answers = json_of(&response);
+    let answers = &json_of(&response)["answers"];
     assert_eq!(answers.as_array().map(Vec::len), Some(4), "{answers}");
     assert_eq!(
         answers[0],

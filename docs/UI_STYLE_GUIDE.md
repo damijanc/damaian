@@ -739,6 +739,31 @@ one row, `.activity-command`, which is itself the trigger for its output:
 - A result that does not parse keeps the plain title and `<pre>`: nothing is
   hidden by a failed parse.
 
+### Command block
+
+A code block of an answer (spec 123) sits in a `.command-block`. Its
+`.command-block-line` draws the `--code` surface, so the buttons stand beside the
+text and never cover it. In a narrow window they go below it.
+
+- **Copy** is on every code block except `worker-prompt`. **Play** ("Run in
+  terminal") stands to its left, only on a block the model marked and the engine
+  allows, and only in the desktop app. Both are `.icon-btn`.
+- The page decides nothing about a command. A blocked one shows the engine's
+  reason in place of Play.
+- While any command runs in the terminal, each Play is disabled with the title
+  "The terminal is busy". The running block shows a spinner in place of Play,
+  which stands still under `prefers-reduced-motion`.
+- `.command-block-state[data-state]` says how it ended: "Passed in 20 s"
+  (`--ok-line`), "Failed after 47 min" (`--danger-line`), "Stopped", or "Damaian
+  can't see when this command ends". On the dark surface the `-line` tones are
+  readable and the plain ones are not.
+- `.command-block-output` below holds the end of the output, about ten lines
+  high, set with `textContent` only. Its `>_` button opens the terminal; a run
+  never does. "Files changed while it ran" follows as a quiet line.
+- A failure gets a visible *Look at the failure*. After a success the same is in
+  the ⋮ menu, since it is rarely needed.
+- It is not an approval card and not a command step: those never get Play.
+
 ---
 
 ## 8. Anti-patterns

@@ -1288,6 +1288,97 @@ The cause enum is fed by the classifier in validation.rs.</pre>
     </section>
 
     <section class="sg-section">
+      <h2>Command block</h2>
+      <p class="sg-hint">
+        A code block of an answer. Play only on a command the model marked for the user and the
+        engine allows; Copy on all. Spec 123.
+      </p>
+      <div class="sg-card message assistant">
+        <span class="sg-rowlabel">Any other block: Copy only</span>
+        <div class="command-block">
+          <div class="command-block-line">
+            <pre><code>git revert HEAD</code></pre>
+            <div class="command-block-actions"><button type="button" class="icon-btn" aria-label="Copy" title="Copy"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 9h11v11H9z"/><path d="M5 15H4V4h11v1"/></svg></button></div>
+          </div>
+        </div>
+        <span class="sg-rowlabel">Ready</span>
+        <div class="command-block">
+          <div class="command-block-line">
+            <pre><code>git push</code></pre>
+            <div class="command-block-actions"><button type="button" class="icon-btn" aria-label="Run in terminal" title="Run in terminal"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></button><button type="button" class="icon-btn" aria-label="Copy" title="Copy"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 9h11v11H9z"/><path d="M5 15H4V4h11v1"/></svg></button></div>
+          </div>
+        </div>
+        <span class="sg-rowlabel">Running</span>
+        <div class="command-block">
+          <div class="command-block-line">
+            <pre><code>npm test</code></pre>
+            <div class="command-block-actions"><span class="command-block-state" data-state="running">Running</span><button type="button" class="icon-btn is-running" aria-label="Running" title="Running" disabled><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></button><button type="button" class="icon-btn" aria-label="Copy" title="Copy"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 9h11v11H9z"/><path d="M5 15H4V4h11v1"/></svg></button></div>
+          </div>
+          <div class="command-block-result">
+            <div class="command-block-output"><pre>test 1
+test 2</pre><button type="button" class="icon-btn" aria-label="Show terminal" title="Show terminal"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 4 4-4 4"/><path d="M12 17h7"/></svg></button></div>
+          </div>
+        </div>
+        <span class="sg-rowlabel">Another command is running</span>
+        <div class="command-block">
+          <div class="command-block-line">
+            <pre><code>git push</code></pre>
+            <div class="command-block-actions"><button type="button" class="icon-btn" aria-label="The terminal is busy" title="The terminal is busy" disabled><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></button><button type="button" class="icon-btn" aria-label="Copy" title="Copy"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 9h11v11H9z"/><path d="M5 15H4V4h11v1"/></svg></button></div>
+          </div>
+        </div>
+        <span class="sg-rowlabel">Passed</span>
+        <div class="command-block">
+          <div class="command-block-line">
+            <pre><code>git merge feature</code></pre>
+            <div class="command-block-actions"><span class="command-block-state" data-state="passed">Passed in 20 s</span><button type="button" class="icon-btn" aria-label="Run in terminal" title="Run in terminal"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></button><button type="button" class="icon-btn" aria-label="Copy" title="Copy"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 9h11v11H9z"/><path d="M5 15H4V4h11v1"/></svg></button><button type="button" class="icon-btn" aria-label="More about this result" title="More about this result" aria-haspopup="menu"><span class="dots-icon" aria-hidden="true"></span></button></div>
+          </div>
+          <div class="command-block-result">
+            <div class="command-block-output"><pre>Already up to date.</pre><button type="button" class="icon-btn" aria-label="Show terminal" title="Show terminal"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 4 4-4 4"/><path d="M12 17h7"/></svg></button></div>
+          </div>
+        </div>
+        <span class="sg-rowlabel">Failed</span>
+        <div class="command-block">
+          <div class="command-block-line">
+            <pre><code>npm test</code></pre>
+            <div class="command-block-actions"><span class="command-block-state" data-state="failed">Failed after 47 min</span><button type="button" class="icon-btn" aria-label="Run in terminal" title="Run in terminal"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></button><button type="button" class="icon-btn" aria-label="Copy" title="Copy"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 9h11v11H9z"/><path d="M5 15H4V4h11v1"/></svg></button></div>
+          </div>
+          <div class="command-block-result">
+            <div class="command-block-output"><pre>1 failed: upload retries once</pre><button type="button" class="icon-btn" aria-label="Show terminal" title="Show terminal"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 4 4-4 4"/><path d="M12 17h7"/></svg></button></div>
+            <p class="command-block-note">Files changed while it ran</p>
+            <button type="button" class="btn-sm">Look at the failure</button>
+          </div>
+        </div>
+        <span class="sg-rowlabel">Stopped</span>
+        <div class="command-block">
+          <div class="command-block-line">
+            <pre><code>make deploy</code></pre>
+            <div class="command-block-actions"><span class="command-block-state" data-state="stopped">Stopped</span><button type="button" class="icon-btn" aria-label="Run in terminal" title="Run in terminal"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></button><button type="button" class="icon-btn" aria-label="Copy" title="Copy"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 9h11v11H9z"/><path d="M5 15H4V4h11v1"/></svg></button></div>
+          </div>
+          <div class="command-block-result">
+            <div class="command-block-output"><pre class="is-empty">No output</pre><button type="button" class="icon-btn" aria-label="Show terminal" title="Show terminal"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 4 4-4 4"/><path d="M12 17h7"/></svg></button></div>
+          </div>
+        </div>
+        <span class="sg-rowlabel">A shell that does not report</span>
+        <div class="command-block">
+          <div class="command-block-line">
+            <pre><code>npm start</code></pre>
+            <div class="command-block-actions"><span class="command-block-state" data-state="unknown">Damaian can't see when this command ends</span><button type="button" class="icon-btn" aria-label="Run in terminal" title="Run in terminal"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></button><button type="button" class="icon-btn" aria-label="Copy" title="Copy"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 9h11v11H9z"/><path d="M5 15H4V4h11v1"/></svg></button></div>
+          </div>
+          <div class="command-block-result">
+            <div class="command-block-output"><pre>The output is in the terminal</pre><button type="button" class="icon-btn" aria-label="Show terminal" title="Show terminal"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 4 4-4 4"/><path d="M12 17h7"/></svg></button></div>
+          </div>
+        </div>
+        <span class="sg-rowlabel">Blocked</span>
+        <div class="command-block">
+          <div class="command-block-line">
+            <pre><code>git reset --hard</code></pre>
+            <div class="command-block-actions"><span class="command-block-state" data-state="">Blocked: Damaian would block this</span><button type="button" class="icon-btn" aria-label="Copy" title="Copy"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 9h11v11H9z"/><path d="M5 15H4V4h11v1"/></svg></button></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="sg-section">
       <h2>Conversation activity</h2>
       <p class="sg-hint">
         A turn's intermediate steps fold into one collapsed row; the answer stays its own

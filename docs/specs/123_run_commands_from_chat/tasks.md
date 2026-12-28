@@ -51,7 +51,7 @@ in the task named.
 | 1 · The terminal reports its commands (req 4, 5, 8) | Done 2026-12-27 | `MarkReader`, `OutputTail`, the zsh integration, `is_busy` and `reports_commands`. The page gets the same bytes as before, because the marks are taken out first. Local checks passed: 14 new tests, 6 new ignored ones with a real zsh or bash and a temporary `HOME`, and the older round-trip test; the fast checks; clippy for `desktop-shell`. The workspace checks are left to CI. **Deviations:** (1) The folder mark is `OSC 7;k=<nonce>;file://<escaped path>`. Without the nonce, a command's output could fake the terminal's folder and so the project the next command runs in. An ordinary `OSC 7` stays text. (2) The integration folder is removed at the first prompt, or with the session if that comes first. Quitting drops no session, so it would otherwise be left behind each time. (3) Added `terminal::watch(id)`, which gives the chunks from now on beside the page's output and closes when the shell ends, and `MarkReader::finish`, which gives what was held back at the end. (4) The push widget also leaves vi's command mode, where the command that follows would be read as keys. **Found:** zsh prints its missing-newline marker (`%`, spaces, `\r \r`) before `precmd`, so before the end mark. `OutputTail` removes it; the raw chunks still have it. **For Task 3:** `CommandEnded` also comes without a start, at the first prompt and after an empty line, so a run ends at the first end after its own start. The folder follows the end mark, and nothing keeps the latest folder yet: `ShellReports::record` in `terminal.rs` is the place. A zsh whose settings replace it with another program, or overwrite `precmd_functions`, never reports and stays busy, so the ten-second limit applies there. |
 | 2 · What may run, and the stored result (req 1–3, 9, 11, 12, 15) | Done 2026-12-27 | `playable`, the stored runs, `runs_for_turn` and its context item, the route, `chatCommandRuns`, `RUN_COMMAND_PARAGRAPH` and the `run-command` colouring. Local checks passed: 25 new tests; the engine's chat, context, session, hook, map and symbol suites; the `desktop-shell` suite, where four tests with a one-second limit failed while the machine was busy and passed twice on their own; the deterministic eval tier; the fast checks; clippy for both crates. The workspace checks are left to CI. **Deviations:** (1) `append_chat_command_run` also takes the `SecretScanner`, because the store has none and the user's own patterns must count. It redacts the command and the folder too, and refuses a session that was deleted meanwhile. (2) What a message already carried is recorded as its own event, `chat_command_runs_sent`, instead of being read from the last user message. Notes typed during a turn, turns Damaian starts and declined context reviews write user messages too and would have used a run up unseen. A run sent while running comes again once it has ended. (3) A `Running` record names the process that wrote it. It reads as `Stopped` once that process is gone, because turns run in other processes than the terminal and must tell a live run from a crashed one. (4) The host says that it can run a block with `desktop_shell::enable_chat_commands()`, which also reaches session hosts and workers through the handover. **Nothing calls it yet**, so the model is not told about a button that does not exist; Task 4 does. **For Task 3:** write `Running` from the app's own process, and again under the same `run_id` at the end. Check `playable` at the click with the folder the run uses. Give the output unredacted and uncut; the store does both. The audit entry is still to do. **For Task 4:** `playable` takes the text exactly as given, so remove the line break that ends a code block first. The route answers a plain array in the order asked. The context view gets items of the kind `command_run` in the category `pinned`. **Known limits:** a run counts as sent once its request goes out, also when the provider then fails, and also when it was left out for lack of context space, which the context view shows. |
 | 3 · Starting and watching a run (req 3–5, 8, 10–13) | Done 2026-12-27 | `terminal_runs.rs` (`attach`, `start`, `terminal_busy`, `stop_all`), the desktop command `terminal_run`, the events `busy`, `runOutput` and `runEnded`, `terminal::status`, Damaian's own Quit item and the question before quitting. Local checks passed: 30 new tests with a scripted shell, 3 for the terminal, 4 for the desktop app; 4 new ignored ones, run by hand once with the older ignored terminal tests, with a real zsh and bash; the `desktop-shell` and `desktop-app` suites; the engine's chat command tests; the fast checks; clippy for the three crates touched. The workspace checks are left to CI. **⌘Q:** the system's Quit item calls `terminate:`. In Tauri's source that reaches `RunEvent::Exit` but never `ExitRequested`, so Quit has its own menu item and handler. **Not verified:** the question itself, ⌘Q and closing the window in the running app, which needs port 4765. Task 5 has to try them. **Deviations:** (1) zsh replaced `!!` in a typed command with an earlier one, so another command ran than the one approved. The integration now takes the line after the push sequence literally, and the sequence is sent twice, for a half-typed command of several lines. A shell that does not report refuses a command with `!`. (2) A command the shell does not accept (`for do`) or that is not complete (an open quote) never starts. It ends as `Failed` with a sentence in place of output, because waiting on would read the user's next command. (3) Ctrl-C gives `Stopped`, also when the program then ends with a code of its own. (4) Changed by the owner after the task (2026-12-27): a run always starts in the session's folder, also when the terminal is in a folder inside it, and the `cd` is joined to the command with `&&`. (5) Live output holds back an unfinished last word until output pauses, and a private key until its end, since the scanner recognises neither before. (6) Closing a terminal also ends the command in it, after two seconds by force. (7) `terminal_busy` is a Rust function, not a desktop command: the page has the `busy` event. (8) `stored_run` in the engine is public, and `desktop-shell` depends on `libc`. **For Task 4:** call `terminal_run` with `id`, `sessionId`, `taskId`, `repo` and `command`. An error is a sentence for the user, and then nothing was stored. The call can take ten seconds with a new shell. `busy` comes first when a terminal opens and then at each change, and `runEnded` comes before the terminal is free. An `Unknown` run has no end time. `terminal_close` can take two seconds. **Known limits:** Quit in the Dock and logging out do not ask, because macOS then skips the menu; the run is still stopped and recorded.  A program that leaves its process group is not stopped. A crash of Damaian leaves no audit entry for the running command. |
-| 4 · The command block in the conversation (req 1, 2, 6–11, 13, 14) | Not started | |
+| 4 · The command block in the conversation (req 1, 2, 6–11, 13, 14) | Done 2026-12-28 | The block with **Copy**, **Play**, its states, output box, `>_`, **Look at the failure** and the ⋮ menu; a terminal that starts hidden with 80 × 24; the question before **+**; `enable_chat_commands()` in the desktop app; both style guides. Local checks passed: 12 new tests for the page and 1 for the desktop app; the `desktop-shell` and `desktop-app` suites (565 tests); the engine's `command_purpose` tests; the fast checks; clippy for both crates; `specs:check`. The workspace checks are left to CI. **Seen in the browser** with a **simulated** terminal (`terminal_open`, `terminal_run` and their events were played by hand in the page): every state, also after loading the session again, a double click, an end before `terminal_run` returned, a refusal, switching session and project during a run, `>_`, **+**, and what the two *Look at* actions send (the sending itself was replaced). At 1400, 1024, 980 and 375 px. The app has one light look, so a dark system changes nothing. `serves_the_ui_for_manual_inspection` now has the session "Commands to run" for this. **Deviations:** (1) `POST /api/chat-commands` answers `{"answers": […]}`, because the page treats a plain array as an error. (2) `attachCommandBlocks` has two callers. An answer that follows an approval, a question, a plan or a check never reaches `finalizeChatMessage`, so `finishResumedAnswer` calls it there. (3) A last block that was cut off by stopping the answer gets no buttons. (4) Switching the project keeps a busy terminal; it used to be replaced, which would have stopped the run. (5) The *Look at* actions show a message instead of sending while Damaian works or waits for a decision, because a note would not carry the run. (6) After the page itself was reloaded, a run that still goes on is read from the session every three seconds. (7) Up to 1100 px the page scrolls and the terminal is below the conversation, so `>_` also scrolls to it. (8) No new engine test: `failed_exploration_commands_record_no_finding_and_still_reach_the_model` already shows that the output of a command Damaian ran reaches the model. **Found, not changed:** answers after a decision also get no **Start worker** under a `worker-prompt` block and no syntax colours until the session is loaded again. The header's own terminal button does not scroll to the panel in a window up to 1100 px. **For Task 5:** nothing here ran in the real app. Try there: the first **Play** with no terminal open, `>_` after it (size and text), a reload during a run, a switch of project during a run and then a **Play** in the other project, **+** during a run, and **Play** in a worker's session. |
 | 5 · Try it in the app, documentation and close-out | Not started | |
 
 ## Task 1 · The terminal reports its commands (req 4, 5, 8)
@@ -135,7 +135,8 @@ pub fn read_chat_command_runs(&self, session_id: &str) -> Result<Vec<ChatCommand
 ```
 
 Route: `POST /api/chat-commands` with `repo` and `commands` (a JSON array of
-strings), answering one `{ "playable": bool, "reason": string|null }` for each.
+strings), answering `{ "answers": […] }` with one
+`{ "playable": bool, "reason": string|null }` for each.
 The session payload gains `chatCommandRuns`.
 
 - [x] Tests for `playable`. Yes: `git push`, `git merge feature`,
@@ -237,41 +238,41 @@ Consumes the route, the events and `chatCommandRuns`. A block belongs to a run
 when the message's task and the command's text are the same; the latest run is
 shown.
 
-- [ ] `attachCommandBlocks(target, sessionId)`, called from `finalizeChatMessage`
+- [x] `attachCommandBlocks(target, sessionId)`, called from `finalizeChatMessage`
       beside `attachWorkerPromptActions`, so never while an answer is streaming.
       One request for all
       marked blocks (`code.className === "language-run-command"`) of a message. `worker-prompt` blocks are left
       alone.
-- [ ] **Copy** on every other code block, and **Play** to its left on a marked
+- [x] **Copy** on every other code block, and **Play** to its left on a marked
       block where the engine allows it. Both are icon buttons with the names "Copy" and "Run in
       terminal". A blocked command shows its reason in place of **Play**.
-- [ ] The states of proposal §2: spinner, output box, "Passed in 20 s", "Failed
+- [x] The states of proposal §2: spinner, output box, "Passed in 20 s", "Failed
       after 47 min", "Stopped", and for `Unknown` "Damaian can't see when this
       command ends". When files changed: "Files changed while it ran".
-- [ ] The `>_` button in the output box opens the panel. Starting a run does not.
-- [ ] A run needs a terminal but not the panel: start one hidden with 80 × 24 and
+- [x] The `>_` button in the output box opens the panel. Starting a run does not.
+- [x] A run needs a terminal but not the panel: start one hidden with 80 × 24 and
       fit it when the panel first opens.
-- [ ] While `busy` is true, every **Play** is disabled with the title "The
+- [x] While `busy` is true, every **Play** is disabled with the title "The
       terminal is busy". This includes something the user started.
-- [ ] **Look at the failure**, and the same in a ⋮ menu after a success, sends "Look at why this
+- [x] **Look at the failure**, and the same in a ⋮ menu after a success, sends "Look at why this
       failed." (or "Look at this result.") as an ordinary user message. The engine
       adds the run itself, so the page never sends output.
-- [ ] **+** asks first while the terminal is busy.
-- [ ] Runs go on when the user opens another session, and show their state when
+- [x] **+** asks first while the terminal is busy.
+- [x] Runs go on when the user opens another session, and show their state when
       they come back or after a reload. Nothing starts by itself.
-- [ ] Without the desktop app there is only **Copy**.
-- [ ] Call `desktop_shell::enable_chat_commands()` in `desktop-app/src/main.rs`,
+- [x] Without the desktop app there is only **Copy**.
+- [x] Call `desktop_shell::enable_chat_commands()` in `desktop-app/src/main.rs`,
       beside `enable_session_hosts` and so before any host starts. From then on
       the model is told about `run-command` blocks and gets the runs.
-- [ ] Approval cards and activity rows (`.activity-command`) never get **Play**:
+- [x] Approval cards and activity rows (`.activity-command`) never get **Play**:
       a source test that `attachCommandBlocks` has one caller and looks only at
       code blocks in an assistant message's own text. An engine test with
       `DAMAIAN_MOCK_MODEL_RESPONSE` or an existing one shows that the output of a
       command Damaian ran reaches the next model request.
-- [ ] Source tests in the style of `tests.rs` for the parts that hold a promise:
+- [x] Source tests in the style of `tests.rs` for the parts that hold a promise:
       output only through `textContent`, no policy rule in `app.js`, a single
       place that calls `terminal_run`.
-- [ ] The command block and its states in the UI style guide.
+- [x] The command block and its states in the UI style guide.
 
 Checks: `node --check crates/desktop-shell/static/app.js`, `npm run lint:web`,
 `cargo nextest run -p desktop-shell -E 'test(/app_js|command_block/)'`.
