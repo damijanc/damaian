@@ -58,6 +58,11 @@ before nested instructions. They are added with context kind
 context keeps its budget priority, and before ordinary project rules such as
 `README.md` and `.editorconfig`.
 
+In a folder that holds several repositories, the request also has the opening of
+the `AGENTS.md` of each repository no context path is in
+([spec 122](122_project_setup/proposal.md), requirement 5). It is an item of its
+own, `subproject_overview`, not an `agent_instruction`.
+
 The chat and edit system prompts tell the model how to interpret
 `agent_instruction` sections and how precedence works.
 
@@ -68,7 +73,8 @@ The chat and edit system prompts tell the model how to interpret
 - A request touching `crates/workspace-engine/src/lib.rs` includes
   `AGENTS.md`, `crates/AGENTS.md`, and
   `crates/workspace-engine/AGENTS.md` in that order.
-- A nested `AGENTS.md` from an unrelated subtree is not included.
+- A nested `AGENTS.md` from an unrelated subtree is not included, except as the
+  opening spec 122 adds in a folder that holds several repositories.
 - A generated edit request receives the same instruction context.
 - Existing context files, project rules, retrieval, and secret redaction continue
   to work through the same `ContextManager::add_file` path.

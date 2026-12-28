@@ -6,8 +6,9 @@ use workspace_engine::{ClientError, Result};
 
 use crate::guard;
 
-/// One materialized fixture: a temporary git repository plus the temporary data
-/// directory the run against it should use.
+/// One materialized fixture: a temporary git repository, or a folder of several
+/// (`repositories` in `fixture.toml`), plus the temporary data directory the run
+/// against it should use.
 pub struct Materialized {
     pub root: PathBuf,
     pub version: String,
@@ -35,6 +36,11 @@ struct FixtureSpec {
     symlinks: Vec<SymlinkSpec>,
     #[serde(default)]
     github_remote: Option<GithubRemoteSpec>,
+    /// Directories that become repositories of their own, each with one
+    /// commit, while the fixture's root stays out of Git (spec 122). Empty is
+    /// the usual shape: the root is the one repository.
+    #[serde(default)]
+    repositories: Vec<String>,
 }
 
 /// A github.com `origin` that is really a local bare repository (spec 37
@@ -124,14 +130,18 @@ pub fn materialize(name: &str) -> Result<Materialized> {
     // fixture.toml is harness metadata, not part of the repository under test.
     let _ = std::fs::remove_file(root.join("fixture.toml"));
 
-    run_git(&root, &["init", "--quiet"])?;
-    run_git(&root, &["config", "user.email", "eval@damaian.invalid"])?;
-    run_git(&root, &["config", "user.name", "Damaian Eval"])?;
-    // A worktree commit below must not try to GPG-sign, whatever the user's
-    // global git config says.
-    run_git(&root, &["config", "commit.gpgsign", "false"])?;
-    run_git(&root, &["add", "."])?;
-    run_git(&root, &["commit", "--quiet", "-m", "Fixture baseline"])?;
+    if spec.repositories.is_empty() {
+        commit_baseline(&root)?;
+    } else {
+        if !spec.worktrees.is_empty() || spec.github_remote.is_some() {
+            return Err(ClientError::InvalidInput(format!(
+                "fixture {name}: `repositories` leaves the root out of Git, so it cannot be combined with `worktrees` or `github_remote`"
+            )));
+        }
+        for repository in &spec.repositories {
+            commit_baseline(&root.join(repository))?;
+        }
+    }
 
     for worktree in &spec.worktrees {
         let path = root.join(&worktree.path);
@@ -215,6 +225,18 @@ pub fn materialize(name: &str) -> Result<Materialized> {
         data_dir,
         origin,
     })
+}
+
+/// Makes `repo` a repository with one commit of everything in it.
+fn commit_baseline(repo: &Path) -> Result<()> {
+    run_git(repo, &["init", "--quiet"])?;
+    run_git(repo, &["config", "user.email", "eval@damaian.invalid"])?;
+    run_git(repo, &["config", "user.name", "Damaian Eval"])?;
+    // A worktree commit must not try to GPG-sign, whatever the user's global
+    // git config says.
+    run_git(repo, &["config", "commit.gpgsign", "false"])?;
+    run_git(repo, &["add", "."])?;
+    run_git(repo, &["commit", "--quiet", "-m", "Fixture baseline"])
 }
 
 fn read_spec(source: &Path) -> Result<FixtureSpec> {

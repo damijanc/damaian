@@ -1,12 +1,19 @@
 use super::*;
 
-/// `system_prompt` plus the paragraphs for what the host and the session can
-/// do: run a command with one click (spec 123), and hand work off.
-/// `system_prompt` itself never changes, which is how either being off stays
-/// byte-for-byte off (spec 57 requirement 1, spec 123 requirement 13).
+/// What the model is told when the opened folder holds several repositories,
+/// verbatim from spec 122 Task 3. Sent only with the list it refers to.
+pub(super) const SUBPROJECTS_PARAGRAPH: &str = "The opened folder holds several repositories, listed as subprojects. The user sees one project: never ask them to choose one unless you cannot tell which they mean. Work out which subprojects the task concerns and name them in the plan. Before changing one, read its AGENTS.md in full, and that of any other whose opening bears on the task. Follow any order they give for work across repositories. A subproject's own rules apply only to files inside it; the parent folder's AGENTS.md applies to all of them.";
+
+/// `system_prompt` plus the paragraphs for what the opened folder holds
+/// (spec 122) and for what the host and the session can do: run a command with
+/// one click (spec 123), and hand work off.
+/// `system_prompt` itself never changes, which is how each being off stays
+/// byte-for-byte off (spec 57 requirement 1, spec 122 requirement 2, spec 123
+/// requirement 13).
 pub(super) fn system_prompt_for_session(
     mode: SessionMode,
     options: &ChatTurnOptions,
+    lists_subprojects: bool,
     can_run_commands: bool,
     offer_handoffs: bool,
     shell: &str,
@@ -17,6 +24,10 @@ pub(super) fn system_prompt_for_session(
         options.synchronous_user_present,
         shell,
     );
+    if lists_subprojects {
+        prompt.push_str("\n\n");
+        prompt.push_str(SUBPROJECTS_PARAGRAPH);
+    }
     // Spec 118 §5.5, O3: the sentence is sent only when a skill is active, so
     // with no skill the prompt is byte-identical to today's.
     if options.skill.is_some() {

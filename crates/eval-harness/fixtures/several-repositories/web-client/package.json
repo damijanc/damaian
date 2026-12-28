@@ -1,0 +1,6 @@
+{
+  "name": "invoices-web-client",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node test/invoice.test.js" }
+}

@@ -103,7 +103,9 @@ Two rules worth keeping:
 Add a directory under `crates/eval-harness/fixtures/` containing a
 `fixture.toml` with a `version`, plus the tree. Fixtures cannot ship a nested
 `.git`; the harness copies the tree to a temporary directory and `git init`s it
-per run. **Bump the fixture's `version` whenever its contents change** — a
+per run. For a folder that holds several repositories, name them in
+`repositories`: each becomes a repository of its own and the folder above them
+stays out of Git (see `several-repositories`). **Bump the fixture's `version` whenever its contents change** — a
 result is only comparable against a baseline produced from the same fixture.
 
 Note that `.gitignore` excludes `.env` and `*.pem`, so a fixture cannot use

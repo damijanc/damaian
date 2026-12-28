@@ -2439,6 +2439,7 @@ impl ChatOrchestrator {
             ModelMessage::system(system_prompt_for_session(
                 SessionMode::Code,
                 &options,
+                context.lists_subprojects(),
                 self.chat_commands,
                 offer_handoffs,
                 &self.config.shell,

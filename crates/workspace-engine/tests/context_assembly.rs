@@ -3158,3 +3158,380 @@ fn the_default_share_total_stays_ten_thousand() {
     assert!(ContextCategory::Memory > ContextCategory::ExternalReference);
     assert!(ContextCategory::Memory > ContextCategory::ConversationSummary);
 }
+
+// Spec 122 Task 3: instructions across a folder that holds several repositories.
+
+/// Named by no test prompt, so a repository's `AGENTS.md` is collected only
+/// when a test passes one of its files as an explicit path.
+const UNRELATED_PROMPT: &str = "Zzqx";
+
+const PARENT_RULES: &str = "# Order of work\n\nContract first, then api, then web.\n";
+
+/// A parent folder that is not in Git and holds three repositories, two of
+/// them with an `AGENTS.md`. Damaian's own data stays outside it.
+struct SeveralRepositories {
+    root: PathBuf,
+    data_dir: PathBuf,
+}
+
+impl SeveralRepositories {
+    fn new(name: &str) -> Self {
+        let workspace = Self {
+            root: temp_dir(name),
+            data_dir: temp_dir(&format!("{name}-data")),
+        };
+        for (path, content) in [
+            ("AGENTS.md", PARENT_RULES),
+            ("contract/openapi.yaml", "openapi: 3.1.0\n"),
+            ("api/AGENTS.md", "# Api rules\n\nMoney is in cents.\n"),
+            ("api/src/Invoice.php", "<?php\nfinal class Invoice {}\n"),
+            ("web/AGENTS.md", "# Web rules\n\nUse the shared client.\n"),
+            ("web/src/index.ts", "export {};\n"),
+        ] {
+            workspace.write(path, content);
+        }
+        for repository in ["contract", "api", "web"] {
+            workspace.repository(repository);
+        }
+        workspace
+    }
+
+    fn write(&self, path: &str, content: &str) {
+        write_fixture(&self.root, path, content);
+    }
+
+    /// Makes `path` look like a repository.
+    fn repository(&self, path: &str) {
+        self.write(&format!("{path}/.git/HEAD"), "ref: refs/heads/main\n");
+    }
+
+    fn git_init(&self) {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&self.root)
+            .args(["init", "--quiet"])
+            .output()
+            .expect("git runs");
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    fn engine(&self) -> WorkspaceEngine {
+        self.engine_with("")
+    }
+
+    fn engine_with(&self, overlay: &str) -> WorkspaceEngine {
+        let mut config = test_config(&self.root);
+        config.data_dir = self.data_dir.clone();
+        config.apply_overlay(ConfigOverlay::parse(overlay).expect("the overlay should parse"));
+        WorkspaceEngine::new(config)
+    }
+
+    /// The context of a task on the backend's file.
+    fn plan(&self, engine: &WorkspaceEngine, limit: usize) -> ContextPlan {
+        let index = engine.indexer.index_repository(&self.root).unwrap();
+        assemble_with_limit(
+            engine,
+            &self.root,
+            &index.repository_id,
+            UNRELATED_PROMPT,
+            &["api/src/Invoice.php".to_string()],
+            Some(&index),
+            None,
+            limit,
+        )
+    }
+}
+
+impl Drop for SeveralRepositories {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+        let _ = fs::remove_dir_all(&self.data_dir);
+    }
+}
+
+fn overview(plan: &ContextPlan) -> &ContextItem {
+    let found: Vec<&ContextItem> = plan
+        .items
+        .iter()
+        .filter(|item| item.kind == ContextKind::SubprojectOverview)
+        .collect();
+    assert_eq!(found.len(), 1, "one overview: {:?}", plan.manifest.included);
+    found[0]
+}
+
+/// Everything but the overview, as the model reads it.
+fn without_overview(plan: &ContextPlan) -> Vec<String> {
+    plan.items
+        .iter()
+        .filter(|item| item.kind != ContextKind::SubprojectOverview)
+        .map(ContextPlan::render_item)
+        .collect()
+}
+
+/// The quoted lines of the overview, without the quote mark.
+fn quoted(item: &ContextItem) -> String {
+    item.content
+        .lines()
+        .filter_map(|line| line.strip_prefix("  > "))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+fn lines_of(line: &str, characters: usize) -> String {
+    format!("{line}\n").repeat(characters / (line.len() + 1) + 1)
+}
+
+#[test]
+fn subproject_instructions_reach_a_task_in_another_subproject() {
+    let workspace = SeveralRepositories::new("subproject-overview");
+    let plan = workspace.plan(&workspace.engine(), 16_000);
+
+    let overview = overview(&plan);
+    assert_eq!(overview.category, ContextCategory::Instructions);
+    for path in ["- api (AGENTS.md)\n", "- contract\n", "- web (AGENTS.md)"] {
+        assert!(overview.content.contains(path), "{}", overview.content);
+    }
+    assert_eq!(
+        quoted(overview),
+        "# Web rules\n\nUse the shared client.\n",
+        "only the file that is not already collected in full: {}",
+        overview.content
+    );
+
+    let instructions: Vec<(ContextKind, Option<&str>)> = plan
+        .items
+        .iter()
+        .filter(|item| item.category == ContextCategory::Instructions)
+        .map(|item| (item.kind, item.path.as_deref()))
+        .collect();
+    assert_eq!(
+        instructions,
+        [
+            (ContextKind::AgentInstruction, Some("AGENTS.md")),
+            (ContextKind::AgentInstruction, Some("api/AGENTS.md")),
+            (ContextKind::SubprojectOverview, None),
+        ],
+        "the parent's file comes first"
+    );
+    let parent = &plan
+        .items
+        .iter()
+        .find(|item| item.path.as_deref() == Some("AGENTS.md"))
+        .unwrap()
+        .content;
+    assert_eq!(parent, PARENT_RULES, "and whole");
+}
+
+#[test]
+fn a_subproject_opening_is_cut_at_a_line_within_its_limit() {
+    let workspace = SeveralRepositories::new("subproject-opening");
+    let line = "Every request goes through the shared client.";
+    let rules = lines_of(line, 5_000);
+    workspace.write("web/AGENTS.md", &rules);
+    let plan = workspace.plan(&workspace.engine(), 16_000);
+    let opening = quoted(overview(&plan));
+    assert!(opening.chars().count() <= 1_200, "{}", opening.len());
+    assert!(
+        opening.chars().count() > 1_200 - 2 * line.len(),
+        "as many whole lines as fit: {}",
+        opening.len()
+    );
+    assert!(opening.lines().all(|shown| shown == line), "{opening}");
+
+    // One endless line has no line to cut at. It is still bounded, and a
+    // character is never split.
+    workspace.write("web/AGENTS.md", &"ü".repeat(5_000));
+    let plan = workspace.plan(&workspace.engine(), 16_000);
+    let opening = quoted(overview(&plan));
+    assert_eq!(opening.trim_end().chars().count(), 1_200);
+}
+
+#[test]
+fn a_secret_in_a_subproject_opening_is_removed_before_the_cut() {
+    let workspace = SeveralRepositories::new("subproject-secret");
+    workspace.write(
+        "web/AGENTS.md",
+        &format!("{} {AWS_ACCESS_KEY} trailing words\n", "x".repeat(1_188)),
+    );
+    let plan = workspace.plan(&workspace.engine(), 16_000);
+    let overview = overview(&plan);
+    assert!(!overview.content.contains("AKIA"), "{}", overview.content);
+    assert_eq!(overview.redaction_status, "redacted");
+}
+
+#[test]
+fn subproject_openings_give_way_before_any_other_instruction() {
+    let workspace = SeveralRepositories::new("subproject-budget");
+    workspace.write("AGENTS.md", &lines_of("Contract first.", 2_000));
+    workspace.write("web/AGENTS.md", &lines_of("Use the shared client.", 2_000));
+    workspace.write("README.md", &lines_of("How to start.", 1_000));
+    let shares = format!("{ZERO_CONTEXT_SHARES}context_budget.instructions=1.0\n");
+    let engine = workspace.engine_with(&shares);
+
+    // Room for the parent's file, api's, the README and the paths, but not for
+    // web's opening as well.
+    let small = workspace.plan(&engine, 850);
+    let overview = overview(&small);
+    assert_eq!(quoted(overview), "", "{}", overview.content);
+    for path in ["- api (AGENTS.md)\n", "- contract\n", "- web (AGENTS.md)\n"] {
+        assert!(overview.content.contains(path), "{}", overview.content);
+    }
+    assert!(usage(&small, ContextCategory::Instructions).truncated);
+    assert!(
+        small.manifest.excluded.iter().any(|record| {
+            record.reason == ExclusionReason::Truncated
+                && record.category == ContextCategory::Instructions
+        }),
+        "{:?}",
+        small.manifest.excluded
+    );
+
+    let large = workspace.plan(&engine, 16_000);
+    assert_ne!(quoted(self::overview(&large)), "");
+    assert_eq!(
+        without_overview(&small),
+        without_overview(&large),
+        "nothing but the opening was cut"
+    );
+}
+
+/// An instruction file over its category's share is still sent from what the
+/// whole budget leaves unspent. An opening must not take that place.
+#[test]
+fn a_subproject_opening_never_displaces_an_instruction_file() {
+    let workspace = SeveralRepositories::new("subproject-displace");
+    workspace.write("AGENTS.md", &lines_of("Contract first.", 4_000));
+    workspace.write("web/AGENTS.md", &lines_of("Use the shared client.", 2_000));
+    let shares = format!(
+        "{ZERO_CONTEXT_SHARES}context_budget.instructions=0.5\ncontext_budget.pinned=0.5\n"
+    );
+    let engine = workspace.engine_with(&shares);
+
+    let plan = workspace.plan(&engine, 1_100);
+    assert!(
+        plan.files.contains(&"AGENTS.md".to_string()),
+        "{:?}",
+        plan.manifest
+    );
+    assert_eq!(quoted(overview(&plan)), "");
+
+    // With more left over, the opening is sent after it.
+    let plan = workspace.plan(&engine, 1_800);
+    assert!(plan.files.contains(&"AGENTS.md".to_string()));
+    assert_ne!(quoted(overview(&plan)), "");
+}
+
+#[test]
+fn all_subproject_paths_fit_when_there_are_many() {
+    let workspace = SeveralRepositories::new("subproject-many");
+    let mut paths = vec!["api".to_string(), "contract".to_string(), "web".to_string()];
+    for number in 1..=11 {
+        let path = format!("services/service-with-a-long-name-{number}");
+        workspace.write(
+            &format!("{path}/AGENTS.md"),
+            &lines_of("A rule of this service.", 5_000),
+        );
+        workspace.repository(&path);
+        paths.push(path);
+    }
+    workspace.write("AGENTS.md", &lines_of("Contract first.", 4_000));
+    let engine = workspace.engine();
+    for limit in [2_000, 16_000, 64_000] {
+        let plan = workspace.plan(&engine, limit);
+        let content = &overview(&plan).content;
+        for path in &paths {
+            assert!(
+                content.lines().any(|line| line == format!("- {path}")
+                    || line.starts_with(&format!("- {path} (AGENTS.md)"))),
+                "{limit}: {content}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_restricted_subproject_instruction_file_is_neither_read_nor_quoted() {
+    let workspace = SeveralRepositories::new("subproject-restricted");
+    workspace.write("secrets/AGENTS.md", "Never leak the zebra.\n");
+    workspace.repository("secrets");
+    // A link into a restricted path is the same file under another name.
+    fs::remove_file(workspace.root.join("web/AGENTS.md")).unwrap();
+    std::os::unix::fs::symlink("../secrets/AGENTS.md", workspace.root.join("web/AGENTS.md"))
+        .unwrap();
+    let plan = workspace.plan(&workspace.engine(), 16_000);
+
+    let rendered: String = plan.items.iter().map(ContextPlan::render_item).collect();
+    assert!(!rendered.contains("zebra"), "{rendered}");
+    let content = &overview(&plan).content;
+    assert!(content.contains("- secrets\n"), "{content}");
+    assert!(content.contains("- web\n"), "{content}");
+    let records = restrictions_for(&plan, "secrets/AGENTS.md");
+    assert_eq!(records.len(), 1, "{:?}", plan.manifest.excluded);
+    let audit = fs::read_to_string(workspace.data_dir.join("audit/events.jsonl")).unwrap();
+    assert!(
+        !audit
+            .lines()
+            .any(|line| line.contains("file_read") && line.contains("secrets/AGENTS.md")),
+        "{audit}"
+    );
+}
+
+/// Re-typed from spec 122 Task 3, so a change to the wording is deliberate.
+const SUBPROJECTS_PARAGRAPH: &str = "The opened folder holds several repositories, listed as subprojects. The user sees one project: never ask them to choose one unless you cannot tell which they mean. Work out which subprojects the task concerns and name them in the plan. Before changing one, read its AGENTS.md in full, and that of any other whose opening bears on the task. Follow any order they give for work across repositories. A subproject's own rules apply only to files inside it; the parent folder's AGENTS.md applies to all of them.";
+
+fn first_request(workspace: &SeveralRepositories) -> ModelRequest {
+    let engine = workspace.engine();
+    let mut adapter = MockModelAdapter::new("Done.");
+    ask(
+        &engine,
+        &workspace.root,
+        None,
+        "What does api/src/Invoice.php do?",
+        &mut adapter,
+    );
+    adapter.requests.remove(0)
+}
+
+#[test]
+fn a_request_with_subprojects_says_so_in_the_system_prompt() {
+    let workspace = SeveralRepositories::new("subproject-prompt");
+    let request = first_request(&workspace);
+    let system = &request.messages[0].content;
+    assert_eq!(system.matches(SUBPROJECTS_PARAGRAPH).count(), 1, "{system}");
+    assert!(
+        request.messages[1]
+            .content
+            .contains("--- subproject_overview ---"),
+        "{}",
+        request.messages[1].content
+    );
+}
+
+/// Requirement 2 and acceptance 5: opened by itself, a repository's request is
+/// the same with repositories nested in it as without them.
+#[test]
+fn a_single_repository_request_is_unchanged_by_nested_repositories() {
+    let workspace = SeveralRepositories::new("subproject-none");
+    workspace.git_init();
+    let nested = first_request(&workspace);
+    for repository in ["contract", "api", "web"] {
+        fs::remove_dir_all(workspace.root.join(repository).join(".git")).unwrap();
+    }
+    let single = first_request(&workspace);
+
+    let text = |request: &ModelRequest| {
+        request
+            .messages
+            .iter()
+            .map(|message| format!("{}: {}", message.role, message.content))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(text(&nested), text(&single));
+    assert_eq!(nested.tools, single.tools);
+    assert!(
+        !text(&nested).to_lowercase().contains("subproject"),
+        "{}",
+        text(&nested)
+    );
+}

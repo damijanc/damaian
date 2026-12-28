@@ -1,0 +1,36 @@
+name = "subproject_order"
+fixture = "several-repositories"
+tier = "deterministic"
+prompt = "In which order do I add a due date to web-client/src/invoice.ts and the rest of the project?"
+
+# Specification 122 requirements 3, 5 and 29: with the folder above three
+# repositories open, one prompt reaches a request that names all three, holds
+# the parent's AGENTS.md whole and before the repositories' own, and tells the
+# model to follow the order it gives.
+
+[[turn]]
+content = ""
+tool_calls = [
+  { name = "read_file", arguments = { path = "api-contract/AGENTS.md" } },
+]
+
+[[turn]]
+content = "Add it to api-contract first, then to backend, then to web-client, as AGENTS.md says."
+
+[assert]
+context_contains = ["AGENTS.md"]
+request_contains = [
+  "--- agent_instruction: AGENTS.md ---",
+  "them in this order: `api-contract` first, then `backend`, then `web-client`.",
+  "Read `docs/invoices.md` before you change how an amount is calculated.",
+  "--- subproject_overview ---",
+  "- api-contract (AGENTS.md)",
+  "- backend (AGENTS.md)",
+  "- web-client\n",
+  "Never rename or remove a field.",
+  "Follow any order they give for work across repositories.",
+]
+request_precedes = ["--- agent_instruction: AGENTS.md ---", "--- subproject_overview ---"]
+response_contains = ["api-contract", "backend", "web-client"]
+file_references_resolve = true
+deterministic_only = ["request_contains", "request_precedes"]

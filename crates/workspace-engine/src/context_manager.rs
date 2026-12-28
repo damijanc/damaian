@@ -32,6 +32,15 @@ const PROJECT_RULES: &[&str] = &[
     "build.gradle",
 ];
 
+/// The longest opening of a subproject's `AGENTS.md` in the overview, in
+/// characters (spec 122 Task 3).
+const SUBPROJECT_OPENING_CHARS: usize = 1_200;
+
+/// What each opening may take, longest first, when the budget is short. All
+/// openings shrink together, so no subproject's rules are hidden by another's.
+/// `0` leaves the list of subprojects.
+const SUBPROJECT_OPENING_STEPS: [usize; 4] = [SUBPROJECT_OPENING_CHARS, 600, 300, 0];
+
 /// The budget and priority bucket an item belongs to (proposal §5.1, §5.2).
 ///
 /// Declaration order is the pipeline order and therefore the item order under
@@ -272,6 +281,9 @@ pub enum ContextKind {
     ExplicitFile,
     AgentInstruction,
     ProjectRule,
+    /// The repositories of a folder that holds several, each with the opening
+    /// of its `AGENTS.md` (spec 122 requirement 5).
+    SubprojectOverview,
     HookContext,
     /// The instructions of a skill selected for this task (spec 118 §5.5).
     SkillInstruction,
@@ -295,6 +307,7 @@ impl ContextKind {
             Self::ExplicitFile => "explicit_file",
             Self::AgentInstruction => "agent_instruction",
             Self::ProjectRule => "project_rule",
+            Self::SubprojectOverview => "subproject_overview",
             Self::HookContext => "hook_context",
             Self::SkillInstruction => "skill_instruction",
             Self::RepositoryMap => "repository_map",
@@ -317,9 +330,10 @@ impl ContextKind {
     pub fn category(self) -> ContextCategory {
         match self {
             Self::UserPrompt => ContextCategory::Required,
-            Self::AgentInstruction | Self::ProjectRule | Self::SkillInstruction => {
-                ContextCategory::Instructions
-            }
+            Self::AgentInstruction
+            | Self::ProjectRule
+            | Self::SubprojectOverview
+            | Self::SkillInstruction => ContextCategory::Instructions,
             Self::HookContext => ContextCategory::HookContext,
             // The user chose to show it, like a pin, and it must not lose its
             // place to search results: the message is often about it.
@@ -994,6 +1008,14 @@ impl ContextPlan {
         prompt_sections(&self.items)
     }
 
+    /// Whether the plan lists the repositories of a folder that holds several
+    /// (spec 122 requirement 5).
+    pub fn lists_subprojects(&self) -> bool {
+        self.items
+            .iter()
+            .any(|item| item.kind == ContextKind::SubprojectOverview)
+    }
+
     /// The unique included paths, in inclusion order.
     pub fn included_paths(&self) -> &[String] {
         &self.files
@@ -1141,6 +1163,9 @@ struct MergedFile {
 enum PendingItem {
     Item(ContextItem),
     Block(BlockItem),
+    /// Fitted to the budget after everything else, see
+    /// [`SubprojectOverview`].
+    Subprojects(SubprojectOverview),
 }
 
 impl PendingItem {
@@ -1148,6 +1173,7 @@ impl PendingItem {
         match self {
             Self::Item(item) => item.category,
             Self::Block(block) => block.kind.category(),
+            Self::Subprojects(_) => ContextKind::SubprojectOverview.category(),
         }
     }
 
@@ -1155,7 +1181,7 @@ impl PendingItem {
         match self {
             Self::Item(item) => item.tokens,
             // A block is rendered by the budget pass, which measures it then.
-            Self::Block(_) => 0,
+            Self::Block(_) | Self::Subprojects(_) => 0,
         }
     }
 }
@@ -1184,6 +1210,71 @@ enum BlockContent {
         index: SymbolIndex,
         matches: Vec<SymbolMatch>,
     },
+}
+
+/// The repositories of a folder that holds several, before the budget decides
+/// how much of each `AGENTS.md` is shown (spec 122 requirements 5 and 29).
+#[derive(Debug)]
+struct SubprojectOverview {
+    entries: Vec<SubprojectEntry>,
+}
+
+#[derive(Debug)]
+struct SubprojectEntry {
+    path: String,
+    /// It has an `AGENTS.md` that may be read.
+    has_instructions: bool,
+    /// The file's text, redacted, unless it is already an item of its own.
+    instructions: Option<String>,
+    redacted: bool,
+}
+
+impl SubprojectOverview {
+    /// The list with openings of at most `max_chars` characters each. An
+    /// opening is quoted, so no line in it can pass for a subproject or for the
+    /// header of another context item.
+    fn render(&self, max_chars: usize) -> String {
+        let mut output = String::from(
+            "Subprojects: the repositories in the opened folder. An opening is only the start of that AGENTS.md.\n",
+        );
+        for entry in &self.entries {
+            output.push_str("- ");
+            output.push_str(&entry.path);
+            if entry.has_instructions {
+                output.push_str(" (AGENTS.md)");
+            }
+            let instructions = entry.instructions.as_deref().filter(|_| max_chars > 0);
+            if let Some(instructions) = instructions {
+                let opening = cut_at_line(instructions, max_chars);
+                output.push_str(if opening.len() == instructions.len() {
+                    " complete:\n"
+                } else {
+                    " opening:\n"
+                });
+                for line in opening.lines() {
+                    output.push_str("  > ");
+                    output.push_str(line);
+                    output.push('\n');
+                }
+            } else {
+                output.push('\n');
+            }
+        }
+        output
+    }
+}
+
+/// `text`, or as many whole lines of it as fit in `max_chars` characters. A
+/// first line longer than that is cut between two characters.
+fn cut_at_line(text: &str, max_chars: usize) -> &str {
+    let Some((end, next)) = text.char_indices().nth(max_chars) else {
+        return text;
+    };
+    let head = &text[..end];
+    if next == '\n' {
+        return head;
+    }
+    head.rfind('\n').map_or(head, |line_end| &head[..line_end])
 }
 
 /// Group by path, absorb ranges under a whole-file item, and merge overlapping
@@ -1758,6 +1849,22 @@ impl ContextManager {
             );
         }
 
+        // After the pins, so a file that is already sent whole is not repeated
+        // as an opening. Like the `AGENTS.md` hierarchy, it is not one of the
+        // files the session's path restriction chooses between.
+        if let Some(overview) = repository_map.as_ref().and_then(|map| {
+            self.subproject_overview(
+                repository_root,
+                repository_id,
+                task_id,
+                map,
+                &files,
+                &mut excluded,
+            )
+        }) {
+            pending.push(PendingItem::Subprojects(overview));
+        }
+
         // After instructions and rules, before retrieved files: under a tight
         // budget the map displaces retrieved files, never instructions. The
         // block is kept unrendered so its category share can choose the ceiling
@@ -1920,6 +2027,122 @@ impl ContextManager {
         )
     }
 
+    /// Each subproject with the text of its `AGENTS.md`, or `None` for a folder
+    /// without subprojects. A file on a restricted path is recorded, not read
+    /// and not mentioned.
+    fn subproject_overview(
+        &self,
+        repository_root: &Path,
+        repository_id: &str,
+        task_id: &str,
+        map: &RepositoryMap,
+        files: &[String],
+        excluded: &mut Vec<ExclusionRecord>,
+    ) -> Option<SubprojectOverview> {
+        let entries: Vec<SubprojectEntry> = map
+            .subprojects()
+            .into_iter()
+            .map(|subproject| {
+                let mut entry = SubprojectEntry {
+                    path: subproject.path.clone(),
+                    has_instructions: false,
+                    instructions: None,
+                    redacted: false,
+                };
+                let named = format!("{}/{AGENT_INSTRUCTIONS_FILE}", subproject.path);
+                if !repository_root.join(&named).is_file() {
+                    return entry;
+                }
+                // The name and what it resolves to: a link must not lead into
+                // or out of a restricted path.
+                let path = self.normalise_candidate(repository_root, &named, false);
+                for candidate in [&named, &path] {
+                    if let Some(reason) =
+                        self.collection_exclusion(CollectionSource::Instruction, candidate)
+                    {
+                        push_exclusion(
+                            excluded,
+                            ExclusionRecord {
+                                reason,
+                                path: Some(candidate.clone()),
+                                range: None,
+                                category: ContextKind::SubprojectOverview.category(),
+                                detail: None,
+                            },
+                        );
+                        return entry;
+                    }
+                }
+                if files.contains(&path) {
+                    entry.has_instructions = true;
+                    return entry;
+                }
+                match self.file_access.read_file(
+                    repository_root,
+                    &path,
+                    Some(task_id),
+                    Some(repository_id),
+                    false,
+                    false,
+                    crate::file_access::ReadWindow::Whole,
+                ) {
+                    Ok(file) => {
+                        // `read_file` redacts, so every cut comes after it: a
+                        // cut could leave half a secret that nothing
+                        // recognises.
+                        let text = file.content.trim();
+                        entry.has_instructions = true;
+                        entry.redacted = file.redaction_status == "redacted";
+                        entry.instructions = (!text.is_empty()).then(|| text.to_string());
+                    }
+                    Err(error) => {
+                        record_read_failure(
+                            excluded,
+                            &path,
+                            None,
+                            ContextKind::SubprojectOverview,
+                            &error,
+                        );
+                    }
+                }
+                entry
+            })
+            .collect();
+        (!entries.is_empty()).then_some(SubprojectOverview { entries })
+    }
+
+    /// The overview with openings of at most `max_chars` characters, as an item.
+    fn subproject_item(
+        &self,
+        overview: &SubprojectOverview,
+        max_chars: usize,
+    ) -> Option<ContextItem> {
+        let mut item = add_text(
+            &self.scanner,
+            ContextKind::SubprojectOverview,
+            None,
+            None,
+            None,
+            &overview.render(max_chars),
+        )?;
+        if max_chars > 0 && overview.entries.iter().any(|entry| entry.redacted) {
+            item.redaction_status = "redacted".to_string();
+        }
+        Some(item)
+    }
+
+    /// The overview with the longest openings that fit in `max_tokens`.
+    fn fit_subprojects(
+        &self,
+        overview: &SubprojectOverview,
+        max_tokens: usize,
+    ) -> Option<ContextItem> {
+        SUBPROJECT_OPENING_STEPS
+            .iter()
+            .filter_map(|max_chars| self.subproject_item(overview, *max_chars))
+            .find(|item| item.tokens <= max_tokens)
+    }
+
     /// Divide the limit by category share, drop or shorten over-share items, and
     /// build the plan (proposal §5.2, §5.7).
     ///
@@ -1993,6 +2216,17 @@ impl ContextManager {
         // pipeline order and then priority order. Recorded as exclusions only
         // after the backfill below has had its chance at them.
         let mut dropped: Vec<(ContextCategory, usize)> = Vec::new();
+        // The bare list of subprojects is set aside in its category, so that it
+        // always fits. The openings are the first thing cut: they get what the
+        // category has left once nothing in it was dropped, and otherwise wait
+        // until every dropped item has had its chance at the space (spec 122
+        // requirement 29).
+        let overview = pending.iter().enumerate().find_map(|(index, item)| {
+            let PendingItem::Subprojects(overview) = item else {
+                return None;
+            };
+            Some((index, overview, self.subproject_item(overview, 0)?))
+        });
         for category in ContextCategory::BUDGETED {
             let share = self.budget.share(category);
             // Integer basis points all the way: no float decides inclusion.
@@ -2005,6 +2239,11 @@ impl ContextManager {
             let mut used = 0usize;
             let mut kept = 0usize;
             let mut truncated = false;
+            let set_aside = overview
+                .as_ref()
+                .filter(|(_, _, list)| list.category == category && list.tokens <= allocation)
+                .map_or(0, |(_, _, list)| list.tokens);
+            let item_allocation = allocation - set_aside;
 
             // Every item is offered what is left, in priority order. An item
             // that does not fit is dropped alone: stopping at the first miss let
@@ -2015,13 +2254,28 @@ impl ContextManager {
             for index in self.priority_order(category, &pending, &indices[category as usize]) {
                 match &pending[index] {
                     PendingItem::Item(item) => {
-                        if used + item.tokens <= allocation {
+                        if used + item.tokens <= item_allocation {
                             used += item.tokens;
                             kept += 1;
                             placed[index] = Some(item.clone());
                         } else {
                             dropped.push((category, index));
                             truncated = true;
+                        }
+                    }
+                    // Last in its category (`priority_order`).
+                    PendingItem::Subprojects(overview) => {
+                        let room = if truncated {
+                            set_aside
+                        } else {
+                            allocation - used
+                        };
+                        if set_aside > 0
+                            && let Some(item) = self.fit_subprojects(overview, room)
+                        {
+                            used += item.tokens;
+                            kept += 1;
+                            placed[index] = Some(item);
                         }
                     }
                     PendingItem::Block(block) => {
@@ -2134,6 +2388,48 @@ impl ContextManager {
                 still_dropped.push((category, index));
             }
         }
+        if let Some((index, overview, list)) = &overview {
+            let full = self.subproject_item(overview, SUBPROJECT_OPENING_CHARS);
+            let shown = placed[*index].as_ref().map_or(0, |item| item.tokens);
+            if self.budget.share(list.category) != 0
+                && let Some(item) = self.fit_subprojects(overview, shown + spare)
+                && item.tokens > shown
+                && let Some(usage) = categories
+                    .iter_mut()
+                    .find(|usage| usage.category == list.category)
+            {
+                usage.allocated += item.tokens - shown;
+                usage.used += item.tokens - shown;
+                usage.items += usize::from(shown == 0);
+                placed[*index] = Some(item);
+            }
+            let cut = match &placed[*index] {
+                None => Some((
+                    ExclusionReason::CategoryBudgetExhausted,
+                    "the category share is exhausted",
+                )),
+                Some(item) if full.is_some_and(|full| full.content != item.content) => Some((
+                    ExclusionReason::Truncated,
+                    "the openings of the subprojects' AGENTS.md were shortened or left out",
+                )),
+                Some(_) => None,
+            };
+            if let Some((reason, detail)) = cut {
+                excluded.push(ExclusionRecord {
+                    reason,
+                    path: None,
+                    range: None,
+                    category: list.category,
+                    detail: Some(detail.to_string()),
+                });
+                if let Some(usage) = categories
+                    .iter_mut()
+                    .find(|usage| usage.category == list.category)
+                {
+                    usage.truncated = true;
+                }
+            }
+        }
         // A category whose every dropped item was backfilled is no longer
         // truncated, unless a block in it was re-rendered short or dropped.
         for usage in categories.iter_mut() {
@@ -2199,7 +2495,7 @@ impl ContextManager {
     /// Only `Instructions` differs from collection order: prompt order stays
     /// root-before-nested, but truncation keeps the most specific `AGENTS.md`
     /// (nested instructions override broader ones), then broader files, then
-    /// the root project rules (proposal §5.3).
+    /// the root project rules (proposal §5.3), then the subproject overview.
     fn priority_order(
         &self,
         category: ContextCategory,
@@ -2209,16 +2505,17 @@ impl ContextManager {
         let mut order = indices.to_vec();
         if category == ContextCategory::Instructions {
             order.sort_by_key(|&index| {
-                let (project_rule, depth) = match &pending[index] {
+                let (rank, depth) = match &pending[index] {
                     PendingItem::Item(item) if item.kind == ContextKind::AgentInstruction => (
-                        false,
+                        0,
                         item.path
                             .as_deref()
                             .map_or(0, |path| path.matches('/').count()),
                     ),
-                    _ => (true, 0),
+                    PendingItem::Subprojects(_) => (2, 0),
+                    _ => (1, 0),
                 };
-                (project_rule, std::cmp::Reverse(depth), index)
+                (rank, std::cmp::Reverse(depth), index)
             });
         }
         order
@@ -2841,7 +3138,7 @@ fn budget_exclusion(
 ) {
     let (path, range) = match item {
         PendingItem::Item(item) => (item.path.clone(), item.range),
-        PendingItem::Block(_) => (None, None),
+        PendingItem::Block(_) | PendingItem::Subprojects(_) => (None, None),
     };
     push_exclusion(
         excluded,
@@ -3008,6 +3305,7 @@ mod tests {
             (ContextKind::UserPrompt, "user_prompt"),
             (ContextKind::ExplicitFile, "explicit_file"),
             (ContextKind::AgentInstruction, "agent_instruction"),
+            (ContextKind::SubprojectOverview, "subproject_overview"),
             (ContextKind::ProjectRule, "project_rule"),
             (ContextKind::HookContext, "hook_context"),
             (ContextKind::SkillInstruction, "skill_instruction"),

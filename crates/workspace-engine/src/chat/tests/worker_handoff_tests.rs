@@ -36,7 +36,7 @@ fn the_handoff_paragraph_is_appended_when_offered() {
                 ..ChatTurnOptions::default()
             };
             assert_eq!(
-                system_prompt_for_session(mode, &options, false, true, "/bin/zsh"),
+                system_prompt_for_session(mode, &options, false, false, true, "/bin/zsh"),
                 format!(
                     "{}\n\n{worktree_task}\n\n{from_the_spec}",
                     system_prompt(mode, user_present, "/bin/zsh")
@@ -57,7 +57,7 @@ fn no_mode_changes_when_handoffs_are_not_offered() {
                 ..ChatTurnOptions::default()
             };
             assert_eq!(
-                system_prompt_for_session(mode, &options, false, false, "/bin/zsh"),
+                system_prompt_for_session(mode, &options, false, false, false, "/bin/zsh"),
                 system_prompt(mode, user_present, "/bin/zsh"),
                 "{mode:?}"
             );
@@ -81,12 +81,12 @@ fn the_chat_command_paragraph_is_added_only_for_a_host_that_can_run_one() {
         };
         let base = system_prompt(mode, true, "/bin/zsh");
         assert_eq!(
-            system_prompt_for_session(mode, &options, true, false, "/bin/zsh"),
+            system_prompt_for_session(mode, &options, false, true, false, "/bin/zsh"),
             format!("{base}\n\n{from_the_spec}"),
             "{mode:?}"
         );
         assert_eq!(
-            system_prompt_for_session(mode, &options, true, true, "/bin/zsh"),
+            system_prompt_for_session(mode, &options, false, true, true, "/bin/zsh"),
             format!(
                 "{base}\n\n{from_the_spec}\n\n{WORKTREE_TASK_PARAGRAPH}\n\n{WORKER_HANDOFF_PARAGRAPH}"
             ),

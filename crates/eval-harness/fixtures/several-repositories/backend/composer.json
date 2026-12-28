@@ -1,0 +1,7 @@
+{
+  "name": "example/invoices",
+  "require": { "php": ">=8.4" },
+  "require-dev": { "phpunit/phpunit": "^12.0" },
+  "autoload": { "psr-4": { "Invoices\\": "src/" } },
+  "scripts": { "test": "phpunit" }
+}

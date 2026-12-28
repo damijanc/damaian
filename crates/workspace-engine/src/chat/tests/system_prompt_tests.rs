@@ -112,7 +112,7 @@ fn the_skill_sentence_is_added_only_when_a_skill_is_active() {
             ..ChatTurnOptions::default()
         };
         assert_eq!(
-            system_prompt_for_session(mode, &options, false, false, "/bin/zsh"),
+            system_prompt_for_session(mode, &options, false, false, false, "/bin/zsh"),
             system_prompt(mode, true, "/bin/zsh"),
             "{mode:?}: no skill must change nothing"
         );
@@ -121,10 +121,39 @@ fn the_skill_sentence_is_added_only_when_a_skill_is_active() {
             skill: Some("code-review".to_string()),
             ..options
         };
-        let prompt = system_prompt_for_session(mode, &with_skill, false, false, "/bin/zsh");
+        let prompt = system_prompt_for_session(mode, &with_skill, false, false, false, "/bin/zsh");
         assert!(
             prompt.ends_with(crate::skills::SKILL_INSTRUCTION_PARAGRAPH),
             "{mode:?}: {prompt}"
+        );
+    }
+}
+
+/// Spec 122 requirements 2 and 5: sent only with the list it refers to, and
+/// before the paragraphs that depend on the turn or the host.
+#[test]
+fn the_subprojects_paragraph_is_added_only_when_the_context_lists_them() {
+    for mode in [
+        SessionMode::Ask,
+        SessionMode::Plan,
+        SessionMode::Code,
+        SessionMode::Review,
+    ] {
+        let options = ChatTurnOptions {
+            synchronous_user_present: true,
+            question_route_available: true,
+            ..ChatTurnOptions::default()
+        };
+        let base = system_prompt(mode, true, "/bin/zsh");
+        assert_eq!(
+            system_prompt_for_session(mode, &options, true, false, false, "/bin/zsh"),
+            format!("{base}\n\n{SUBPROJECTS_PARAGRAPH}"),
+            "{mode:?}"
+        );
+        assert_eq!(
+            system_prompt_for_session(mode, &options, true, true, false, "/bin/zsh"),
+            format!("{base}\n\n{SUBPROJECTS_PARAGRAPH}\n\n{RUN_COMMAND_PARAGRAPH}"),
+            "{mode:?}"
         );
     }
 }

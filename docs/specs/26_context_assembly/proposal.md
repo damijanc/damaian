@@ -412,7 +412,7 @@ ordering inside `SearchResults`:
 | Within | Order |
 |---|---|
 | `Required` | As given; one item |
-| `Instructions` | Precedence order for the prompt: root `AGENTS.md` first, then each nested file, as today, then the root project rules. **Truncation priority is the reverse** for the instruction files — the most specific file survives, because nested instructions override broader ones (the system prompt says so). |
+| `Instructions` | Precedence order for the prompt: root `AGENTS.md` first, then each nested file, as today, then the root project rules. **Truncation priority is the reverse** for the instruction files — the most specific file survives, because nested instructions override broader ones (the system prompt says so). [Spec 122](../122_project_setup/proposal.md) adds `subproject_overview` last: its openings are cut before anything else in the category, and its bare list of repositories is set aside so that it fits. |
 | `HookContext` | Event order: `session_start` before `before_context` |
 | `Pinned` | As the user pinned them |
 | `PlanState` | Step order; the current step first |

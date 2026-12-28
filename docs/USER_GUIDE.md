@@ -326,7 +326,7 @@ Setting a value higher than the model actually allows causes the provider to rej
 
 ### What goes into context
 
-Every request is assembled the same way. The collected items are sent in one `Repository context:` block, followed by the conversation under `Recent conversation:` — a summary of older messages when one exists, then the most recent messages that fit the conversation window (each cut to 2,000 characters) — followed by your message under `User request:`. Your message appears once. Within the repository block each item is one section headed `--- <source>: <path> ---`; a fetched page has no path, so its header names the URL and fetch time instead. The source labels are listed in [Reading a turn's context manifest](TROUBLESHOOTING.md#reading-a-turns-context-manifest). Items are added in a fixed order: the files you named or added, the `AGENTS.md` files that apply to the collected paths, the root project rules, the repository map, symbol hints, hook context, a carried plan, keyword and semantic search hits, any page fetched in an earlier turn, and last any recalled memory. A search hit or a pinned range appends `:start-end` to the path; everything else is a whole file or a rendered block. A one-shot edit request sends the same items under its own `User edit request:` heading, which comes first because that request makes a single call.
+Every request is assembled the same way. The collected items are sent in one `Repository context:` block, followed by the conversation under `Recent conversation:` — a summary of older messages when one exists, then the most recent messages that fit the conversation window (each cut to 2,000 characters) — followed by your message under `User request:`. Your message appears once. Within the repository block each item is one section headed `--- <source>: <path> ---`; a fetched page has no path, so its header names the URL and fetch time instead. The source labels are listed in [Reading a turn's context manifest](TROUBLESHOOTING.md#reading-a-turns-context-manifest). Items are added in a fixed order: the files you named or added, the `AGENTS.md` files that apply to the collected paths, the root project rules, the repositories of [a folder that holds several](#a-folder-with-several-repositories), the repository map, symbol hints, hook context, a carried plan, keyword and semantic search hits, any page fetched in an earlier turn, and last any recalled memory. A search hit or a pinned range appends `:start-end` to the path; everything else is a whole file or a rendered block. A one-shot edit request sends the same items under its own `User edit request:` heading, which comes first because that request makes a single call.
 
 Your message is secret-scanned before it is sent, and so is every earlier message replayed under `Recent conversation:`. Sessions store messages as you typed them, so this is what keeps a credential from an older turn out of a later request: a detected value is replaced by Damaian's redaction marker rather than sent in cleartext.
 
@@ -335,7 +335,7 @@ Your message is secret-scanned before it is sent, and so is every earlier messag
 | Category | Default share | What it holds |
 |---|---|---|
 | `required` | none | Your message. Never dropped and never truncated; it is subtracted before any category is allocated. |
-| `instructions` | 10% | The `AGENTS.md` files for the collected paths, root first and each nested file after it, then the root project rules (`README.md`, `CONTRIBUTING.md`, `.editorconfig`, `package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `pom.xml`, `build.gradle`). When this category runs short the most specific `AGENTS.md` survives; the root project rules are dropped first, then broader instruction files. |
+| `instructions` | 10% | The `AGENTS.md` files for the collected paths, root first and each nested file after it, then the root project rules (`README.md`, `CONTRIBUTING.md`, `.editorconfig`, `package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `pom.xml`, `build.gradle`), then the list of repositories in [a folder that holds several](#a-folder-with-several-repositories). When this category runs short the most specific `AGENTS.md` survives; the openings in the list of repositories are cut first, then the root project rules are dropped, then broader instruction files. |
 | `hook_context` | 5% | Text a [hook](#hooks) returned for this turn. |
 | `pinned` | 15% | Files and line ranges you pinned for the session in the [context inspector](#inspecting-and-controlling-context). |
 | `plan_state` | 5% | The plan a continued or resumed turn carries forward, as numbered steps with their status and detail. |
@@ -2446,6 +2446,14 @@ These commands always ask first, like any program Damaian does not know, also wh
 ### A folder with several repositories
 
 When you open a folder that is not in Git and that holds repositories, each directory below it with its own `.git` directory is a root too, also without a manifest. The vendor directories and the depth limit above apply. A submodule or a linked worktree, whose `.git` is a file, does not count. In a folder that is in Git itself, a repository inside it is not treated specially.
+
+You work on such a folder as one project: write one prompt, and Damaian works out which repositories it concerns. Each request lists all of them. How `AGENTS.md` files are used:
+
+- The one in the folder you opened applies to every repository. It is sent whole and first, so it is the place for rules such as "change the API contract first, then the backend, then the web client".
+- A repository's own `AGENTS.md` applies to the files inside it. It is sent whole when a file from that repository is in the context.
+- For the other repositories, the start of their `AGENTS.md` is sent, at most 1,200 characters each, and the assistant is told to read the whole file when it matters for the task. When space is short, these are shortened or left out before any other instructions. The names of the repositories are still sent.
+
+An `AGENTS.md` on a restricted path is not read.
 
 ### Seeing and correcting roots
 

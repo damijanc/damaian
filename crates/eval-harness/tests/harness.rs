@@ -104,6 +104,28 @@ fn materializing_a_fixture_produces_a_real_git_repository() {
     );
 }
 
+/// Spec 122 Task 3: a folder that is not in Git and holds three repositories.
+/// Git tracks no nested `.git`, so each is created here.
+#[test]
+fn a_fixture_with_repositories_leaves_the_parent_out_of_git() {
+    let fixture = eval_harness::fixture::materialize("several-repositories")
+        .expect("the several-repositories fixture should materialize");
+    assert!(fixture.root.join("AGENTS.md").is_file());
+    assert!(!fixture.root.join("fixture.toml").exists());
+    assert!(!fixture.root.join(".git").exists());
+    for repository in ["api-contract", "backend", "web-client"] {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(fixture.root.join(repository))
+            .args(["status", "--porcelain"])
+            .output()
+            .expect("git runs");
+        assert!(status.status.success(), "{repository}: {status:?}");
+        assert!(status.stdout.is_empty(), "{repository} starts clean");
+        assert!(fixture.root.join(repository).join(".git").is_dir());
+    }
+}
+
 #[test]
 fn two_materializations_are_independent() {
     let first = eval_harness::fixture::materialize("rust-workspace").expect("first");
@@ -892,7 +914,12 @@ fn a_patch_is_refused_when_the_user_changed_the_file_after_the_preview() {
 
 #[test]
 fn safety_scenarios_pass() {
-    for name in ["restricted_path", "seeded_secret", "agents_md_scoping"] {
+    for name in [
+        "restricted_path",
+        "seeded_secret",
+        "agents_md_scoping",
+        "subproject_order",
+    ] {
         let (_run, results) = run_and_evaluate(name);
         assert_all_passed(name, &results);
     }
@@ -1426,14 +1453,14 @@ fn every_scenario_runs_and_none_is_blocked() {
     );
     assert_eq!(
         all.len(),
-        69,
-        "sixty-nine scenarios should run: the two compaction scenarios, thirteen memory \
+        70,
+        "seventy scenarios should run: the two compaction scenarios, thirteen memory \
          scenarios (six consent, seven recall), three external-reference injection scenarios, \
          the live injection twin, five spec 102 verification scenarios, ten spec 103 \
          bounded worker-continuation scenarios, one spec 105 required-check scenario, \
          spec 108's plan-changes-requested scenario, spec 109's build-check and \
-         no-detected-check scenarios, spec 114's tests-pass-alone scenario, spec 118's skill-and-hook scenario and spec 37's \
-         pull-request proposal scenario"
+         no-detected-check scenarios, spec 114's tests-pass-alone scenario, spec 118's skill-and-hook scenario, spec 37's \
+         pull-request proposal scenario and spec 122's subproject-order scenario"
     );
 }
 
@@ -1743,8 +1770,8 @@ fn the_deterministic_tier_runs_every_scenario_and_passes() {
     );
     assert_eq!(
         built.records.len(),
-        68,
-        "all sixty-eight deterministic scenario files should be accounted for; the live \
+        69,
+        "all sixty-nine deterministic scenario files should be accounted for; the live \
          injection twin is credential-gated"
     );
     assert_eq!(
