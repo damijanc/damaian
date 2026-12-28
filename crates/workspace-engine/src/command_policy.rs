@@ -367,15 +367,77 @@ pub struct ProjectCommand {
 /// `detect_project_commands` checks them. Root detection (spec 24) reads this
 /// list, so a directory is a root exactly when it has something to run. A
 /// test ties the two together (`every_root_manifest_gives_its_directory_a_command`).
-pub const PROJECT_MANIFESTS: [&str; 7] = [
+pub const PROJECT_MANIFESTS: [&str; 8] = [
     "package.json",
     "pyproject.toml",
     "pytest.ini",
     "pom.xml",
     "build.gradle",
+    "build.gradle.kts",
     "go.mod",
     "Cargo.toml",
 ];
+
+/// Lock files and the package manager each belongs to (spec 122 requirement
+/// 27), in the order they decide within one directory. npm's come first: a
+/// project that keeps one beside another manager's ran npm before Damaian
+/// read lock files, and still does.
+const LOCK_FILES: [(&str, &str); 6] = [
+    ("package-lock.json", "npm"),
+    ("npm-shrinkwrap.json", "npm"),
+    ("pnpm-lock.yaml", "pnpm"),
+    ("yarn.lock", "yarn"),
+    ("bun.lock", "bun"),
+    ("bun.lockb", "bun"),
+];
+
+/// Whether a file named `file_name` decides how another directory's commands
+/// are run. The map's fingerprint covers these even when the index skips them
+/// (`bun.lockb` is binary, a lock file may be too large).
+pub(crate) fn selects_a_runner(file_name: &str) -> bool {
+    LOCK_FILES
+        .iter()
+        .any(|(lock_file, _)| *lock_file == file_name)
+        || matches!(file_name, "gradlew" | "mvnw")
+}
+
+/// `directory` and the directories above it, up to and including `boundary`.
+/// Only `directory` when it is not inside `boundary`.
+fn directories_up_to<'a>(
+    directory: &'a Path,
+    boundary: &Path,
+) -> impl Iterator<Item = &'a Path> + use<'a> {
+    let levels = directory
+        .strip_prefix(boundary)
+        .map_or(0, |inside| inside.components().count());
+    directory.ancestors().take(levels + 1)
+}
+
+/// The package manager whose lock file is nearest above `directory`, npm when
+/// there is none.
+fn package_manager(directory: &Path, boundary: &Path) -> &'static str {
+    directories_up_to(directory, boundary)
+        .find_map(|level| {
+            LOCK_FILES
+                .iter()
+                .find(|(lock_file, _)| level.join(lock_file).is_file())
+        })
+        .map_or("npm", |(_, manager)| manager)
+}
+
+/// How `directory` runs the build tool `tool`: by the project's own wrapper,
+/// as a path relative to `directory`, or by name when there is none.
+fn build_tool(directory: &Path, boundary: &Path, wrapper: &str, tool: &str) -> String {
+    directories_up_to(directory, boundary)
+        .position(|level| level.join(wrapper).is_file())
+        .map_or_else(
+            || tool.to_string(),
+            |levels| match levels {
+                0 => format!("./{wrapper}"),
+                _ => format!("{}{wrapper}", "../".repeat(levels)),
+            },
+        )
+}
 
 #[derive(Debug, Clone)]
 pub struct CommandPolicy {
@@ -1169,7 +1231,7 @@ impl CommandPolicy {
         root_path: impl AsRef<Path>,
     ) -> Result<Vec<ProjectCommand>> {
         let root = root_path.as_ref();
-        self.detect_in(root, root)
+        self.detect_in(root, root, root)
     }
 
     /// The commands of the project root `root` (repository-relative, `""` for
@@ -1180,13 +1242,31 @@ impl CommandPolicy {
         repository_root: &Path,
         root: &str,
     ) -> Result<Vec<RootCommand>> {
+        self.detect_root_commands_within(repository_root, "", root)
+    }
+
+    /// [`Self::detect_root_commands`] for a root inside the subproject
+    /// `subproject` (repository-relative, `""` for none): a lock file or
+    /// wrapper above the subproject belongs to another project and is not
+    /// used (spec 122 requirement 27).
+    pub(crate) fn detect_root_commands_within(
+        &self,
+        repository_root: &Path,
+        subproject: &str,
+        root: &str,
+    ) -> Result<Vec<RootCommand>> {
+        let boundary = if subproject.is_empty() {
+            repository_root.to_path_buf()
+        } else {
+            repository_root.join(subproject)
+        };
         let directory = if root.is_empty() {
             repository_root.to_path_buf()
         } else {
             repository_root.join(root)
         };
         let mut commands: Vec<RootCommand> = self
-            .detect_in(repository_root, &directory)?
+            .detect_in(repository_root, &boundary, &directory)?
             .into_iter()
             .map(|command| RootCommand {
                 name: command.name,
@@ -1202,14 +1282,26 @@ impl CommandPolicy {
     /// Detects the commands `directory`'s manifests give it, classified where
     /// they will run: inside `repository_root`, at `directory`. So a grant
     /// qualified with a sub-root counts for that root's commands (spec 24
-    /// `context.md` §2).
-    fn detect_in(&self, repository_root: &Path, directory: &Path) -> Result<Vec<ProjectCommand>> {
+    /// `context.md` §2). A package's scripts run with the package manager of
+    /// the nearest lock file, and Gradle and Maven by the project's wrapper,
+    /// both looked for from `directory` up to `boundary` (spec 122
+    /// requirement 27).
+    ///
+    /// Finding a command is no reason to ask less about it: `pnpm run test`
+    /// or `./gradlew test` is classified as it is when anyone types it.
+    fn detect_in(
+        &self,
+        repository_root: &Path,
+        boundary: &Path,
+        directory: &Path,
+    ) -> Result<Vec<ProjectCommand>> {
         let mut commands = Vec::new();
         let package_path = directory.join("package.json");
         if let Ok(package_json) = fs::read_to_string(package_path) {
+            let manager = package_manager(directory, boundary);
             for name in ["test", "lint", "typecheck", "build", "format"] {
                 if package_json.contains(&format!("\"{name}\"")) {
-                    let command = format!("npm run {name}");
+                    let command = format!("{manager} run {name}");
                     commands.push(ProjectCommand {
                         name: name.to_string(),
                         risk: self.classify_at(&command, repository_root, directory).risk,
@@ -1217,7 +1309,7 @@ impl CommandPolicy {
                     });
                 }
             }
-            if package_json.contains("\"test\"") {
+            if manager == "npm" && package_json.contains("\"test\"") {
                 commands.push(ProjectCommand {
                     name: "test-shortcut".to_string(),
                     command: "npm test".to_string(),
@@ -1228,19 +1320,22 @@ impl CommandPolicy {
             }
         }
 
+        let maven = build_tool(directory, boundary, "mvnw", "mvn");
+        let gradle = build_tool(directory, boundary, "gradlew", "gradle");
         for (file_name, command) in [
-            ("pyproject.toml", "pytest"),
-            ("pytest.ini", "pytest"),
-            ("pom.xml", "mvn test"),
-            ("build.gradle", "gradle test"),
-            ("go.mod", "go test ./..."),
-            ("Cargo.toml", "cargo test"),
+            ("pyproject.toml", "pytest".to_string()),
+            ("pytest.ini", "pytest".to_string()),
+            ("pom.xml", format!("{maven} test")),
+            ("build.gradle", format!("{gradle} test")),
+            ("build.gradle.kts", format!("{gradle} test")),
+            ("go.mod", "go test ./...".to_string()),
+            ("Cargo.toml", "cargo test".to_string()),
         ] {
             if directory.join(file_name).exists() {
                 commands.push(ProjectCommand {
                     name: file_name.to_string(),
-                    command: command.to_string(),
-                    risk: self.classify_at(command, repository_root, directory).risk,
+                    risk: self.classify_at(&command, repository_root, directory).risk,
+                    command,
                 });
             }
         }
@@ -2956,6 +3051,31 @@ pub(crate) fn is_validation_command(command: &str) -> bool {
         || command.starts_with("cargo test")
 }
 
+/// Whether `command` is a project check as [`is_validation_command`] knows
+/// them, also when the project's own package manager or build wrapper runs it
+/// (`pnpm run test`, `../gradlew test`; spec 122).
+///
+/// For what a run means afterwards: its purpose and the `after_check` hook.
+/// The policy must not read it. It asks more about these spellings than about
+/// npm's, and knowing them is no reason to ask less.
+pub(crate) fn is_project_check(command: &str) -> bool {
+    if is_validation_command(command) {
+        return true;
+    }
+    let Some((program, arguments)) = command.split_once(' ') else {
+        return false;
+    };
+    let known = match program {
+        "pnpm" | "yarn" | "bun" if arguments.starts_with("run ") => "npm",
+        _ => match program.rsplit_once('/') {
+            Some((_, "gradlew")) => "gradle",
+            Some((_, "mvnw")) => "mvn",
+            _ => return false,
+        },
+    };
+    is_validation_command(&format!("{known} {arguments}"))
+}
+
 /// Whether `command` is a formatter, fixer, generator or file utility known
 /// to write or remove files even though the policy asks about it only as an
 /// unknown program or a check. A check-only invocation (`--check`, `--dry-run`)
@@ -2982,9 +3102,11 @@ pub(crate) fn is_source_writing_command(command: &str) -> bool {
         || starts("clang-format")
         || starts("swiftformat")
         || starts("dart format")
-        || starts("npm run format")
-        || starts("npm run fmt")
-        || starts("npm run build")
+        || ["npm", "pnpm", "yarn", "bun"].into_iter().any(|manager| {
+            ["format", "fmt", "build"]
+                .into_iter()
+                .any(|script| starts(&format!("{manager} run {script}")))
+        })
         || starts("yarn format")
         || starts("pnpm format")
         || normalized.contains(" --fix")
@@ -3032,6 +3154,82 @@ fn network_keyword(command: &str) -> Option<&'static str> {
     ]
     .into_iter()
     .find(|keyword| command.contains(keyword))
+    .or_else(|| package_fetch(command))
+}
+
+/// Commands that fetch packages (spec 122 requirement 18): the program, the
+/// words that follow it, and the name the approval shows. No words means the
+/// program with nothing but options, which for yarn is an install.
+const PACKAGE_FETCHES: [(&str, &[&str], &str); 24] = [
+    ("composer", &["install"], "composer install"),
+    ("composer", &["update"], "composer update"),
+    ("composer", &["require"], "composer require"),
+    ("cargo", &["add"], "cargo add"),
+    ("cargo", &["install"], "cargo install"),
+    ("cargo", &["fetch"], "cargo fetch"),
+    ("cargo", &["update"], "cargo update"),
+    ("bundle", &["install"], "bundle install"),
+    ("bundle", &["update"], "bundle update"),
+    ("gem", &["install"], "gem install"),
+    ("dotnet", &["restore"], "dotnet restore"),
+    ("dotnet", &["add"], "dotnet add"),
+    ("go", &["get"], "go get"),
+    ("go", &["install"], "go install"),
+    ("go", &["mod", "download"], "go mod download"),
+    ("npm", &["ci"], "npm ci"),
+    ("npm", &["i"], "npm i"),
+    ("yarn", &[], "yarn"),
+    ("pnpm", &["i"], "pnpm i"),
+    ("bun", &["install"], "bun install"),
+    ("bun", &["add"], "bun add"),
+    ("pip3", &["install"], "pip3 install"),
+    // Reached only with an option in between; the list above has the rest.
+    ("yarn", &["install"], "yarn install"),
+    ("yarn", &["add"], "yarn add"),
+];
+
+/// The [`PACKAGE_FETCHES`] entry `command` runs in some command position, so
+/// `cd api && composer install` is found and `echo composer install` is not.
+fn package_fetch(command: &str) -> Option<&'static str> {
+    PACKAGE_FETCHES
+        .into_iter()
+        .find(|(program, words, _)| {
+            program_arguments(command, program)
+                .iter()
+                .any(|arguments| runs_subcommand(arguments, words))
+        })
+        .map(|(_, _, keyword)| keyword)
+}
+
+/// Whether `arguments` name the subcommand `words`, or nothing but options
+/// when `words` is empty.
+///
+/// Whether an option takes a value is not known, so the word after one may be
+/// its value or the subcommand (`composer -d api install`, `npm --silent ci`).
+/// Both readings are tried: a wrong one only asks.
+fn runs_subcommand(arguments: &[&str], words: &[&str]) -> bool {
+    let is_option = |word: &str| word.starts_with(['-', '+']);
+    if words.is_empty() {
+        return arguments.iter().all(|word| is_option(word));
+    }
+    for (position, word) in arguments.iter().enumerate() {
+        if is_option(word) {
+            continue;
+        }
+        let rest = &arguments[position..];
+        if rest.len() >= words.len()
+            && rest
+                .iter()
+                .zip(words)
+                .all(|(word, expected)| word.eq_ignore_ascii_case(expected))
+        {
+            return true;
+        }
+        if position == 0 || !is_option(arguments[position - 1]) {
+            return false;
+        }
+    }
+    false
 }
 
 /// Whether `command` runs the program `name` in any command position: the
@@ -3045,6 +3243,12 @@ fn network_keyword(command: &str) -> Option<&'static str> {
 /// to tighten (spec 37 D9), so a spelling it misses is classified as it was
 /// before, never more leniently.
 fn runs_program(command: &str, name: &str) -> bool {
+    !program_arguments(command, name).is_empty()
+}
+
+/// The arguments of every run of the program `name` that [`runs_program`]
+/// finds in `command`, up to a redirect or a comment.
+fn program_arguments<'a>(command: &'a str, name: &str) -> Vec<Vec<&'a str>> {
     // Programs that run the next word as a command.
     const LAUNCHERS: [&str; 13] = [
         "env", "command", "exec", "builtin", "sudo", "nohup", "time", "nice", "xargs", "eval",
@@ -3057,9 +3261,11 @@ fn runs_program(command: &str, name: &str) -> bool {
                 ';' | '&' | '|' | '(' | ')' | '`' | '{' | '}' | '\n'
             )
         })
-        .any(|part| {
-            for token in part.split_whitespace() {
-                let word = token.trim_matches(|character| matches!(character, '"' | '\'' | '\\'));
+        .filter_map(|part| {
+            let mut words = part.split_whitespace().map(|token| {
+                token.trim_matches(|character| matches!(character, '"' | '\'' | '\\'))
+            });
+            while let Some(word) = words.next() {
                 let is_assignment = word.split_once('=').is_some_and(|(key, _)| {
                     !key.is_empty()
                         && key
@@ -3071,17 +3277,23 @@ fn runs_program(command: &str, name: &str) -> bool {
                 }
                 let program = word.rsplit('/').next().unwrap_or(word);
                 if program.eq_ignore_ascii_case(name) {
-                    return true;
+                    return Some(
+                        words
+                            .take_while(|word| !word.starts_with('#') && !word.contains(['<', '>']))
+                            .filter(|word| !word.is_empty())
+                            .collect(),
+                    );
                 }
                 if !LAUNCHERS
                     .iter()
                     .any(|launcher| program.eq_ignore_ascii_case(launcher))
                 {
-                    return false;
+                    return None;
                 }
             }
-            false
+            None
         })
+        .collect()
 }
 
 fn high_risk_keyword(command: &str) -> Option<&'static str> {
@@ -3110,6 +3322,7 @@ fn high_risk_keyword(command: &str) -> Option<&'static str> {
 
 fn may_use_network(command: &str) -> bool {
     runs_program(command, "gh")
+        || package_fetch(command).is_some()
         || [
             "curl",
             "wget",
@@ -3189,8 +3402,9 @@ pub(crate) fn normalize_lexically(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::{
-        Config, allow_always_eligible, contains_shell_control, escaping_path_outside_root,
-        may_use_network, network_keyword, runs_program,
+        ApprovalCause, CommandPolicy, CommandRisk, Config, allow_always_eligible,
+        contains_shell_control, escaping_path_outside_root, may_use_network, network_keyword,
+        runs_program,
     };
     use std::path::Path;
 
@@ -3232,6 +3446,188 @@ mod tests {
         }
         assert!(!may_use_network("light on"));
         assert_eq!(network_keyword("ghost run"), None);
+    }
+
+    /// Spec 122 requirement 18: a command that fetches packages names the
+    /// network in every command position, whatever options come first.
+    #[test]
+    fn network_marks_cover_the_commands_that_fetch_packages() {
+        for (command, keyword) in [
+            ("composer install", "composer install"),
+            ("composer update", "composer update"),
+            ("composer require monolog/monolog", "composer require"),
+            ("composer --no-interaction install", "composer install"),
+            ("composer -d api install", "composer install"),
+            ("/usr/local/bin/composer install", "composer install"),
+            (
+                "COMPOSER_NO_INTERACTION=1 composer install",
+                "composer install",
+            ),
+            ("cargo add serde", "cargo add"),
+            ("cargo install cargo-nextest", "cargo install"),
+            ("cargo fetch", "cargo fetch"),
+            ("cargo update", "cargo update"),
+            ("cargo +nightly install x", "cargo install"),
+            ("bundle install", "bundle install"),
+            ("bundle update", "bundle update"),
+            ("gem install rake", "gem install"),
+            ("dotnet restore", "dotnet restore"),
+            ("dotnet add package Serilog", "dotnet add"),
+            ("go get example.com/x", "go get"),
+            ("go install example.com/x@latest", "go install"),
+            ("go mod download", "go mod download"),
+            ("npm ci", "npm ci"),
+            ("npm --prefix web ci", "npm ci"),
+            ("npm i", "npm i"),
+            ("yarn", "yarn"),
+            ("yarn --frozen-lockfile", "yarn"),
+            ("pnpm i", "pnpm i"),
+            ("bun install", "bun install"),
+            ("bun add zod", "bun add"),
+            ("pip3 install requests", "pip3 install"),
+        ] {
+            assert_eq!(network_keyword(command), Some(keyword), "{command}");
+            assert!(may_use_network(command), "{command}");
+            let chained = format!("cd api && {command}");
+            assert!(may_use_network(&chained), "{chained}");
+        }
+    }
+
+    #[test]
+    fn network_marks_leave_commands_that_fetch_nothing_alone() {
+        for command in [
+            "echo composer install",
+            "grep -rn 'composer install' docs",
+            "composer validate",
+            "composer test install",
+            "cargo test install",
+            "cargo build",
+            "bundle exec rake",
+            "gem list",
+            "dotnet test",
+            "go test ./...",
+            "go mod verify download",
+            "bun run install-hooks",
+            "bun run test",
+            "ls bundle install",
+            "./gradlew test",
+        ] {
+            assert_eq!(network_keyword(command), None, "{command}");
+            assert!(!may_use_network(command), "{command}");
+        }
+        // Their package managers count as networked by name, as before, but
+        // these commands fetch nothing and name no network cause.
+        for command in ["yarn test", "yarn run test", "npm run ci", "pnpm run test"] {
+            assert_eq!(network_keyword(command), None, "{command}");
+        }
+    }
+
+    /// Everything the policy called networked before spec 122 still is.
+    #[test]
+    fn network_marks_from_before_are_kept() {
+        for keyword in [
+            "curl",
+            "wget",
+            "git pull",
+            "git push",
+            "git fetch",
+            "git clone",
+            "npm install",
+            "npm i ",
+            "npm add",
+            "yarn add",
+            "yarn install",
+            "pnpm add",
+            "pnpm install",
+            "pip install",
+        ] {
+            // `pnpm add` is named by the `npm add` inside it.
+            let expected = Some(
+                keyword
+                    .strip_prefix('p')
+                    .filter(|rest| rest.starts_with("npm")),
+            )
+            .flatten()
+            .unwrap_or(keyword);
+            let command = format!("{keyword} x");
+            assert_eq!(network_keyword(&command), Some(expected), "{command}");
+            let argument = format!("echo {keyword} x");
+            assert_eq!(network_keyword(&argument), Some(expected), "{argument}");
+        }
+        for command in ["npm test", "pnpm x", "yarn x", "pip list", "docker ps"] {
+            assert!(may_use_network(command), "{command}");
+        }
+    }
+
+    /// A mark only adds: each command was High and asked before (an unknown
+    /// program), and is High and asks now, with the network as the reason.
+    #[test]
+    fn a_network_mark_never_lowers_the_risk() {
+        let root = Path::new("/Users/example/project");
+        let policy = CommandPolicy::new(Config {
+            require_approval_for_risky_commands: false,
+            ..Config::default()
+        });
+        for command in [
+            "composer install",
+            "composer update",
+            "composer require x/y",
+            "cargo add serde",
+            "cargo install x",
+            "cargo fetch",
+            "cargo update",
+            "bundle install",
+            "bundle update",
+            "gem install rake",
+            "dotnet restore",
+            "dotnet add package X",
+            "go get x",
+            "go install x",
+            "go mod download",
+            "npm ci",
+            "npm i",
+            "yarn",
+            "pnpm i",
+            "bun install",
+            "bun add zod",
+            "pip3 install x",
+        ] {
+            let classification = policy.classify(command, root);
+            assert_eq!(classification.risk, CommandRisk::High, "{command}");
+            assert!(classification.requires_approval, "{command}");
+            assert!(classification.may_use_network, "{command}");
+            assert!(
+                matches!(classification.causes[..], [ApprovalCause::Network { .. }]),
+                "{command}: {:?}",
+                classification.causes
+            );
+            let chained = policy.classify(&format!("cd api && {command}"), root);
+            assert_eq!(chained.risk, CommandRisk::High, "{command}");
+            assert!(chained.requires_approval && chained.may_use_network);
+        }
+    }
+
+    /// The commands detection now finds for other managers and the wrappers
+    /// were High and asked before it found them. Finding one is no reason to
+    /// ask less.
+    #[test]
+    fn detected_manager_and_wrapper_commands_keep_asking() {
+        let root = Path::new("/Users/example/project");
+        let policy = CommandPolicy::new(Config {
+            require_approval_for_risky_commands: false,
+            ..Config::default()
+        });
+        for command in [
+            "pnpm run test",
+            "yarn run test",
+            "bun run test",
+            "./gradlew test",
+            "./mvnw test",
+        ] {
+            let classification = policy.classify(command, root);
+            assert_eq!(classification.risk, CommandRisk::High, "{command}");
+            assert!(classification.requires_approval, "{command}");
+        }
     }
 
     #[test]
@@ -4114,6 +4510,9 @@ mod tests {
             "npm run build",
             "yarn format",
             "pnpm format",
+            "pnpm run format",
+            "yarn run build",
+            "bun run fmt",
             "cargo clippy --fix",
             "eslint --fix .",
             "prettier --write .",

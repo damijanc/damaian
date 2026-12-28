@@ -9,8 +9,8 @@ use crate::clarification::{
     QUESTION_MAX_CHARS, validate_answer,
 };
 use crate::command_policy::{
-    ApprovalCause, CommandClassification, CommandRisk, allow_always_eligible,
-    is_validation_command, relative_location,
+    ApprovalCause, CommandClassification, CommandRisk, allow_always_eligible, is_project_check,
+    relative_location,
 };
 use crate::command_purpose::CommandPurpose;
 use crate::command_runner::{CommandExecution, CommandTermination};

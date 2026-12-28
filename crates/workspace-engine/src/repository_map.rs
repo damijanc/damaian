@@ -6,7 +6,7 @@
 //! pure function of the index's paths (`context.md` §3).
 
 use crate::audit::AuditLog;
-use crate::command_policy::{CommandPolicy, CommandRisk, PROJECT_MANIFESTS};
+use crate::command_policy::{CommandPolicy, CommandRisk, PROJECT_MANIFESTS, selects_a_runner};
 use crate::config::{Config, ConfigOverlay};
 use crate::context_manager::{AGENT_INSTRUCTIONS_FILE, agent_instruction_paths};
 use crate::error::{ClientError, Result};
@@ -23,7 +23,8 @@ use std::path::{Path, PathBuf};
 /// map from an older build is rebuilt rather than trusted (§5.8).
 ///
 /// 2: repositories in a parent folder are roots (spec 122).
-pub const REPOSITORY_MAP_SCHEMA_VERSION: u32 = 2;
+/// 3: commands use the project's package manager and build wrapper (spec 122).
+pub const REPOSITORY_MAP_SCHEMA_VERSION: u32 = 3;
 
 /// Deepest directory, in path segments, that can be a root. `""` is depth 0
 /// and `packages/api` is depth 2. A manifest deeper than this is recorded in
@@ -33,8 +34,9 @@ pub const MAX_ROOT_DEPTH: usize = 6;
 /// Directories that are never roots, whatever `ignore_patterns` says (§5.2).
 /// Independent of the ignore list on purpose: a user may index
 /// `node_modules`, but its packages are still not the user's projects.
-pub const VENDOR_DIRECTORIES: [&str; 7] = [
+pub const VENDOR_DIRECTORIES: [&str; 8] = [
     "node_modules",
+    "bower_components",
     "vendor",
     "target",
     "dist",
@@ -380,8 +382,14 @@ impl RepositoryMap {
                     commands: if removed {
                         Vec::new()
                     } else {
+                        let subproject = subprojects
+                            .iter()
+                            .filter(|subproject| owns(subproject, &root.path))
+                            .max_by_key(|subproject| subproject.len())
+                            .copied()
+                            .unwrap_or("");
                         policy
-                            .detect_root_commands(&index.root_path, &root.path)
+                            .detect_root_commands_within(&index.root_path, subproject, &root.path)
                             .unwrap_or_default()
                     },
                     user_override,
@@ -1058,9 +1066,9 @@ fn input_fingerprint(index: &RepositoryIndex, policy: &CommandPolicy) -> String 
 
 /// Hashes the map's inputs, not its output (`context.md` §3): the sorted
 /// indexed paths, the content of every manifest and instruction file, the
-/// excluded entries, the subprojects, the schema version, and the config the
-/// map reads: the user's override lists, and `command_allowlist` and `command_blocklist`,
-/// which decide a command's risk. Without those two a stored map would keep
+/// lock files and build wrappers the index skipped, the excluded entries, the
+/// subprojects, the schema version, and the config the map reads: the user's
+/// override lists, and `command_allowlist` and `command_blocklist`, which decide a command's risk. Without those two a stored map would keep
 /// a risk from before a grant. `restricted_patterns` is not hashed itself:
 /// its only effect on the map is whether an override applies, and a
 /// rejected override is an `excluded` entry, which is. Other files' content
@@ -1085,6 +1093,17 @@ fn fingerprint(index: &RepositoryIndex, excluded: &[ExcludedPath], config: &Conf
             path.len(),
             content_hash.len()
         ));
+    }
+    // A lock file or wrapper decides the detected commands whether or not the
+    // index holds it. Sorted, since the skip list keeps the walk's order.
+    let runners: BTreeSet<&str> = index
+        .skipped
+        .iter()
+        .map(|skip| skip.path.as_str())
+        .filter(|path| selects_a_runner(path.rsplit('/').next().unwrap_or(path)))
+        .collect();
+    for path in runners {
+        input.push_str(&format!("runner {}:{path}\n", path.len()));
     }
     for entry in excluded {
         input.push_str(&format!(

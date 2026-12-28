@@ -89,7 +89,7 @@ in the task named.
 | Task | State | Durable result |
 |---|---|---|
 | 1 · Subprojects, and a report that says what was not checked (req 1, 2, 4, 13) | Done 2026-12-27 (CI pending) | **Landed (map):** the walk reports every `.git` directory and never enters it (`WalkSkip::is_git_directory`), `RepositoryIndex::nested_repositories`, `RootEvidence::Repository`, `ProjectRoot::subproject`, `RepositoryMap::subprojects` and `subproject_for`; map schema version 2. Git is asked whether the opened folder is in a work tree only when a nested repository was found. **Landed (report):** `SubprojectState`, `SubprojectResult` and `VerificationReport::subprojects`; the verdict and the summary say "Checked in part: web passed, api was not checked", a failure names its subproject when more than one is listed, and the text has a **Subprojects** line. **Checks passed locally:** the task's four test groups and the other engine tests of the changed code; the deterministic eval tier; clippy for `workspace-engine` and `damaian-cli`; the fast checks; `specs:check`. The workspace checks are left to CI. **Deviations:** (1) `build` keeps its signature, because `desktop-shell` tests call it. `build_for_project` adds the map and the parent folder's name, and `settled_report` (`chat/verify.rs`) uses it for every report a verification ends with. (2) `SubprojectResult` also has `name`: the path, or the parent folder's name when `path` is `""`. (3) Files beyond the task's list: `chat/repair.rs` (the stalled report), `git_service.rs`, `lib.rs`, and one match arm each in `mcp_server/server_tools.rs` and `damaian-cli`. (4) The gate now reads a map stored by an older build (`load_stored_map`); refusing it would have failed every task that settles before the map is rebuilt. (5) A check the model ran itself on a plan step counts for its subproject, by the gate's own rule. **For later tasks:** a check counts only for the subproject its **directory** is in. One that runs in the parent folder, or in a sibling, is listed there, and the subproject it really tests reads "not checked"; Task 7 has to use a setup's `covers` here. A browser check belongs to no subproject. `NotChecked` also covers a check that could not start. The report card in `app.js` shows the headline but not the list (Task 9). A repository cloned while Damaian runs is found at the next full rescan, at most five minutes later. |
-| 2 · Detection runs the right command (req 18, 27) | Not started | |
+| 2 · Detection runs the right command (req 18, 27) | Done 2026-12-28 (CI pending) | **Landed (detection):** `detect_in` takes a boundary, the opened folder or the subproject, and looks from the root up to it for the lock file and for `gradlew` or `mvnw`; `build.gradle.kts` is a manifest and `bower_components` a vendor directory. Map schema version 3. The map's fingerprint also covers lock files and wrappers the index skips, because `bun.lockb` is binary and a lock file can be too large. **Landed (network):** `PACKAGE_FETCHES` in `command_policy.rs`, read by `network_keyword` and `may_use_network`. It finds the subcommand after options too (`composer -d api install`). **Checks passed locally:** the engine's whole test suite, `desktop-shell` and `damaian-cli` (tests that need sockets or the file watcher were run again outside the sandbox); the deterministic eval tier; clippy for `workspace-engine`; the fast checks; `specs:check`. The workspace checks are left to CI. **Deviations:** (1) npm's own lock file counts as one, and wins over another in the same directory, so a project with both keeps today's command. (2) `npm i` without a package and `pip3`, yarn and npm forms with an option in between are marked too. (3) `is_project_check` gives the new commands the purpose "check" and the `after_check` hook, as `npm run test` has. The policy does not read it. Without it a project with a `pnpm-lock.yaml` would have lost both. This touched `command_purpose.rs`, `chat/turn_record.rs` and `chat/mod.rs`. (4) `pnpm`, `yarn` and `bun` `run format`, `fmt` and `build` are known writers, as npm's are, so they get no **Approve for this session**. **For later tasks:** `pnpm run test`, `./gradlew test` and the like are High and always ask, also when *Ask before test, build and lint commands* is off, because knowing them as checks in the policy would ask less than before. Before this task such a project ran `npm run test` or `gradle test`, which that setting covers. A `gradlew` without the executable bit fails with "permission denied" (Task 8). **Seen, not changed:** `bundle` alone, `composer i`, `go mod tidy`, `npx` and `php composer.phar install` also fetch packages and are not marked by name; they ask as unknown programs. `PROJECT_RULES` in `context_manager.rs` lists `build.gradle` but not `build.gradle.kts`. |
 | 3 · Instructions across the project (req 3, 5, 29) | Not started | |
 | 4 · Collecting the facts (req 7, 29) | Not started | |
 | 5 · The setup, its sources and where it is kept (req 6, 9, 17, 22, 24) | Not started | |
@@ -155,23 +155,23 @@ Checks: `cargo nextest run -p workspace-engine -E 'test(/subproject/) + binary(r
 
 Files: `workspace-engine/src/{command_policy,repository_map}.rs`.
 
-- [ ] Tests, then `detect_in`: `pnpm-lock.yaml`, `yarn.lock` and `bun.lock` or
+- [x] Tests, then `detect_in`: `pnpm-lock.yaml`, `yarn.lock` and `bun.lock` or
       `bun.lockb` give `pnpm run test`, `yarn run test` and `bun run test`; no lock
       file means npm; the lock file nearest above the package counts, up to the
       opened folder or the subproject. `gradlew` and `mvnw`, looked for the same
       way, give `./gradlew test` and `./mvnw test`, or the relative path to them.
       `build.gradle.kts` joins `PROJECT_MANIFESTS`.
-- [ ] `restricted_to` drops `npm test` beside `npm run test` by the name
+- [x] `restricted_to` drops `npm test` beside `npm run test` by the name
       `test-shortcut`, as today. The other managers get no shortcut.
-- [ ] `bower_components` joins `VENDOR_DIRECTORIES`.
-- [ ] Tests, then network marks for: `composer install|update|require`,
+- [x] `bower_components` joins `VENDOR_DIRECTORIES`.
+- [x] Tests, then network marks for: `composer install|update|require`,
       `cargo add|install|fetch|update`, `bundle install|update`, `gem install`,
       `dotnet restore|add`, `go get|install`, `go mod download`, `npm ci`,
       `yarn` alone, `pnpm i`, `bun install|add`, and `pip3 install`. They name the
       program in command position with `runs_program`, so `echo composer install`
       is not marked and `cd api && composer install` is. Nothing marked today loses
       its mark.
-- [ ] Check that a mark only adds a question: for every command above, the risk is
+- [x] Check that a mark only adds a question: for every command above, the risk is
       the same as before or higher.
 
 Checks: `cargo nextest run -p workspace-engine -E 'test(/detect|network|manifest/) + binary(/command_rule/)'`.

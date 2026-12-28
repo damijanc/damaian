@@ -152,6 +152,7 @@ fn vendor_and_build_output_directories_are_never_roots_and_are_recorded() {
     ];
     let skipped = [
         ignored("vendor"),
+        ignored("bower_components"),
         ignored("target"),
         ignored("dist"),
         ignored("build"),
@@ -172,6 +173,7 @@ fn vendor_and_build_output_directories_are_never_roots_and_are_recorded() {
     assert_eq!(
         detection.excluded,
         vec![
+            excluded("bower_components", Vendor),
             excluded("build", Vendor),
             excluded("dist", Vendor),
             excluded("node_modules", Vendor),
@@ -1042,6 +1044,207 @@ fn detect_project_commands_is_unchanged() {
     ]
     .map(|(name, command, risk)| (name.to_string(), command.to_string(), risk));
     assert_eq!(commands, expected);
+}
+
+// Spec 122 Task 2: detection runs the command the project itself uses.
+
+fn detected(map: &RepositoryMap, path: &str) -> Vec<(String, String)> {
+    map_root(map, path)
+        .commands
+        .iter()
+        .map(|command| (command.name.clone(), command.command.clone()))
+        .collect()
+}
+
+fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    expected
+        .iter()
+        .map(|(name, command)| (name.to_string(), command.to_string()))
+        .collect()
+}
+
+#[test]
+fn detection_uses_the_package_manager_of_the_lock_file() {
+    let npm: &[(&str, &str)] = &[
+        ("lint", "npm run lint"),
+        ("test", "npm run test"),
+        ("test-shortcut", "npm test"),
+    ];
+    type Case<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)]);
+    let cases: [Case; 8] = [
+        (&[], npm),
+        (&["package-lock.json"], npm),
+        (&["npm-shrinkwrap.json"], npm),
+        // npm's own lock file beside another keeps what ran before.
+        (&["package-lock.json", "yarn.lock"], npm),
+        (
+            &["pnpm-lock.yaml"],
+            &[("lint", "pnpm run lint"), ("test", "pnpm run test")],
+        ),
+        (
+            &["yarn.lock"],
+            &[("lint", "yarn run lint"), ("test", "yarn run test")],
+        ),
+        (
+            &["bun.lock"],
+            &[("lint", "bun run lint"), ("test", "bun run test")],
+        ),
+        (
+            &["bun.lockb"],
+            &[("lint", "bun run lint"), ("test", "bun run test")],
+        ),
+    ];
+    for (lock_files, expected) in cases {
+        let workspace = Workspace::new("detect-lock");
+        workspace.write(
+            "web/package.json",
+            "{\"scripts\":{\"test\":\"x\",\"lint\":\"x\"}}",
+        );
+        for lock_file in lock_files {
+            workspace.write(&format!("web/{lock_file}"), "\0");
+        }
+        assert_eq!(
+            detected(&workspace.build(), "web"),
+            pairs(expected),
+            "{lock_files:?}"
+        );
+    }
+}
+
+#[test]
+fn detection_takes_the_nearest_lock_file_above_the_package() {
+    let repo = IndexedMonorepo::new("detect-nearest");
+    repo.write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+    repo.write("packages/web/yarn.lock", "# yarn\n");
+    let map = repo.build();
+    assert!(
+        detected(&map, "packages/api").contains(&("test".into(), "pnpm run test".into())),
+        "{:?}",
+        detected(&map, "packages/api")
+    );
+    assert_eq!(
+        detected(&map, "packages/web"),
+        pairs(&[("build", "yarn run build")])
+    );
+    repo.write("packages/web/package-lock.json", "{}\n");
+    fs::remove_file(repo.root.join("packages/web/yarn.lock")).unwrap();
+    assert_eq!(
+        detected(&repo.build(), "packages/web"),
+        pairs(&[("build", "npm run build")]),
+        "npm's own lock file is the nearest one"
+    );
+}
+
+/// A lock file or wrapper above the repository belongs to something else.
+#[test]
+fn detection_never_looks_above_the_subproject_or_the_opened_folder() {
+    let workspace = Workspace::new("detect-boundary");
+    workspace.write("yarn.lock", "# the parent's\n");
+    workspace.write("gradlew", "#!/bin/sh\n");
+    workspace.write(
+        "web/packages/ui/package.json",
+        "{\"scripts\":{\"lint\":\"x\"}}",
+    );
+    workspace.write("api/build.gradle", "");
+    workspace.write("tools/package.json", "{\"scripts\":{\"lint\":\"x\"}}");
+    let map = workspace.build();
+    let lint = |command| pairs(&[("lint", command)]);
+    assert_eq!(detected(&map, "web/packages/ui"), lint("npm run lint"));
+    assert_eq!(
+        detected(&map, "api"),
+        pairs(&[("build.gradle", "gradle test")])
+    );
+    assert_eq!(
+        detected(&map, "tools"),
+        lint("yarn run lint"),
+        "the parent folder's own package uses the parent's lock file"
+    );
+    workspace.write("web/pnpm-lock.yaml", "");
+    assert_eq!(
+        detected(&workspace.build(), "web/packages/ui"),
+        lint("pnpm run lint"),
+        "up to the subproject's own directory"
+    );
+
+    let opened = workspace.root.join("web/packages/ui");
+    let commands = workspace.policy().detect_project_commands(&opened).unwrap();
+    assert_eq!(commands[0].command, "npm run lint", "{commands:?}");
+}
+
+#[test]
+fn detection_runs_the_projects_build_wrapper() {
+    let repo = IndexedMonorepo::new("detect-wrapper");
+    repo.write("gradlew", "#!/bin/sh\n");
+    repo.write("build.gradle.kts", "");
+    repo.write("apps/billing/build.gradle", "");
+    repo.write("services/ledger/pom.xml", "");
+    repo.write("services/mvnw", "#!/bin/sh\n");
+    repo.write("services/pom.xml", "");
+    // A directory of that name is no wrapper.
+    repo.write("apps/billing/gradlew/readme.txt", "x\n");
+    let map = repo.build();
+    assert!(
+        detected(&map, "").contains(&("build.gradle.kts".into(), "./gradlew test".into())),
+        "{:?}",
+        detected(&map, "")
+    );
+    assert_eq!(
+        detected(&map, "apps/billing"),
+        pairs(&[("build.gradle", "../../gradlew test")])
+    );
+    assert_eq!(
+        detected(&map, "services"),
+        pairs(&[("pom.xml", "./mvnw test")])
+    );
+    assert_eq!(
+        detected(&map, "services/ledger"),
+        pairs(&[("pom.xml", "../mvnw test")])
+    );
+    // The wrapper is inside the opened folder, so its path is no reason to
+    // ask of its own.
+    let billing = repo.root.join("apps/billing");
+    let classification =
+        CommandPolicy::new(repo.config()).classify_at("../../gradlew test", &repo.root, &billing);
+    assert!(
+        matches!(classification.causes[..], [ApprovalCause::Unknown { .. }]),
+        "{:?}",
+        classification.causes
+    );
+}
+
+#[test]
+fn detection_without_a_wrapper_uses_the_installed_tool() {
+    let repo = IndexedMonorepo::new("detect-no-wrapper");
+    repo.write("apps/billing/build.gradle.kts", "");
+    repo.write("apps/ledger/pom.xml", "");
+    let map = repo.build();
+    assert_eq!(
+        detected(&map, "apps/billing"),
+        pairs(&[("build.gradle.kts", "gradle test")])
+    );
+    assert_eq!(
+        detected(&map, "apps/ledger"),
+        pairs(&[("pom.xml", "mvn test")])
+    );
+}
+
+/// The index skips a binary or oversized lock file, but it still decides the
+/// detected commands, so its arrival must not leave a stored map in place.
+#[test]
+fn detection_follows_a_lock_file_the_index_skips() {
+    let workspace = Workspace::new("detect-skipped-lock");
+    let (before, _) = workspace.load();
+    assert!(detected(&before, "web").contains(&("test".into(), "npm run test".into())));
+    workspace.write("web/bun.lockb", "\0binary");
+    let (after, outcome) = workspace.load();
+    assert_eq!(
+        outcome,
+        MapLoad::Rebuilt {
+            reason: RebuildReason::Stale
+        }
+    );
+    assert_eq!(detected(&after, "web"), pairs(&[("test", "bun run test")]));
+    assert_eq!(workspace.load().1, MapLoad::Reused);
 }
 
 // Task 4: user overrides (context.md §6). Both lists are preference keys,

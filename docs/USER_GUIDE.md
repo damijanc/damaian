@@ -2089,8 +2089,10 @@ Read-only still lets Code mode make and advance a plan (`propose_plan`,
 **`local` means no command Damaian recognises as networked.** That is a name
 heuristic, not a security boundary. Damaian recognises `curl`, `wget`, `npm`,
 `pnpm`, `yarn`, `pip`, `docker`, `git pull`/`push`/`fetch`/`clone`, and the
-GitHub CLI `gh` (by program name, so `ghost` is not `gh`). A
-command it does not recognise, such as `python -c` with `urllib`, can still
+GitHub CLI `gh` (by program name, so `ghost` is not `gh`). It also recognises the
+commands that fetch packages, such as `composer install`, `cargo add`,
+`cargo update`, `bundle install`, `gem install`, `dotnet restore`, `go get` and
+`bun install`. A command it does not recognise, such as `python -c` with `urllib`, can still
 reach the network. Because the check reads the command name, `local` also blocks every
 `npm`, `pnpm` and `yarn` command, `npm test` and `npm run …` included, while
 `cargo test` is allowed.
@@ -2399,17 +2401,26 @@ A repository can hold several projects: a Cargo workspace and its member crates,
 
 ### How roots are found
 
-A directory is a root when it contains one of the manifests Damaian already knows how to run: `package.json`, `pyproject.toml`, `pytest.ini`, `pom.xml`, `build.gradle`, `go.mod` or `Cargo.toml`. The working folder itself is always a root, even with no manifest, so every repository has at least one. Nested roots are all kept: a Cargo workspace root is right for `cargo test --workspace`, and each member is right for its own `cargo test`.
+A directory is a root when it contains one of the manifests Damaian already knows how to run: `package.json`, `pyproject.toml`, `pytest.ini`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `go.mod` or `Cargo.toml`. The working folder itself is always a root, even with no manifest, so every repository has at least one. Nested roots are all kept: a Cargo workspace root is right for `cargo test --workspace`, and each member is right for its own `cargo test`.
 
 Some directories are never roots:
 
 - anything `.gitignore`d or matched by `ignore_patterns`, because Damaian never indexes it;
-- `node_modules`, `vendor`, `target`, `dist`, `build`, `.venv` and `venv`, wherever they appear, even if you have removed them from `ignore_patterns`;
+- `node_modules`, `bower_components`, `vendor`, `target`, `dist`, `build`, `.venv` and `venv`, wherever they appear, even if you have removed them from `ignore_patterns`;
 - anything more than six directories deep. Damaian records a manifest found there rather than ignoring it silently (see [Troubleshooting](TROUBLESHOOTING.md#repository-roots-and-the-repository-map)).
 
 When a directory holds more than one manifest, the root names the first in the list above as its evidence. A repository root with both `package.json` and `Cargo.toml` therefore reads "because `package.json` exists".
 
 A root's commands come from its manifest: `npm run <name>` for each of the scripts `test`, `lint`, `typecheck`, `build` and `format` in `package.json` (plus `npm test` when there is a `test` script), and one fixed command for each other manifest, such as `cargo test` for `Cargo.toml`. Only those exact script names count: a script called `lint:web` or `check` is not offered.
+
+Damaian uses the tool the project uses:
+
+- **Package manager:** a `pnpm-lock.yaml`, `yarn.lock`, `bun.lock` or `bun.lockb` turns `npm run test` into `pnpm run test`, `yarn run test` or `bun run test`. The nearest lock file counts, in the package's own directory or above it. Without one, or when npm's own `package-lock.json` or `npm-shrinkwrap.json` is in the same directory, it is npm.
+- **Build wrapper:** when the project has a `gradlew` or `mvnw`, Damaian runs it instead of `gradle` or `mvn`, for example `./gradlew test`, or `../gradlew test` in a module below it.
+
+Damaian never looks above the working folder, or above the repository when the folder holds several.
+
+These commands always ask first, like any program Damaian does not know, also when *Ask before test, build and lint commands* is off. [Approve for this session](#approve-for-this-session) or a [command rule](#command-rules) stops the repeated question.
 
 ### A folder with several repositories
 
@@ -3168,7 +3179,8 @@ whether a failure becomes a finding.
 
 - **Check** commands produce findings. A check is a detected project
   validation (`cargo test`, `npm run lint`), a command the command policy
-  knows as a validation, or one whose output a finding parser reads
+  knows as a validation, the same check run by another package manager or a
+  build wrapper (`pnpm run test`, `./gradlew test`), or one whose output a finding parser reads
   (`cargo build`, `cargo check`, `cargo clippy`, Biome).
 - **Exploration** commands do not. These are the assistant looking around:
   searches (`grep`, `rg`, `find`), listings (`ls`, `pwd`, `du`, `stat`,

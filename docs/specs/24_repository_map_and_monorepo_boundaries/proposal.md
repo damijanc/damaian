@@ -213,7 +213,10 @@ Three rules keep the result sane on real repositories:
   excluded, and recorded in `excluded` with the reason. Without this, a
   repository with dependencies vendored in yields hundreds of roots.
 
-[Spec 122](../122_project_setup/proposal.md) adds one kind of root: when the
+[Spec 122](../122_project_setup/proposal.md) adds `build.gradle.kts` to the
+manifests and `bower_components` to the vendor directories, and runs a root's
+commands with the package manager of its lock file and the project's `gradlew`
+or `mvnw`. It also adds one kind of root: when the
 opened folder is not in a Git work tree, each repository below it is a root and a
 **subproject**, also without a manifest (`RootEvidence::Repository`).
 

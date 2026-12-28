@@ -123,7 +123,9 @@ resume after approval), so the proposal is the one place it is decided.
 the crate.
 
 - **Check** when any of: the proposal came from `propose_detected_validations`
-  (marked by a field, not by its reason string); `is_validation_command` matches;
+  (marked by a field, not by its reason string); `is_validation_command` matches
+  (since [spec 122](../122_project_setup/proposal.md) `is_project_check`, which adds
+  other package managers and build wrappers);
   or a registered finding parser `matches` the command. The parser test means
   `cargo clippy` counts as a check even though it is not on the validation list,
   because its output is something #22 already knows how to read.

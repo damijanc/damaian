@@ -136,6 +136,18 @@ fn a_proposal_records_its_purpose() {
     assert_eq!(purpose("cargo test"), CommandPurpose::Check);
     assert_eq!(purpose("cargo clippy"), CommandPurpose::Check);
     assert_eq!(purpose("npm run lint"), CommandPurpose::Check);
+    // Spec 122: the same checks by the project's own manager or wrapper.
+    for command in [
+        "pnpm run test",
+        "yarn run lint",
+        "bun run typecheck",
+        "./gradlew test",
+        "../../mvnw test",
+    ] {
+        assert_eq!(purpose(command), CommandPurpose::Check, "{command}");
+    }
+    assert_eq!(purpose("pnpm run dev"), CommandPurpose::Other);
+    assert_eq!(purpose("./gradlew publish"), CommandPurpose::Other);
     assert_eq!(purpose("python3 script.py"), CommandPurpose::Other);
 
     fs::remove_dir_all(repo).unwrap();

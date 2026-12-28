@@ -674,7 +674,7 @@ carries `reason` (`corrupt`, `schemaMismatch` with `foundSchemaVersion`, or
 | `detectedBy.kind` | Meaning |
 |---|---|
 | `repositoryRoot` | The working folder, which is always a root, holding none of the known manifests |
-| `manifest` | `detectedBy.path` names the manifest that made it a root. With several in one directory, the first of `package.json`, `pyproject.toml`, `pytest.ini`, `pom.xml`, `build.gradle`, `go.mod`, `Cargo.toml` is named, so a root with `package.json` and `Cargo.toml` reads `package.json` |
+| `manifest` | `detectedBy.path` names the manifest that made it a root. With several in one directory, the first of `package.json`, `pyproject.toml`, `pytest.ini`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `go.mod`, `Cargo.toml` is named, so a root with `package.json` and `Cargo.toml` reads `package.json` |
 | `repository` | A repository without a manifest, in a parent folder that is not in Git. Every such repository, with a manifest or without, also has `subproject: true` |
 | `userOverride` | Added by `project_roots_added`, with no manifest of its own |
 
@@ -688,13 +688,13 @@ paths were never candidates and are not listed:
 
 | `reason` | Meaning |
 |---|---|
-| `vendor` | A `node_modules`, `vendor`, `target`, `dist`, `build`, `.venv` or `venv` directory. Never a root, even when indexed |
+| `vendor` | A `node_modules`, `bower_components`, `vendor`, `target`, `dist`, `build`, `.venv` or `venv` directory. Never a root, even when indexed |
 | `belowDepthCeiling` | A manifest directory more than 6 segments deep (`packages/api` is 2). Not a root. If it should be one, add it: added roots are not held to the ceiling |
 | `invalidOverride` | A `project_roots_added` or `project_roots_removed` entry that was not applied. Possible causes: it is not a directory holding an indexed file; it is absolute or contains `..`; it is under a vendor directory or a `restricted_patterns` match; it is in both lists; it removes the repository root; or it removes a directory that is not a root. Fix or delete the entry |
 
 **A root is missing.** Check, in order:
 
-1. Does the directory hold one of the seven manifests? A `setup.py` alone is not one.
+1. Does the directory hold one of the eight manifests? A `setup.py` alone is not one.
 2. Is it `.gitignore`d, under an `ignore_patterns` match, or under a vendor directory?
 3. Is it listed in `excluded`?
 4. Is it a repository in a parent folder? It counts only when the parent is not
@@ -3817,7 +3817,7 @@ approval card shows the same line beside the risk badge. The shapes are:
 - **Asks first: uses …** — shell control (`&&`, `|`, `;`, `>`, a newline). The
   prompt names each construct it found.
 - **Asks first: may use the network (…)** — a network keyword such as `curl` or
-  `wget`. This is separate from the generic high-risk reason, so a network
+  `wget`, or a command that fetches packages, such as `composer install`. This is separate from the generic high-risk reason, so a network
   command reads as a network command.
 - **Asks first: Docker commands always ask** — every Docker command.
 - **Asks first: `chmod` changes your system or repository** — a high-risk

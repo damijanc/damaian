@@ -4396,11 +4396,26 @@ fn a_mandatory_before_tool_timeout_blocks_and_an_optional_one_warns() {
 /// payload carries the ids of the findings the check just recorded.
 #[test]
 fn after_check_fires_for_a_validation_command_and_not_for_a_read() {
-    for (command, expected) in [("cargo test", true), ("ls", false)] {
-        let root = temp_dir(&format!("after-check-{}", command.replace(' ', "-")));
+    for (command, expected) in [
+        ("cargo test", true),
+        ("./gradlew test", true),
+        ("ls", false),
+    ] {
+        let root = temp_dir(&format!(
+            "after-check-{}",
+            command.replace([' ', '/', '.'], "-")
+        ));
         write(&root.join("README.md"), "# repo\n");
+        let wrapper = root.join("gradlew");
+        write(&wrapper, "#!/bin/sh\n");
+        fs::set_permissions(
+            &wrapper,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
         let (hook, marker) = marker_hook(&root, "after_check", HookEvent::AfterCheck);
-        let (config, engine) = native_command_engine(&root, vec![hook], &["cargo test", "ls"]);
+        let (config, engine) =
+            native_command_engine(&root, vec![hook], &["cargo test", "./gradlew test", "ls"]);
         let mut adapter = MockModelAdapter::new_sequence_with_tool_calls(
             vec![String::new(), "Done.".to_string()],
             vec![vec![run_command_call(command, "Run it")], Vec::new()],

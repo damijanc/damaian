@@ -89,7 +89,9 @@ Checked against the code on 2026-10-09; references re-checked on 2026-10-24.
   private) yields `npm run <test|lint|typecheck|build|format>` for the scripts a
   `package.json` names, plus `npm test` again as `test-shortcut`, and one
   command per other manifest: `pytest`, `mvn test`, `gradle test`,
-  `go test ./...`, `cargo test`. A Cargo root has no build or clippy command,
+  `go test ./...`, `cargo test`.
+  ([Spec 122](../122_project_setup/proposal.md) later made it use the package
+  manager of the lock file, and the project's `gradlew` or `mvnw`.) A Cargo root has no build or clippy command,
   and a script named `lint:web` is not found (`context.md` §2).
 - **Running a check is approval-gated.** `ValidationOrchestrator::run_proposal`
   (`validation.rs:379`) refuses a blocked proposal outright and returns

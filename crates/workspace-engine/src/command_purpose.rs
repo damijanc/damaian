@@ -7,7 +7,7 @@
 //! exploration list be generous — a wrong answer here costs a finding, never
 //! an approval.
 
-use crate::command_policy::is_validation_command;
+use crate::command_policy::is_project_check;
 use crate::finding::default_parsers;
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum CommandPurpose {
     /// A validation: a detected project check, a command the policy knows as
-    /// a validation, or one a finding parser can read. Its failure is a
+    /// a validation (by any package manager or build wrapper), or one a
+    /// finding parser can read. Its failure is a
     /// finding.
     Check,
     /// The agent looking around. Its failure says nothing about the user's
@@ -53,7 +54,7 @@ impl CommandPurpose {
 pub fn command_purpose(command: &str, detected: bool) -> CommandPurpose {
     let command = command.trim();
     if detected
-        || is_validation_command(command)
+        || is_project_check(command)
         || default_parsers()
             .iter()
             .any(|parser| parser.matches(command))

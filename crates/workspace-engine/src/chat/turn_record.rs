@@ -97,7 +97,7 @@ impl ChatOrchestrator {
         // `after_check` runs only for validation commands, and only after the
         // findings it describes are already in the log (`context.md` §3). The
         // ids are evidence of what this check reported, not a path or content.
-        if is_validation_command(&execution.command) {
+        if is_project_check(&execution.command) {
             let finding_ids = match &evidence {
                 Some(crate::plan::Evidence::Findings { refs, .. }) => refs.clone(),
                 _ => Vec::new(),
