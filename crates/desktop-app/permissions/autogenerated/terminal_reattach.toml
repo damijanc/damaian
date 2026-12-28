@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-terminal-reattach"
+description = "Enables the terminal_reattach command without any pre-configured scope."
+commands.allow = ["terminal_reattach"]
+
+[[permission]]
+identifier = "deny-terminal-reattach"
+description = "Denies the terminal_reattach command without any pre-configured scope."
+commands.deny = ["terminal_reattach"]

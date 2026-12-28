@@ -775,7 +775,9 @@ In a folder that is not a Git repository, the bar shows the folder button alone,
 
 Use the terminal icon in the conversation header to show or hide the bottom terminal panel. **Open in › Terminal** in the header's ⋮ menu and **Open in terminal** in the repo bar's folder menu open the same panel. The terminal opens in the selected working folder. If no folder is selected yet, it opens in your home directory.
 
-Commands are entered manually by the user and run directly on the local machine. Use `cd` to change the panel's working directory, and `clear` to clear the panel output.
+What runs here is what you type, and the commands you start with **Play** in a conversation ([Commands Damaian hands you](#commands-damaian-hands-you)). Both run directly on your machine. Damaian never starts a command here by itself. Use `cd` to change the panel's working directory, and `clear` to clear the panel output.
+
+**+** starts a new terminal and ends the old one. If a command is still running, Damaian asks first. It also asks when you quit or close the window. It cannot ask when you quit from the Dock or log out; the command is stopped then too.
 
 To make the panel taller or shorter, drag its top edge. With the edge focused (Tab to it), **↑** and **↓** change the height in small steps, and **Shift** with an arrow in larger ones. Double-click the edge to go back to the default height. The height is remembered across restarts, and the panel always leaves room for the header and the prompt box.
 
@@ -798,6 +800,25 @@ ones. These instructions are sent for chat answers and edit proposals, but they
 do not override your request or Damaian's safety policy.
 
 If the assistant needs a local command result to answer a question, it can ask Damaian to run commands. Read-only ones run without asking; everything else asks you first. See [Command Approval](#command-approval).
+
+Every code block in an answer has a **Copy** button.
+
+### Commands Damaian hands you
+
+Some commands are yours to run: a push, a merge to main, a login, or a test suite that takes hours. Damaian shows such a command with a **Play** button. When Damaian needs a result itself, it runs the command itself, with the usual approval.
+
+Press **Play** to run the command as shown. Your click is the approval.
+
+- **Where it runs.** In the open terminal, or in a new one if none is open. It starts in the project folder, or in a worker's own folder in a worker session. If the terminal is somewhere else, Damaian puts `cd '<folder>' &&` in front, and the terminal stays in that folder afterwards.
+- **What you see.** The last lines appear under the command while it runs, then **Passed**, **Failed** or **Stopped** and how long it took. **>_** opens the terminal with all of the output. There you can answer a question the command asks, or stop it with Ctrl-C.
+- **No time limit.** The command may run for hours. You can keep working or open another session or project. It stops when you quit Damaian.
+- **One at a time.** While the terminal is busy, every **Play** is off. Text you have half typed there comes back afterwards.
+- **What the assistant learns.** Your next message in that session includes the command, its result and its output, with detected secrets removed. For a command that passed, only the last lines are sent. Nothing is sent before that, and nothing else from your terminal is read. **Look at the failure** sends such a message for you. After a command that passed, **Look at this result** is in its ⋮ menu.
+- **Files changed while it ran** means that the result may not cover the current code.
+
+Some commands have only **Copy**: those with several lines or a placeholder such as `<branch>`, those your rules block, and those that contain a password or key. For the last two, Damaian says why. An example that only explains something also has only **Copy**. Outside the desktop app there is no **Play**.
+
+If **Play** is missing or shows no result, see [Troubleshooting](TROUBLESHOOTING.md#play-is-missing-or-shows-no-result).
 
 If the app cannot reach its own background service, a red banner above the conversation says **Desktop API unavailable**. It stays until a request succeeds again.
 

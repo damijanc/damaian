@@ -31,8 +31,8 @@ fn count(needle: &str) -> usize {
 fn only_an_answers_own_code_blocks_get_buttons() {
     assert_eq!(
         count("attachCommandBlocks("),
-        3,
-        "the function, a finished answer and a resumed one"
+        2,
+        "the function and the final step of every answer"
     );
     let attach = app_js_function("attachCommandBlocks");
     assert!(
@@ -70,22 +70,50 @@ fn a_block_gets_buttons_only_once_it_is_complete() {
 }
 
 /// The answer after an approval, a question or a check is streamed too, and is
-/// the usual place for "now push it". It does not pass `finalizeChatMessage`.
+/// the usual place for "now push it". It takes the same final step as any other
+/// answer, so it also gets its colours and **Start worker**. What is added to
+/// the body afterwards must wait for that step, which replaces the body.
 #[test]
-fn an_answer_after_a_decision_gets_its_command_blocks_without_a_reload() {
+fn an_answer_after_a_decision_takes_the_same_final_step() {
     let resumed = super::APP_JS
         .match_indices("The answer's Thinking row, live (spec 116 req. 5).")
-        .map(|(at, _)| &super::APP_JS[..at])
-        .filter(|before| {
-            let last_lines = before.lines().rev().take(4).collect::<String>();
-            !last_lines.contains("finalizeChatMessage(")
-        })
+        .map(|(at, _)| super::APP_JS[..at].lines().rev().nth(1).unwrap_or_default())
+        .filter(|line| !line.contains("await finalizeChatMessage("))
         .collect::<Vec<_>>();
     assert_eq!(resumed.len(), 8);
-    for before in resumed {
-        let line = before.lines().rev().nth(1).unwrap_or_default();
-        assert!(line.contains("finishResumedAnswer("), "{line}");
+    for line in resumed {
+        assert!(line.contains("await finishResumedAnswer("), "{line}");
     }
+
+    let finish = app_js_function("finishResumedAnswer");
+    let task = finish.find("target.message.dataset.taskId = payload.taskId");
+    let last = finish.find("return finalizeChatMessage(target, content, {");
+    assert!(task.is_some() && task < last, "{finish}");
+    // The user may have moved on: the answer keeps its own session and project.
+    assert!(
+        finish.contains("sessionId: payload.sessionId || currentSessionId")
+            && finish.contains("chatRepo: answerRepo"),
+        "{finish}"
+    );
+}
+
+/// The final step asks the server to render. A stream that ended before it
+/// would let a card's `finally` report the turn as failed.
+#[test]
+fn a_stream_ends_only_after_its_answer_is_finished() {
+    let process = app_js_function("processSseEvent");
+    assert!(
+        process.contains(r#"if (event === "done") await handlers.done(payload);"#),
+        "{process}"
+    );
+    let stream = app_js_function("streamTurnRequest");
+    assert_eq!(stream.matches("await processSseEvent(").count(), 2);
+    assert!(stream.contains("await handlers.done(payload);"), "{stream}");
+    assert_eq!(
+        count("processSseEvent("),
+        3,
+        "the function and its two waits"
+    );
 }
 
 /// The global constraint: output is untrusted text.
@@ -215,6 +243,71 @@ fn stored_and_late_results_reach_their_block() {
     let event = start.find("handleCommandRunEvent(message)");
     assert!(event.is_some(), "{start}");
     assert!(event < start.find("if (seq !== termSessionSeq"), "{start}");
+}
+
+/// Requirement 7: the shell and its command outlive the page, so a page that
+/// was loaded again takes the open terminal over instead of losing it.
+#[test]
+fn a_reloaded_page_takes_the_open_terminal_over() {
+    assert_eq!(
+        count("beforeunload"),
+        0,
+        "a reload must not stop the command that runs"
+    );
+    let bootstrap = app_js_function("startBootstrap");
+    let taken = bootstrap.find("await reattachTerminal()");
+    assert!(taken.is_some(), "{bootstrap}");
+    assert!(
+        taken < bootstrap.find("setRepository("),
+        "opening the project closes a terminal that is not known as busy: {bootstrap}"
+    );
+    let session = app_js_function("startTerminalSession");
+    assert!(
+        session.contains(r#"invoke("terminal_reattach""#),
+        "{session}"
+    );
+}
+
+/// The start-up code can run twice in one page. A second takeover, or a new
+/// terminal asked for meanwhile, would close the one that is handed over.
+#[test]
+fn the_open_terminal_is_taken_over_once_and_before_a_new_one_starts() {
+    let takeover = app_js_function("reattachTerminal");
+    assert!(
+        takeover.contains("terminalReattached ??= "),
+        "one promise for the whole page: {takeover}"
+    );
+    assert_eq!(count("reattach: true"), 1);
+    let start = app_js_function("startTerminal");
+    let waits = start.find("await reattachTerminal()");
+    assert!(waits.is_some(), "{start}");
+    assert!(waits < start.find("startTerminalSession()"), "{start}");
+}
+
+/// The terminal answers some control sequences as if the user had typed it.
+/// Those answers were given when the output was new.
+#[test]
+fn a_replay_types_nothing_into_the_running_command() {
+    let create = app_js_function("createTerminalInstance");
+    assert!(
+        create.contains("if (!termReplaying) sendTerminalInput(data)"),
+        "{create}"
+    );
+}
+
+/// The replayed lines of a run arrive before its session is loaded, which
+/// knows the command they belong to.
+#[test]
+fn a_run_known_only_by_its_output_is_completed_from_the_session() {
+    let remember = app_js_function("rememberCommandRuns");
+    assert!(
+        remember.contains("{ ...run, sessionId, ...(known?.live ? known : {}) }"),
+        "{remember}"
+    );
+    assert!(
+        remember.contains("if (run.sessionId && run.sessionId !== sessionId"),
+        "{remember}"
+    );
 }
 
 /// A session whose answers show the block in every state, for

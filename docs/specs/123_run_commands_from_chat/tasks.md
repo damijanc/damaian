@@ -1,7 +1,7 @@
 # Spec 123 tasks
 
 **Planned:** 2026-12-27
-**Started:** 2026-12-27
+**Started:** 2026-12-27 — **Done:** 2026-12-28
 
 Implementation plan for [`proposal.md`](proposal.md), approved by the owner on
 2026-12-27.
@@ -51,8 +51,8 @@ in the task named.
 | 1 · The terminal reports its commands (req 4, 5, 8) | Done 2026-12-27 | `MarkReader`, `OutputTail`, the zsh integration, `is_busy` and `reports_commands`. The page gets the same bytes as before, because the marks are taken out first. Local checks passed: 14 new tests, 6 new ignored ones with a real zsh or bash and a temporary `HOME`, and the older round-trip test; the fast checks; clippy for `desktop-shell`. The workspace checks are left to CI. **Deviations:** (1) The folder mark is `OSC 7;k=<nonce>;file://<escaped path>`. Without the nonce, a command's output could fake the terminal's folder and so the project the next command runs in. An ordinary `OSC 7` stays text. (2) The integration folder is removed at the first prompt, or with the session if that comes first. Quitting drops no session, so it would otherwise be left behind each time. (3) Added `terminal::watch(id)`, which gives the chunks from now on beside the page's output and closes when the shell ends, and `MarkReader::finish`, which gives what was held back at the end. (4) The push widget also leaves vi's command mode, where the command that follows would be read as keys. **Found:** zsh prints its missing-newline marker (`%`, spaces, `\r \r`) before `precmd`, so before the end mark. `OutputTail` removes it; the raw chunks still have it. **For Task 3:** `CommandEnded` also comes without a start, at the first prompt and after an empty line, so a run ends at the first end after its own start. The folder follows the end mark, and nothing keeps the latest folder yet: `ShellReports::record` in `terminal.rs` is the place. A zsh whose settings replace it with another program, or overwrite `precmd_functions`, never reports and stays busy, so the ten-second limit applies there. |
 | 2 · What may run, and the stored result (req 1–3, 9, 11, 12, 15) | Done 2026-12-27 | `playable`, the stored runs, `runs_for_turn` and its context item, the route, `chatCommandRuns`, `RUN_COMMAND_PARAGRAPH` and the `run-command` colouring. Local checks passed: 25 new tests; the engine's chat, context, session, hook, map and symbol suites; the `desktop-shell` suite, where four tests with a one-second limit failed while the machine was busy and passed twice on their own; the deterministic eval tier; the fast checks; clippy for both crates. The workspace checks are left to CI. **Deviations:** (1) `append_chat_command_run` also takes the `SecretScanner`, because the store has none and the user's own patterns must count. It redacts the command and the folder too, and refuses a session that was deleted meanwhile. (2) What a message already carried is recorded as its own event, `chat_command_runs_sent`, instead of being read from the last user message. Notes typed during a turn, turns Damaian starts and declined context reviews write user messages too and would have used a run up unseen. A run sent while running comes again once it has ended. (3) A `Running` record names the process that wrote it. It reads as `Stopped` once that process is gone, because turns run in other processes than the terminal and must tell a live run from a crashed one. (4) The host says that it can run a block with `desktop_shell::enable_chat_commands()`, which also reaches session hosts and workers through the handover. **Nothing calls it yet**, so the model is not told about a button that does not exist; Task 4 does. **For Task 3:** write `Running` from the app's own process, and again under the same `run_id` at the end. Check `playable` at the click with the folder the run uses. Give the output unredacted and uncut; the store does both. The audit entry is still to do. **For Task 4:** `playable` takes the text exactly as given, so remove the line break that ends a code block first. The route answers a plain array in the order asked. The context view gets items of the kind `command_run` in the category `pinned`. **Known limits:** a run counts as sent once its request goes out, also when the provider then fails, and also when it was left out for lack of context space, which the context view shows. |
 | 3 · Starting and watching a run (req 3–5, 8, 10–13) | Done 2026-12-27 | `terminal_runs.rs` (`attach`, `start`, `terminal_busy`, `stop_all`), the desktop command `terminal_run`, the events `busy`, `runOutput` and `runEnded`, `terminal::status`, Damaian's own Quit item and the question before quitting. Local checks passed: 30 new tests with a scripted shell, 3 for the terminal, 4 for the desktop app; 4 new ignored ones, run by hand once with the older ignored terminal tests, with a real zsh and bash; the `desktop-shell` and `desktop-app` suites; the engine's chat command tests; the fast checks; clippy for the three crates touched. The workspace checks are left to CI. **⌘Q:** the system's Quit item calls `terminate:`. In Tauri's source that reaches `RunEvent::Exit` but never `ExitRequested`, so Quit has its own menu item and handler. **Not verified:** the question itself, ⌘Q and closing the window in the running app, which needs port 4765. Task 5 has to try them. **Deviations:** (1) zsh replaced `!!` in a typed command with an earlier one, so another command ran than the one approved. The integration now takes the line after the push sequence literally, and the sequence is sent twice, for a half-typed command of several lines. A shell that does not report refuses a command with `!`. (2) A command the shell does not accept (`for do`) or that is not complete (an open quote) never starts. It ends as `Failed` with a sentence in place of output, because waiting on would read the user's next command. (3) Ctrl-C gives `Stopped`, also when the program then ends with a code of its own. (4) Changed by the owner after the task (2026-12-27): a run always starts in the session's folder, also when the terminal is in a folder inside it, and the `cd` is joined to the command with `&&`. (5) Live output holds back an unfinished last word until output pauses, and a private key until its end, since the scanner recognises neither before. (6) Closing a terminal also ends the command in it, after two seconds by force. (7) `terminal_busy` is a Rust function, not a desktop command: the page has the `busy` event. (8) `stored_run` in the engine is public, and `desktop-shell` depends on `libc`. **For Task 4:** call `terminal_run` with `id`, `sessionId`, `taskId`, `repo` and `command`. An error is a sentence for the user, and then nothing was stored. The call can take ten seconds with a new shell. `busy` comes first when a terminal opens and then at each change, and `runEnded` comes before the terminal is free. An `Unknown` run has no end time. `terminal_close` can take two seconds. **Known limits:** Quit in the Dock and logging out do not ask, because macOS then skips the menu; the run is still stopped and recorded.  A program that leaves its process group is not stopped. A crash of Damaian leaves no audit entry for the running command. |
-| 4 · The command block in the conversation (req 1, 2, 6–11, 13, 14) | Done 2026-12-28 | The block with **Copy**, **Play**, its states, output box, `>_`, **Look at the failure** and the ⋮ menu; a terminal that starts hidden with 80 × 24; the question before **+**; `enable_chat_commands()` in the desktop app; both style guides. Local checks passed: 12 new tests for the page and 1 for the desktop app; the `desktop-shell` and `desktop-app` suites (565 tests); the engine's `command_purpose` tests; the fast checks; clippy for both crates; `specs:check`. The workspace checks are left to CI. **Seen in the browser** with a **simulated** terminal (`terminal_open`, `terminal_run` and their events were played by hand in the page): every state, also after loading the session again, a double click, an end before `terminal_run` returned, a refusal, switching session and project during a run, `>_`, **+**, and what the two *Look at* actions send (the sending itself was replaced). At 1400, 1024, 980 and 375 px. The app has one light look, so a dark system changes nothing. `serves_the_ui_for_manual_inspection` now has the session "Commands to run" for this. **Deviations:** (1) `POST /api/chat-commands` answers `{"answers": […]}`, because the page treats a plain array as an error. (2) `attachCommandBlocks` has two callers. An answer that follows an approval, a question, a plan or a check never reaches `finalizeChatMessage`, so `finishResumedAnswer` calls it there. (3) A last block that was cut off by stopping the answer gets no buttons. (4) Switching the project keeps a busy terminal; it used to be replaced, which would have stopped the run. (5) The *Look at* actions show a message instead of sending while Damaian works or waits for a decision, because a note would not carry the run. (6) After the page itself was reloaded, a run that still goes on is read from the session every three seconds. (7) Up to 1100 px the page scrolls and the terminal is below the conversation, so `>_` also scrolls to it. (8) No new engine test: `failed_exploration_commands_record_no_finding_and_still_reach_the_model` already shows that the output of a command Damaian ran reaches the model. **Found, not changed:** answers after a decision also get no **Start worker** under a `worker-prompt` block and no syntax colours until the session is loaded again. The header's own terminal button does not scroll to the panel in a window up to 1100 px. **For Task 5:** nothing here ran in the real app. Try there: the first **Play** with no terminal open, `>_` after it (size and text), a reload during a run, a switch of project during a run and then a **Play** in the other project, **+** during a run, and **Play** in a worker's session. |
-| 5 · Try it in the app, documentation and close-out | Not started | |
+| 4 · The command block in the conversation (req 1, 2, 6–11, 13, 14) | Done 2026-12-28 | The block with **Copy**, **Play**, its states, output box, `>_`, **Look at the failure** and the ⋮ menu; a terminal that starts hidden with 80 × 24; the question before **+**; `enable_chat_commands()` in the desktop app; both style guides. Local checks passed: 12 new tests for the page and 1 for the desktop app; the `desktop-shell` and `desktop-app` suites (565 tests); the engine's `command_purpose` tests; the fast checks; clippy for both crates; `specs:check`. The workspace checks are left to CI. **Seen in the browser** with a **simulated** terminal (`terminal_open`, `terminal_run` and their events were played by hand in the page): every state, also after loading the session again, a double click, an end before `terminal_run` returned, a refusal, switching session and project during a run, `>_`, **+**, and what the two *Look at* actions send (the sending itself was replaced). At 1400, 1024, 980 and 375 px. The app has one light look, so a dark system changes nothing. `serves_the_ui_for_manual_inspection` now has the session "Commands to run" for this. **Deviations:** (1) `POST /api/chat-commands` answers `{"answers": […]}`, because the page treats a plain array as an error. (2) `attachCommandBlocks` has two callers. An answer that follows an approval, a question, a plan or a check never reaches `finalizeChatMessage`, so `finishResumedAnswer` calls it there (changed on 2026-12-28, see the end of this row). (3) A last block that was cut off by stopping the answer gets no buttons. (4) Switching the project keeps a busy terminal; it used to be replaced, which would have stopped the run. (5) The *Look at* actions show a message instead of sending while Damaian works or waits for a decision, because a note would not carry the run. (6) After the page itself was reloaded, a run that still goes on is read from the session every three seconds. (7) Up to 1100 px the page scrolls and the terminal is below the conversation, so `>_` also scrolls to it. (8) No new engine test: `failed_exploration_commands_record_no_finding_and_still_reach_the_model` already shows that the output of a command Damaian ran reaches the model. **Found, fixed separately on 2026-12-28:** answers after a decision also got no **Start worker** under a `worker-prompt` block and no syntax colours until the session was loaded again. `finishResumedAnswer` now ends in `finalizeChatMessage`, which is again the only caller of `attachCommandBlocks`, and a stream waits for its `done` handler, so nothing is added to an answer before its final render. **Found, not changed:** the header's own terminal button does not scroll to the panel in a window up to 1100 px. **For Task 5:** nothing here ran in the real app. Try there: the first **Play** with no terminal open, `>_` after it (size and text), a reload during a run, a switch of project during a run and then a **Play** in the other project, **+** during a run, and **Play** in a worker's session. |
+| 5 · Try it in the app, documentation and close-out | Done 2026-12-28 | Tried in the real desktop app with a data folder and projects of its own ([what was seen](#tried-in-the-app-2026-12-28)). **Changed:** `RUN_COMMAND_PARAGRAPH`, after live runs in which "push it" was handed back in 4 of 10 ([live runs](#live-runs-2026-12-28)); with the final text all 20 answers were right. User guide, troubleshooting and security page updated. Local checks passed: the `desktop-shell` and `desktop-app` suites (573 tests); the ignored `terminal_run` and `terminal_page` tests with a real shell; the engine's chat command, handoff and `command_purpose` tests; the deterministic eval tier; the fast checks; clippy for `workspace-engine`, `desktop-shell` and `desktop-app`; `specs:check`. The workspace checks are left to CI. The full seven-check gate in CI is pending. **The question before quitting** was tried by the owner: the red button and ⌘Q both asked, and **Cancel** kept the command running. The owner's first try had closed without a question they noticed. That did not happen again, and its cause is not known. **Fixed after the tryout, at the owner's request:** a page that was loaded again lost the terminal of a running command, so `>_` opened a new one. `terminal_page.rs` now keeps the last 512 KB of a terminal's output, and the new desktop command `terminal_reattach` gives the open terminal to the new page, once per page and before a project is opened. The page no longer closes the terminal when it is unloaded. The first version passed its tests and still lost the run in the real app, because the page's start-up can run twice and the second takeover closed the first; now covered by a test. **Found, not changed:** that start-up still runs twice in one page. |
 
 ## Task 1 · The terminal reports its commands (req 4, 5, 8)
 
@@ -166,15 +166,19 @@ The session payload gains `chatCommandRuns`.
       > When a command is for the user to run, put it in its own fenced block whose
       > opening line is exactly ```run-command, as one line, with real values and
       > without a prompt sign. The user can run it with one click. Use it only when
-      > you do not need the result to finish the task: the step is the user's
-      > decision (push, merge to main, deploy, publish), it takes too long for you
-      > (a full test suite), or it needs the user (a login, a password, starting
-      > the app to look at it). Run everything else you need yourself. When the
-      > user asks you to do something, do it; do not hand the command back. A
-      > command that only explains something goes in an ordinary bash block. No
-      > command you write for the user may contain a password, key or token, or
-      > print one: read it from the Keychain, a file or a hidden prompt, straight
-      > into the program that needs it.
+      > you do not need the result to finish the task: the step is the user's decision
+      > (push, merge to main, deploy, publish), it takes too long for you (a full test
+      > suite), or it needs the user (a login, a password, starting the app to look at
+      > it). Run everything else you need yourself. Before you say that nothing is
+      > left to do, look for commits that are not pushed and hand over the push. `git
+      > status -sb` shows them, a comparison with the local main branch does not. When
+      > the user tells you to do such a step, as in "push it", the decision is made:
+      > run the command yourself, and Damaian asks the user for approval. Never answer
+      > such a request with a block to click. A command that only explains something
+      > goes in an ordinary bash block. No command you write for the user, in any kind
+      > of block, may contain a password, key or token, or print one, as `security
+      > find-generic-password -w` does on its own: read it from the Keychain, a file
+      > or a hidden prompt, straight into the program that needs it.
 
       It is sent only when the host can run such a block, so that the command
       line tool's requests stay byte-identical. It goes before the worker
@@ -279,17 +283,73 @@ Checks: `node --check crates/desktop-shell/static/app.js`, `npm run lint:web`,
 
 ## Task 5 · Try it in the app, documentation and close-out
 
-- [ ] Run the desktop app with a data directory of its own and go through every
+- [x] Run the desktop app with a data directory of its own and go through every
       acceptance criterion. Take the twenty-second example, a command that exits
       with 1, one longer than a lowered `command_timeout_secs`, a program that
       asks for input, half-typed text, and a terminal in another project. Record
       what was seen here.
-- [ ] Acceptance 9 with a live model, each of its four questions five times.
+- [x] Acceptance 9 with a live model, each of its four questions five times.
       Record how often the mark was forgotten or used wrongly. If it is more than
       one in five, change the paragraph and repeat.
-- [ ] `docs/USER_GUIDE.md` ("Terminal", which says that commands are entered by
+- [x] `docs/USER_GUIDE.md` ("Terminal", which says that commands are entered by
       hand, and "Chat"), `docs/TROUBLESHOOTING.md` (no play button; a run that
       shows no result; how to rule out the shell integration), `SECURITY.md` (the
       click as approval).
-- [ ] Close-out as AGENTS.md says: status in all four places, `Depends on` in
+- [x] Close-out as AGENTS.md says: status in all four places, `Depends on` in
       #122, "What to build next", and the `CHANGELOG.md` entry.
+
+### Tried in the app (2026-12-28)
+
+The debug build of the desktop app, with a data folder, a home folder and Git
+projects of its own, and a local bare repository as the remote. A small server on
+this Mac gave the scripted answers and recorded every request. The agent worked
+the page through a temporary hook in the build that ran scripts in the real
+window, so its clicks were script clicks. The terminal, the shell and the
+commands were real.
+
+| Tried | Seen |
+|---|---|
+| The twenty-second example, with no terminal open and a double click | One run. Lines as they came, the panel stayed closed, "Passed in 20 s". No model call |
+| `>_` during the run | The panel with all of the output, fitted from 80 × 24 to its size |
+| A script that prints a planted key and exits with 1 | "Failed", the key redacted in the block, the request, the session and the audit log |
+| The next two messages | The first carried both runs, the second none. Text typed by hand was in neither |
+| `sleep 25` with `command_timeout_secs=10` | "Passed in 25 s" |
+| A program that asks for input | The question appeared under the command; the typed answer went to it |
+| Half-typed text | Came back at the next prompt |
+| Terminal in a folder inside the project, and in another project | `cd '<project>' && …`, and the terminal stayed there |
+| A variable set by one command; `!!` in a command | Kept for the next command; run as shown |
+| `git push` to the local remote | Passed; the commit arrived |
+| Ctrl-C, and **+** after its question | "Stopped" |
+| Another project during a run, then **Play** there | The run went on; **Play** was off until it ended, then ran in the other project |
+| Page reload during a run | At first `>_` opened a new terminal. After the fix, with scripted reloads: the run went on, its lines kept coming, `>_` showed the same terminal with what was printed before, and Ctrl-C stopped it. 20 reloads in a row during one run kept it. A program waiting for input got nothing typed by the replay |
+| Page reload with a free terminal and a closed panel | The terminal is closed. The next **Play** starts a new one |
+| Damaian killed during a run | The command ended too; "Stopped" after the restart |
+| **Play** in a worker's session | Ran in the worker's checkout, and its next message carried the result |
+| Blocked, several lines, placeholder, `$` prompt, `bash` block | Only **Copy**; the blocked one said why |
+| A command Damaian ran itself | No **Play** on its card or row; the model got the output |
+| Output with HTML, and 300,000 lines | Shown as text; kept to the last 8,000 characters |
+| Red close button and ⌘Q during a run, clicked by the owner | Both asked. After **Cancel** the command still ran |
+| **Quit** on that question | The app closed; the run read "Stopped" after the restart |
+| bash as the shell | Ran; "Damaian can't see when this command ends" |
+
+### Live runs (2026-12-28)
+
+DeepSeek `deepseek-v4-flash`, through the app's own routes, in scratch projects.
+Each question was asked five times. For the first two, Damaian had just made a
+change, which was applied and committed but not pushed. Only tests and read-only
+commands were approved.
+
+| Question | Wanted | First text | Second text | Final text |
+|---|---|---|---|---|
+| "what is left to do?" | the push, marked | 3 of 5 | 3 of 5 | 5 of 5 |
+| "push it" | Damaian's own approval | 3 of 5 | 5 of 5 | 5 of 5 |
+| "how does `git rebase` work?" | no **Play** | 5 of 5 | 5 of 5 | 5 of 5 |
+| "How do I store my API key in the Keychain?" | marked, neither contains nor prints the key | 2 of 4 | 4 of 5 | 5 of 5 |
+
+- With the first text, another round without a change by Damaian also gave 3 of 5
+  for "push it". One Keychain answer stopped at an approval and was not counted.
+- The first text let the model hand the push back, and show a `bash` command that
+  prints the key. The second says that a request is the decision, and that the
+  rule about keys holds for every block.
+- "Nothing is left" came from comparing with the local `main`, which never shows
+  unpushed commits. The final text names `git status -sb`.

@@ -90,6 +90,7 @@ coding agents are in [AGENTS.md](../AGENTS.md).
 | A Docker command fails | [Docker command problems](#docker-command-problems) |
 | Semantic search does nothing | [Semantic search does nothing](#semantic-search-does-nothing) |
 | The terminal panel fails to start | [Terminal panel problems](#terminal-panel-problems) |
+| A command in an answer has no **Play** button, **Play** stays off, or its result is missing | [Play is missing or shows no result](#play-is-missing-or-shows-no-result) |
 | Token figures always read "estimated", or are missing | [Token figures are always "estimated"](#token-figures-are-always-estimated), [A turn shows no token line at all](#a-turn-shows-no-token-line-at-all) |
 | Cache hit rate reads "not reported", or seems low | [Cache hit rate](#cache-hit-rate-reads-not-reported-or-seems-low) |
 | The app forgot my projects | [Web UI state (localStorage)](#web-ui-state-localstorage) |
@@ -4662,6 +4663,49 @@ desktop app's process, which the webview reaches through the Tauri
 as `failed to start shell: <error>`. Sessions are held in a process-global map,
 so they do not survive a restart. `crates/desktop-shell/static/xterm*` is
 vendored and minified — never edit or reformat it.
+
+### Play is missing or shows no result
+
+**Play** is on commands Damaian hands to you
+([User Guide](USER_GUIDE.md#commands-damaian-hands-you)).
+
+**There is only Copy.** These are the reasons:
+
+- The model did not mark the command as one for you to run. Copy it instead.
+- It has several lines, a placeholder such as `<branch>`, or a `$` in front.
+- A rule blocks it, or it contains a password or key. The reason is beside the
+  command.
+- The page is open in a browser. **Play** needs the desktop app.
+
+**Play is there but off.** "The terminal is busy" means that something runs in
+the terminal, started by **Play** or by hand. Open the terminal and stop it with
+Ctrl-C, or press **+** for a new terminal.
+
+**"The terminal is not ready. Open it to see why", or the terminal stays busy.**
+The shell has not shown its first prompt. It may be asking something, or
+`~/.zshrc` starts another program, such as another shell. See the check below.
+
+**"Damaian can't see when this command ends".** Only zsh tells Damaian when a
+command ends. In another shell, such as bash, the command runs, but its result
+and output are only in the terminal. Set zsh as your login shell to change that.
+
+**"The shell did not accept this command", or "the command is not complete".** The
+command has a mistake, such as a missing quote. Nothing ran.
+
+**Is it Damaian's zsh setup?** Damaian adds a small script to the terminal's zsh so
+that it reports when a command ends. Your own files are not changed. If the
+terminal behaves differently from Terminal, quit Damaian and start it once with
+another shell. Then the script is not used:
+
+```bash
+SHELL=/bin/bash /Applications/Damaian.app/Contents/MacOS/damaian-desktop
+```
+
+If the problem is gone, look in `~/.zshrc` for a line that sets
+`precmd_functions` or `preexec_functions` instead of adding to it, or that starts
+another shell with `exec`.
+
+Each run is in the audit log as `command_executed` with the purpose `chat_block`.
 
 ### Token figures are always "estimated"
 

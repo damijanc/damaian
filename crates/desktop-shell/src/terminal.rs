@@ -366,6 +366,19 @@ pub fn resize(id: &str, cols: u16, rows: u16) -> Result<(), String> {
         .map_err(|error| format!("failed to resize terminal: {error}"))
 }
 
+/// The width and height of a session, in characters.
+pub fn size(id: &str) -> Result<(u16, u16), String> {
+    let guard = lock();
+    let session = guard
+        .get(id)
+        .ok_or_else(|| "terminal session not found".to_string())?;
+    let size = session
+        .master
+        .get_size()
+        .map_err(|error| format!("failed to read the terminal's size: {error}"))?;
+    Ok((size.cols, size.rows))
+}
+
 /// How long the programs of a stopped command get to end by themselves.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 

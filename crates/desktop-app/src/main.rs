@@ -3,10 +3,11 @@
 use std::env;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use desktop_shell::terminal_page::{self, PageEvent, PageSender};
 use desktop_shell::terminal_runs::{self, ChatCommandRun, RunEvent, RunRequest};
 use desktop_shell::{ShellOptions, run_server_with_ready};
 use serde::Serialize;
@@ -153,6 +154,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             damaian_desktop_bootstrap,
             terminal_open,
+            terminal_reattach,
             terminal_write,
             terminal_resize,
             terminal_close,
@@ -186,6 +188,7 @@ fn damaian_desktop_bootstrap(bootstrap: tauri::State<'_, DesktopBootstrap>) -> D
 )]
 enum TerminalEvent {
     Output { data: String },
+    Replay { cols: u16, rows: u16, data: String },
     Exit { code: i32 },
     Busy { busy: bool },
     RunOutput { run_id: String, text: String },
@@ -200,6 +203,30 @@ impl From<RunEvent> for TerminalEvent {
             RunEvent::Ended { run } => Self::RunEnded { run },
         }
     }
+}
+
+impl From<PageEvent> for TerminalEvent {
+    fn from(event: PageEvent) -> Self {
+        let encoded = |data: Vec<u8>| desktop_shell::base64_encode(&data);
+        match event {
+            PageEvent::Replay { cols, rows, data } => Self::Replay {
+                cols,
+                rows,
+                data: encoded(data),
+            },
+            PageEvent::Output(data) => Self::Output {
+                data: encoded(data),
+            },
+            PageEvent::Run(event) => event.into(),
+            PageEvent::Exit { code } => Self::Exit { code },
+        }
+    }
+}
+
+fn page_sender(channel: Channel<TerminalEvent>) -> PageSender {
+    Box::new(move |event| {
+        let _ = channel.send(event.into());
+    })
 }
 
 #[derive(Serialize)]
@@ -218,35 +245,29 @@ fn terminal_open(
 ) -> Result<TerminalOpened, String> {
     let cwd = desktop_shell::terminal_cwd_for_repo(&repo)?;
     let data_dir = desktop_shell::effective_data_dir()?;
-    let id = desktop_shell::terminal::open(&cwd, cols, rows, &data_dir)?;
-    let receiver = desktop_shell::terminal::take_output(&id)?;
-
-    let run_events = on_output.clone();
-    terminal_runs::attach(
-        &id,
-        Arc::new(move |event| {
-            let _ = run_events.send(event.into());
-        }),
-    );
-
-    // Forward pty output to the webview until the shell exits or the channel
-    // is gone, then reap the session and report the exit code.
-    let forward_id = id.clone();
-    thread::spawn(move || {
-        for chunk in receiver.iter() {
-            let data = desktop_shell::base64_encode(&chunk);
-            if on_output.send(TerminalEvent::Output { data }).is_err() {
-                break;
-            }
-        }
-        let code = desktop_shell::terminal::close(&forward_id).unwrap_or(-1);
-        terminal_runs::detach(&forward_id);
-        let _ = on_output.send(TerminalEvent::Exit { code });
-    });
-
+    let id = terminal_page::open(&cwd, cols, rows, &data_dir, page_sender(on_output))?;
     Ok(TerminalOpened {
         id,
         cwd: cwd.to_string_lossy().to_string(),
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TerminalReattached {
+    id: String,
+    cwd: String,
+    busy: bool,
+}
+
+/// The open terminal, for a page that was loaded again.
+#[tauri::command]
+fn terminal_reattach(on_output: Channel<TerminalEvent>) -> Option<TerminalReattached> {
+    let open = terminal_page::reattach(page_sender(on_output))?;
+    Some(TerminalReattached {
+        id: open.id,
+        cwd: open.cwd.to_string_lossy().to_string(),
+        busy: open.busy,
     })
 }
 
@@ -562,6 +583,15 @@ mod tests {
                 text: "hi".to_string(),
             }),
             serde_json::json!({"type": "runOutput", "runId": "run-1", "text": "hi"})
+        );
+        assert_eq!(
+            serde_json::to_value(TerminalEvent::from(PageEvent::Replay {
+                cols: 80,
+                rows: 24,
+                data: b"hi".to_vec(),
+            }))
+            .unwrap(),
+            serde_json::json!({"type": "replay", "cols": 80, "rows": 24, "data": "aGk="})
         );
         let ended = json(RunEvent::Ended {
             run: ChatCommandRun {

@@ -8,6 +8,7 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "damaian_desktop_bootstrap",
             "terminal_open",
+            "terminal_reattach",
             "terminal_write",
             "terminal_resize",
             "terminal_close",

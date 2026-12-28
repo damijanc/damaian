@@ -12,6 +12,7 @@
     "updater:default",
     "allow-damaian-desktop-bootstrap",
     "allow-terminal-open",
+    "allow-terminal-reattach",
     "allow-terminal-write",
     "allow-terminal-resize",
     "allow-terminal-close",

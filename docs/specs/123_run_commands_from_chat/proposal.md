@@ -1,6 +1,6 @@
 # Feature Spec: Run Commands From Chat
 
-Status: In progress (specified, approved by the owner and started 2026-12-27; Tasks 1 to 4 of five in [tasks.md](tasks.md) are done)
+Status: Done 2026-12-28 (specified, approved by the owner and started 2026-12-27; all five tasks in [tasks.md](tasks.md) are Done; the full gate in CI is pending)
 Order: 123 of 123
 Plan: none. The owner asked for it on 2026-12-27 while reviewing spec 122.
 Depends on: [#46](../46_process_registry_and_orphan_sweep/proposal.md) (process
@@ -105,7 +105,8 @@ reaches the model although the user neither pressed **Play** for it nor asked.
    lines. The panel does not open by itself.
 7. **The terminal button stays beside the output** (owner), while the command
    runs and afterwards. It opens the panel, where the user sees all of the
-   output, types into the command, and stops it.
+   output, types into the command, and stops it. This is also so after the page
+   was reloaded while the command runs.
 8. **Damaian watches until the command ends,** with no time limit, also when the
    user moves to another session. The block then shows whether it passed, by its
    exit code, and how long it took. **Play** comes back and runs it again.

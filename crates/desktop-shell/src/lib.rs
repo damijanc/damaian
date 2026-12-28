@@ -45,6 +45,7 @@ mod session_host;
 mod session_hosts;
 pub mod terminal;
 pub mod terminal_marks;
+pub mod terminal_page;
 pub mod terminal_runs;
 mod worker;
 pub mod workers;

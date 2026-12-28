@@ -54,6 +54,10 @@ let termId = "";
 let termSessionSeq = 0;
 // The start of a shell that has no id yet.
 let termStarting = null;
+// Output from before the page was loaded is being drawn.
+let termReplaying = false;
+// The one takeover of a terminal that outlived the page before.
+let terminalReattached = null;
 // A run or something the user started occupies the shell, or it is starting.
 let terminalBusy = false;
 let termResizeObserver = null;
@@ -390,6 +394,8 @@ function startBootstrap() {
       // the setting already known.
       await refreshWorkersEnabled();
       loadProjectState();
+      // Before a project is opened, which closes a terminal that is not busy.
+      await reattachTerminal();
       const lastRepo = localStorage.getItem(lastRepoStorageKey);
       if (lastRepo) {
         setRepository(lastRepo, false);
@@ -5505,7 +5511,11 @@ function createTerminalInstance() {
   termFit = new FitAddon.FitAddon();
   term.loadAddon(termFit);
   // Every keystroke, escape sequence and paste flows straight to the shell.
-  term.onData((data) => sendTerminalInput(data));
+  term.onData((data) => {
+    // xterm answers some control sequences here. Those in a replay were
+    // answered when they were new, and the answer would go to what runs now.
+    if (!termReplaying) sendTerminalInput(data);
+  });
   // Some webviews deliver keydown events with keyCode 0 / empty `code`, which
   // stops xterm from mapping special keys (arrows, Ctrl+<letter>, Tab, …) even
   // though plain letters still work. When we see that, translate the key from
@@ -5611,6 +5621,7 @@ async function ensureTerminal() {
 // A shell, with or without the panel. The panel and Play can ask at once.
 async function startTerminal() {
   createTerminalInstance();
+  await reattachTerminal();
   if (termId) return;
   if (!termStarting) {
     const starting = startTerminalSession().finally(() => {
@@ -5619,6 +5630,24 @@ async function startTerminal() {
     termStarting = starting;
   }
   await termStarting;
+}
+
+// The shell and its command outlive the page, so a page that was loaded again
+// takes the open terminal over. Without one, nothing changes. Only once, though
+// the start-up can run twice: a second session closes the first.
+function reattachTerminal() {
+  terminalReattached ??= takeTerminalOver();
+  return terminalReattached;
+}
+
+async function takeTerminalOver() {
+  if (!canRunChatCommands()) return;
+  createTerminalInstance();
+  try {
+    await startTerminalSession({ reattach: true });
+  } catch (error) {
+    toast(errorMessage(error, "The open terminal could not be shown"));
+  }
 }
 
 function setTerminalBusy(busy) {
@@ -5635,7 +5664,7 @@ function focusTerminalSoon() {
   setTimeout(() => term?.focus(), 60);
 }
 
-async function startTerminalSession() {
+async function startTerminalSession({ reattach = false } = {}) {
   const invoke = tauriInvoke();
   const Channel = window.__TAURI__?.core?.Channel;
   if (!invoke || !Channel) {
@@ -5646,6 +5675,7 @@ async function startTerminalSession() {
   // A fresh sequence per session lets a late message from a torn-down shell
   // be ignored after the terminal has been restarted.
   const seq = ++termSessionSeq;
+  let toldBusy = false;
   const channel = new Channel();
   channel.onmessage = (message) => {
     // A run stopped with its terminal ends after the next one has started.
@@ -5656,7 +5686,15 @@ async function startTerminalSession() {
     if (seq !== termSessionSeq || !term) return;
     if (message.type === "output") {
       term.write(base64ToBytes(message.data));
+    } else if (message.type === "replay") {
+      // Drawn in the size it was written for. The panel then fits it.
+      term.resize(message.cols, message.rows);
+      termReplaying = true;
+      term.write(base64ToBytes(message.data), () => {
+        termReplaying = false;
+      });
     } else if (message.type === "busy") {
+      toldBusy = true;
       setTerminalBusy(message.busy);
     } else if (message.type === "exit") {
       term.write("\r\n\x1b[90m[process exited]\x1b[0m\r\n");
@@ -5665,18 +5703,23 @@ async function startTerminalSession() {
     }
   };
 
-  const payload = await invoke("terminal_open", {
-    repo: repo(),
-    cols: term.cols || 80,
-    rows: term.rows || 24,
-    onOutput: channel,
-  });
+  const payload = reattach
+    ? await invoke("terminal_reattach", { onOutput: channel })
+    : await invoke("terminal_open", {
+        repo: repo(),
+        cols: term.cols || 80,
+        rows: term.rows || 24,
+        onOutput: channel,
+      });
+  if (!payload) return;
   if (seq !== termSessionSeq) {
     // Replaced while it was starting.
     void invoke("terminal_close", { id: payload.id }).catch(() => {});
     return;
   }
   termId = payload.id;
+  // A message about it can overtake this answer, and is newer.
+  if (reattach && !toldBusy) setTerminalBusy(payload.busy);
   $("terminal-cwd").textContent = payload.cwd || "";
   $("terminal-title").textContent = payload.cwd ? terminalTitleForPath(payload.cwd) : "Terminal";
 }
@@ -9224,11 +9267,15 @@ function renderChatMessageError(target, error) {
 // which the fast client-side `renderMarkdown` above does not attempt. Only
 // call this once a message's content is final (stream complete, or loaded
 // from history) since it replaces the bubble's entire innerHTML.
-async function finalizeChatMessage(target, content) {
-  const chatRepo = repo();
-  // Read before the render request: the session may change while it is out,
-  // and a block's parent is the session that holds the message.
-  const sessionId = currentSessionId;
+//
+// `sessionId` and `chatRepo` are those of the message. Their defaults are read
+// before the render request: the session may change while it is out, and a
+// block's parent is the session that holds the message.
+async function finalizeChatMessage(
+  target,
+  content,
+  { sessionId = currentSessionId, chatRepo = repo() } = {},
+) {
   try {
     const payload = await api("/api/render-markdown", form({ content, repo: chatRepo || "" }));
     target.body.innerHTML = payload.html;
@@ -11673,11 +11720,14 @@ function attachCommandBlocks(target, sessionId, chatRepo, content) {
   if (marked.length) void offerCommandRuns(marked, runRepo);
 }
 
-// An answer that followed a decision or a check. It was drawn while it
-// streamed and is not rendered again.
+// An answer that followed a decision or a check. Awaited like any other final
+// render: what is added to the body before it ends is lost.
 function finishResumedAnswer(target, payload, answerRepo, content) {
   if (payload.taskId) target.message.dataset.taskId = payload.taskId;
-  attachCommandBlocks(target, payload.sessionId || currentSessionId, answerRepo, content);
+  return finalizeChatMessage(target, content, {
+    sessionId: payload.sessionId || currentSessionId,
+    chatRepo: answerRepo,
+  });
 }
 
 async function offerCommandRuns(blocks, blockRepo) {
@@ -11888,18 +11938,22 @@ function latestCommandRun(sessionId, taskId, command) {
 // The runs stored in a session. One this window watches is newer here.
 function rememberCommandRuns(sessionId, runs) {
   for (const [runId, run] of commandRuns) {
-    if (run.sessionId !== sessionId && run.state !== "running") commandRuns.delete(runId);
+    // Without a session it was reported before one was loaded.
+    if (run.sessionId && run.sessionId !== sessionId && run.state !== "running") {
+      commandRuns.delete(runId);
+    }
   }
   for (const run of runs) {
-    if (!commandRuns.get(run.runId)?.live) commandRuns.set(run.runId, { ...run, sessionId });
+    const known = commandRuns.get(run.runId);
+    commandRuns.set(run.runId, { ...run, sessionId, ...(known?.live ? known : {}) });
   }
   followStoredCommandRuns(sessionId);
 }
 
 let storedCommandRunsTimer = null;
 
-// After the page itself was reloaded, a run it started ends without telling
-// it, so its result is read from the session.
+// A run can end while the page is loaded again, and then tells nobody. So the
+// result of one that has not reported to this page is read from the session.
 function followStoredCommandRuns(sessionId) {
   clearTimeout(storedCommandRunsTimer);
   const waits = [...commandRuns.values()].some(
@@ -16180,12 +16234,12 @@ function createQuestionCard(question, questionRepo, { answered = null, onAnswer 
             updateChatMessage(assistantMessage, assistantText);
             indicator.streaming();
           },
-          done(payload) {
+          async done(payload) {
             if (payload.response && payload.response !== assistantText) {
               assistantText = payload.response;
               updateChatMessage(assistantMessage, assistantText);
             }
-            finishResumedAnswer(assistantMessage, payload, questionRepo, assistantText);
+            await finishResumedAnswer(assistantMessage, payload, questionRepo, assistantText);
             // The answer's Thinking row, live (spec 116 req. 5).
             prependThinkingRow(assistantMessage.body, payload.thinking);
             appendProposals(assistantMessage, payload, questionRepo);
@@ -16379,12 +16433,12 @@ function createFetchApproval(proposal, proposalRepo, sessionId = currentSessionI
             updateChatMessage(assistantMessage, assistantText);
             indicator.streaming();
           },
-          done(payload) {
+          async done(payload) {
             if (payload.response && payload.response !== assistantText) {
               assistantText = payload.response;
               updateChatMessage(assistantMessage, assistantText);
             }
-            finishResumedAnswer(assistantMessage, payload, proposalRepo, assistantText);
+            await finishResumedAnswer(assistantMessage, payload, proposalRepo, assistantText);
             // The answer's Thinking row, live (spec 116 req. 5).
             prependThinkingRow(assistantMessage.body, payload.thinking);
             appendProposals(assistantMessage, payload, proposalRepo);
@@ -16453,12 +16507,12 @@ async function runVerificationStream(streamCall, targetRepo) {
         updateChatMessage(target, text);
         indicator.streaming();
       },
-      done(payload) {
+      async done(payload) {
         if (payload.response && payload.response !== text) {
           text = payload.response;
           updateChatMessage(target, text);
         }
-        finishResumedAnswer(target, payload, targetRepo, text);
+        await finishResumedAnswer(target, payload, targetRepo, text);
         // The answer's Thinking row, live (spec 116 req. 5).
         prependThinkingRow(target.body, payload.thinking);
         appendProposals(target, payload, targetRepo);
@@ -17802,13 +17856,13 @@ function createFallbackOffer(proposal, proposalRepo) {
             updateChatMessage(assistantMessage, assistantText);
             if (indicator) indicator.streaming();
           },
-          done(payload) {
+          async done(payload) {
             if (!assistantMessage) return;
             if (payload.response && payload.response !== assistantText) {
               assistantText = payload.response;
               updateChatMessage(assistantMessage, assistantText);
             }
-            finishResumedAnswer(assistantMessage, payload, proposalRepo, assistantText);
+            await finishResumedAnswer(assistantMessage, payload, proposalRepo, assistantText);
             // The answer's Thinking row, live (spec 116 req. 5).
             prependThinkingRow(assistantMessage.body, payload.thinking);
             appendProposals(assistantMessage, payload, proposalRepo);
@@ -17972,12 +18026,12 @@ function createContextReview(review, reviewRepo) {
             updateChatMessage(assistantMessage, assistantText);
             indicator.streaming();
           },
-          done(payload) {
+          async done(payload) {
             if (payload.response && payload.response !== assistantText) {
               assistantText = payload.response;
               updateChatMessage(assistantMessage, assistantText);
             }
-            finishResumedAnswer(assistantMessage, payload, reviewRepo, assistantText);
+            await finishResumedAnswer(assistantMessage, payload, reviewRepo, assistantText);
             // The answer's Thinking row, live (spec 116 req. 5).
             prependThinkingRow(assistantMessage.body, payload.thinking);
             appendProposals(assistantMessage, payload, reviewRepo);
@@ -18108,12 +18162,12 @@ function createRoundBudgetOffer(proposal, proposalRepo) {
             updateChatMessage(assistantMessage, assistantText);
             indicator.streaming();
           },
-          done(payload) {
+          async done(payload) {
             if (payload.response && payload.response !== assistantText) {
               assistantText = payload.response;
               updateChatMessage(assistantMessage, assistantText);
             }
-            finishResumedAnswer(assistantMessage, payload, proposalRepo, assistantText);
+            await finishResumedAnswer(assistantMessage, payload, proposalRepo, assistantText);
             // The answer's Thinking row, live (spec 116 req. 5).
             prependThinkingRow(assistantMessage.body, payload.thinking);
             appendProposals(assistantMessage, payload, proposalRepo);
@@ -18479,12 +18533,12 @@ function createPlanReview(
             updateChatMessage(assistantMessage, assistantText);
             indicator.streaming();
           },
-          done(payload) {
+          async done(payload) {
             if (payload.response && payload.response !== assistantText) {
               assistantText = payload.response;
               updateChatMessage(assistantMessage, assistantText);
             }
-            finishResumedAnswer(assistantMessage, payload, proposalRepo, assistantText);
+            await finishResumedAnswer(assistantMessage, payload, proposalRepo, assistantText);
             // The answer's Thinking row, live (spec 116 req. 5).
             prependThinkingRow(assistantMessage.body, payload.thinking);
             appendProposals(assistantMessage, payload, proposalRepo);
@@ -20337,12 +20391,12 @@ function createCommandApprovalPreview(
             updateChatMessage(assistantMessage, assistantText);
             indicator.streaming();
           },
-          done(payload) {
+          async done(payload) {
             if (payload.response && payload.response !== assistantText) {
               assistantText = payload.response;
               updateChatMessage(assistantMessage, assistantText);
             }
-            finishResumedAnswer(assistantMessage, payload, proposalRepo, assistantText);
+            await finishResumedAnswer(assistantMessage, payload, proposalRepo, assistantText);
             // The answer's Thinking row, live (spec 116 req. 5).
             prependThinkingRow(assistantMessage.body, payload.thinking);
             appendProposals(assistantMessage, payload, proposalRepo);
@@ -21013,7 +21067,7 @@ async function streamTurnRequest(streamPath, fallbackPath, data, handlers, signa
       throw new Error("This request needs a streaming response and the browser gave none.");
     }
     const payload = await api(fallbackPath, form(data));
-    handlers.done(payload);
+    await handlers.done(payload);
     return;
   }
 
@@ -21026,18 +21080,18 @@ async function streamTurnRequest(streamPath, fallbackPath, data, handlers, signa
     buffer += decoder.decode(value, { stream: true });
     let separator = buffer.indexOf("\n\n");
     while (separator >= 0) {
-      processSseEvent(buffer.slice(0, separator), handlers, turn);
+      await processSseEvent(buffer.slice(0, separator), handlers, turn);
       buffer = buffer.slice(separator + 2);
       separator = buffer.indexOf("\n\n");
     }
   }
   buffer += decoder.decode();
   if (buffer.trim()) {
-    processSseEvent(buffer, handlers, turn);
+    await processSseEvent(buffer, handlers, turn);
   }
 }
 
-function processSseEvent(raw, handlers, turn = null) {
+async function processSseEvent(raw, handlers, turn = null) {
   let event = "message";
   const data = [];
   raw.split(/\r?\n/).forEach((line) => {
@@ -21073,7 +21127,9 @@ function processSseEvent(raw, handlers, turn = null) {
     setContextManifest(payload, payload.taskId || "");
     if (handlers.context) handlers.context(payload);
   }
-  if (event === "done") handlers.done(payload);
+  // Awaited, so the stream ends only after its answer is rendered: a caller's
+  // `finally` closes the turn's line, which would be too early before that.
+  if (event === "done") await handlers.done(payload);
   if (event === "error") handlers.error(payload);
 }
 
@@ -21419,14 +21475,6 @@ $("terminal-new-btn").addEventListener("click", async () => {
   } catch (error) {
     toast(error.message);
   }
-});
-
-// Tear the shell down when the window goes away (the pty is also reaped by
-// SIGHUP when its master is dropped on app exit, so this is best-effort).
-window.addEventListener("beforeunload", () => {
-  if (!termId) return;
-  const invoke = tauriInvoke();
-  if (invoke) void invoke("terminal_close", { id: termId });
 });
 
 $("session-select").addEventListener("change", async () => {

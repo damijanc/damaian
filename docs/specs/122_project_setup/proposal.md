@@ -10,7 +10,7 @@ Depends on: [#24](../24_repository_map_and_monorepo_boundaries/proposal.md)
 [#120](../120_patch_review_panel/proposal.md) (the patch panel, which this spec
 labels) — built;
 [#123](../123_run_commands_from_chat/proposal.md) (running a shown command in the
-terminal) — in progress. Only requirement 28 waits for it.
+terminal) — built (Done 2026-12-28).
 
 What exists today, what a real workspace showed and the reasons for each
 decision are in [context.md](context.md).
