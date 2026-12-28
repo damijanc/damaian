@@ -189,6 +189,23 @@ impl ChatOrchestrator {
         let index = crate::index_cache::IndexCache::get_or_build(&self.indexer, repository_root)?;
         let (map, _) = RepositoryMapStore::new(&self.config.data_dir, self.audit_log.clone())
             .load_or_build(&index, self.validation_orchestrator.command_policy())?;
+        // Spec 122: what is missing about the touched parts of the project is
+        // worked out first. Only this task's change counts, not everything the
+        // conversation changed.
+        self.run_setup_step(
+            &SetupStepPlace {
+                repository_root,
+                session: &session,
+                task: &task,
+                change_task: &due.task_id,
+                map: &map,
+            },
+            &self
+                .session_store
+                .task_touched_paths(session_id, &due.task_id)?,
+            model_adapter,
+            sink,
+        )?;
         // Review fix R16: the per-change run selects the owning root only. At
         // task completion the enclosing roots must still run, because R15's
         // floor keeps them as completion obligations. The plan is the signal:
@@ -2402,7 +2419,8 @@ impl ChatOrchestrator {
             &mut options,
             sink,
         )?;
-        let mut context = self.context_manager.build_context_with_skill(
+        let project_setups = self.project_setup_texts(&session.id);
+        let mut context = self.context_manager.build_context_with_setups(
             ContextRequest {
                 repository_root,
                 repository_id: &index.repository_id,
@@ -2425,6 +2443,7 @@ impl ChatOrchestrator {
                 command_runs: &[],
             },
             selected_skill.as_ref(),
+            &project_setups,
         )?;
         let turn_notes = self.carry_notes_from_the_previous_turn(&session.id, &task)?;
         let prompt_conversation = build_conversation(

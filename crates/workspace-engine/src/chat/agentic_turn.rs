@@ -1935,160 +1935,27 @@ impl ChatOrchestrator {
         model_adapter: &mut dyn ModelAdapter,
         sink: &mut TurnSink<'_>,
     ) -> Result<ControlFlow<ModelCallStop, ModelRun>> {
-        sink.phase(
-            PhaseKind::Model,
-            "",
-            st.action_rounds,
-            max_rounds,
-            st.exploration_rounds,
-            st.max_exploration_rounds,
-            st.turn_notes.text.chars().count(),
-        );
-        // `sideEffecting: false` — §4 treats a cut stream as a lost call:
-        // the task resumes by making a new one, and spec 19 reports the cost
-        // of the lost one rather than hiding it. So a marker left dangling
-        // on the cancellation path classifies as `interrupted`, which is the
-        // correct answer per §5.1 ("a call may have been billed").
-        // The estimate rides on the marker because it must outlive the
-        // request: after a crash the request is gone, and recovery would
-        // otherwise have only a zero to account a billed call with.
-        // Spec 19 §5.5.
-        let model_marker = self.session_store.start_action_with_estimate(
-            &st.task,
-            "model_call",
-            &self.config.model_name,
-            false,
-            Some(estimate_request_tokens(request) as u64),
-        )?;
-        let model_marker_id = model_marker.id().to_string();
-
-        // This round's output, kept here as well as streamed. A stop
-        // mid-stream returns `Err(Cancelled)` and no run at all, and these
-        // tokens are then the only record that the provider generated —
-        // and billed — anything. Spec 19 §5.5.
-        let mut round_output = String::new();
-        let stream_result = {
-            let on_token = &mut *sink.on_token;
-            // Shared by the refusal wait and the reasoning count below.
-            let on_progress = std::cell::RefCell::new(&mut *sink.on_progress);
-            let mut accumulate = |token: &str| {
-                round_output.push_str(token);
-                on_token(token);
-            };
-            // The refusal wait is out-of-band: the token stream stays
-            // clean, and the phase carries the remaining seconds so the
-            // user watching "retrying in 47s" can stop it. Spec 48 §5.3.
-            let mut on_wait = |seconds: u64| {
-                (on_progress.borrow_mut())(TurnProgress::Phase(TurnPhase::new(
-                    PhaseKind::Model,
-                    format!("Provider refused — retrying in {seconds}s"),
-                    st.action_rounds,
-                    max_rounds,
-                    st.exploration_rounds,
-                    st.max_exploration_rounds,
-                    st.turn_notes.text.chars().count(),
-                )));
-            };
-            // Reasoning arrives a few characters per chunk; one phase per
-            // chunk would be most of a worker's progress file. Spec 81 §4.
-            let mut last_thinking: Option<std::time::Instant> = None;
-            let mut on_reasoning = |reasoning_chars: usize| {
-                if last_thinking.is_some_and(|last| last.elapsed() < THINKING_PROGRESS_INTERVAL) {
-                    return;
-                }
-                last_thinking = Some(std::time::Instant::now());
-                let mut phase = TurnPhase::new(
-                    PhaseKind::Thinking,
-                    "",
-                    st.action_rounds,
-                    max_rounds,
-                    st.exploration_rounds,
-                    st.max_exploration_rounds,
-                    st.turn_notes.text.chars().count(),
-                );
-                phase.reasoning_chars = reasoning_chars;
-                (on_progress.borrow_mut())(TurnProgress::Phase(phase));
-            };
-            model_adapter.stream_response_with_reasoning(
-                request,
-                sink.cancel,
-                &mut accumulate,
-                &mut on_wait,
-                &mut on_reasoning,
-            )
+        let rounds = RoundCounts {
+            action: st.action_rounds,
+            max_action: max_rounds,
+            exploration: st.exploration_rounds,
+            max_exploration: st.max_exploration_rounds,
+            notes_chars: st.turn_notes.text.chars().count(),
         };
-        let model_run = match stream_result {
-            Ok(model_run) => model_run,
-            // A stop is not a failure. The transport raises `Cancelled`
-            // when it killed the request mid-flight, and it must not be
-            // recorded as a provider error.
-            Err(ClientError::Cancelled) => {
-                let cancelled_run = ModelRun::cancelled_before_start(
-                    &self.config.model_provider,
-                    &self.config.model_name,
-                );
-                // The request was sent and the answer was cut short, so
-                // this is not the free case: estimate from what went out
-                // and what came back before the stop.
-                self.session_store.record_task_usage(
-                    &st.task,
-                    Some(CallModel::configured(&self.config)),
-                    &cancelled_run.run_id,
-                    Some(&model_marker_id),
-                    TokenUsage::estimated(
-                        estimate_request_tokens(request) as u64,
-                        round_output.len().div_ceil(4) as u64,
-                    ),
-                    None,
-                    Some("stopped_mid_stream"),
-                )?;
-                return Ok(ControlFlow::Break(ModelCallStop::Stopped(Box::new(
-                    cancelled_run,
-                ))));
+        match self.send_model_request(
+            &st.session,
+            &st.task,
+            request,
+            rounds,
+            model_adapter,
+            sink,
+        )? {
+            ModelCall::Answered(model_run) => {
+                st.recorded_any_usage = true;
+                Ok(ControlFlow::Continue(*model_run))
             }
-            Err(ClientError::Provider(refusal, message)) => {
-                // A refusal is a named failure: the marker closes "refused"
-                // and the pre-call estimate is overridden, so a call the
-                // provider rejected before generating anything cannot
-                // inflate the task's reported spend. A refusal that arrived
-                // *mid-stream* is different — the provider streamed and
-                // billed something, so it is estimated from what went out
-                // and what came back, exactly as a cancelled run is
-                // (spec 48 §5.5).
-                self.session_store.finish_action(model_marker, "refused")?;
-                let usage = if round_output.is_empty() {
-                    TokenUsage::measured_zero()
-                } else {
-                    TokenUsage::estimated(
-                        estimate_request_tokens(request) as u64,
-                        round_output.len().div_ceil(4) as u64,
-                    )
-                };
-                self.session_store.record_task_usage(
-                    &st.task,
-                    Some(CallModel::configured(&self.config)),
-                    &create_id("modelrun"),
-                    Some(&model_marker_id),
-                    usage,
-                    None,
-                    Some("refused"),
-                )?;
-                // Requirement 8: every refusal is audited with its
-                // classification — never the request body or the key, so
-                // the fields are ids, names, the typed kind, and the
-                // provider's own message, nothing that was sent.
-                self.audit_log.record(
-                    "provider_refusal",
-                    &[
-                        ("actor", "system".to_string()),
-                        ("sessionId", st.session.id.clone()),
-                        ("taskId", st.task.id.clone()),
-                        ("provider", self.config.model_provider.clone()),
-                        ("model", self.config.model_name.clone()),
-                        ("classification", refusal.code().to_string()),
-                        ("message", message.clone()),
-                    ],
-                )?;
+            ModelCall::Stopped(run) => Ok(ControlFlow::Break(ModelCallStop::Stopped(run))),
+            ModelCall::Refused(refusal, message) => {
                 // Spec 56: where a different configured provider could
                 // answer, the refusal becomes a declined-by-default offer
                 // rather than a failure. Everything above — the marker, the
@@ -2130,9 +1997,9 @@ impl ChatOrchestrator {
                 if let Some(current) = st.plan.as_ref() {
                     sink.plan_finished(current);
                 }
-                return Err(ClientError::Provider(refusal, message));
+                Err(ClientError::Provider(refusal, message))
             }
-            Err(error) => {
+            ModelCall::Failed(error) => {
                 let _ = self.settle_plan_at_turn_end(
                     &st.session,
                     &st.task,
@@ -2149,13 +2016,162 @@ impl ChatOrchestrator {
                 if let Some(current) = st.plan.as_ref() {
                     sink.plan_finished(current);
                 }
-                return Err(error);
+                Err(error)
             }
+        }
+    }
+
+    /// Sends one request: its marker, the streamed answer and its progress, and
+    /// the usage and audit records of however it ended. What the end means for
+    /// the task is the caller's: this settles nothing.
+    pub(super) fn send_model_request(
+        &self,
+        session: &Session,
+        task: &Task,
+        request: &ModelRequest,
+        rounds: RoundCounts,
+        model_adapter: &mut dyn ModelAdapter,
+        sink: &mut TurnSink<'_>,
+    ) -> Result<ModelCall> {
+        (sink.on_progress)(TurnProgress::Phase(rounds.phase(PhaseKind::Model, "")));
+        // `sideEffecting: false` — §4 treats a cut stream as a lost call:
+        // the task resumes by making a new one, and spec 19 reports the cost
+        // of the lost one rather than hiding it. So a marker left dangling
+        // on the cancellation path classifies as `interrupted`, which is the
+        // correct answer per §5.1 ("a call may have been billed").
+        // The estimate rides on the marker because it must outlive the
+        // request: after a crash the request is gone, and recovery would
+        // otherwise have only a zero to account a billed call with.
+        // Spec 19 §5.5.
+        let model_marker = self.session_store.start_action_with_estimate(
+            task,
+            "model_call",
+            &self.config.model_name,
+            false,
+            Some(estimate_request_tokens(request) as u64),
+        )?;
+        let model_marker_id = model_marker.id().to_string();
+
+        // This round's output, kept here as well as streamed. A stop
+        // mid-stream returns `Err(Cancelled)` and no run at all, and these
+        // tokens are then the only record that the provider generated —
+        // and billed — anything. Spec 19 §5.5.
+        let mut round_output = String::new();
+        let stream_result = {
+            let on_token = &mut *sink.on_token;
+            // Shared by the refusal wait and the reasoning count below.
+            let on_progress = std::cell::RefCell::new(&mut *sink.on_progress);
+            let mut accumulate = |token: &str| {
+                round_output.push_str(token);
+                on_token(token);
+            };
+            // The refusal wait is out-of-band: the token stream stays
+            // clean, and the phase carries the remaining seconds so the
+            // user watching "retrying in 47s" can stop it. Spec 48 §5.3.
+            let mut on_wait = |seconds: u64| {
+                (on_progress.borrow_mut())(TurnProgress::Phase(rounds.phase(
+                    PhaseKind::Model,
+                    format!("Provider refused — retrying in {seconds}s"),
+                )));
+            };
+            // Reasoning arrives a few characters per chunk; one phase per
+            // chunk would be most of a worker's progress file. Spec 81 §4.
+            let mut last_thinking: Option<std::time::Instant> = None;
+            let mut on_reasoning = |reasoning_chars: usize| {
+                if last_thinking.is_some_and(|last| last.elapsed() < THINKING_PROGRESS_INTERVAL) {
+                    return;
+                }
+                last_thinking = Some(std::time::Instant::now());
+                let mut phase = rounds.phase(PhaseKind::Thinking, "");
+                phase.reasoning_chars = reasoning_chars;
+                (on_progress.borrow_mut())(TurnProgress::Phase(phase));
+            };
+            model_adapter.stream_response_with_reasoning(
+                request,
+                sink.cancel,
+                &mut accumulate,
+                &mut on_wait,
+                &mut on_reasoning,
+            )
+        };
+        let model_run = match stream_result {
+            Ok(model_run) => model_run,
+            // A stop is not a failure. The transport raises `Cancelled`
+            // when it killed the request mid-flight, and it must not be
+            // recorded as a provider error.
+            Err(ClientError::Cancelled) => {
+                let cancelled_run = ModelRun::cancelled_before_start(
+                    &self.config.model_provider,
+                    &self.config.model_name,
+                );
+                // The request was sent and the answer was cut short, so
+                // this is not the free case: estimate from what went out
+                // and what came back before the stop.
+                self.session_store.record_task_usage(
+                    task,
+                    Some(CallModel::configured(&self.config)),
+                    &cancelled_run.run_id,
+                    Some(&model_marker_id),
+                    TokenUsage::estimated(
+                        estimate_request_tokens(request) as u64,
+                        round_output.len().div_ceil(4) as u64,
+                    ),
+                    None,
+                    Some("stopped_mid_stream"),
+                )?;
+                return Ok(ModelCall::Stopped(Box::new(cancelled_run)));
+            }
+            Err(ClientError::Provider(refusal, message)) => {
+                // A refusal is a named failure: the marker closes "refused"
+                // and the pre-call estimate is overridden, so a call the
+                // provider rejected before generating anything cannot
+                // inflate the task's reported spend. A refusal that arrived
+                // *mid-stream* is different — the provider streamed and
+                // billed something, so it is estimated from what went out
+                // and what came back, exactly as a cancelled run is
+                // (spec 48 §5.5).
+                self.session_store.finish_action(model_marker, "refused")?;
+                let usage = if round_output.is_empty() {
+                    TokenUsage::measured_zero()
+                } else {
+                    TokenUsage::estimated(
+                        estimate_request_tokens(request) as u64,
+                        round_output.len().div_ceil(4) as u64,
+                    )
+                };
+                self.session_store.record_task_usage(
+                    task,
+                    Some(CallModel::configured(&self.config)),
+                    &create_id("modelrun"),
+                    Some(&model_marker_id),
+                    usage,
+                    None,
+                    Some("refused"),
+                )?;
+                // Requirement 8: every refusal is audited with its
+                // classification — never the request body or the key, so
+                // the fields are ids, names, the typed kind, and the
+                // provider's own message, nothing that was sent.
+                self.audit_log.record(
+                    "provider_refusal",
+                    &[
+                        ("actor", "system".to_string()),
+                        ("sessionId", session.id.clone()),
+                        ("taskId", task.id.clone()),
+                        ("provider", self.config.model_provider.clone()),
+                        ("model", self.config.model_name.clone()),
+                        ("classification", refusal.code().to_string()),
+                        ("message", message.clone()),
+                    ],
+                )?;
+                return Ok(ModelCall::Refused(refusal, message));
+            }
+            Err(error) => return Ok(ModelCall::Failed(error)),
         };
         self.session_store.finish_action(model_marker, "ok")?;
 
         self.session_store.record_task_usage(
-            &st.task,
+            task,
             Some(CallModel::configured(&self.config)),
             &model_run.run_id,
             Some(&model_marker_id),
@@ -2170,7 +2186,7 @@ impl ChatOrchestrator {
         // under-reporting makes Damaian look cheaper than it is.
         for attempt in 0..model_run.retry_count {
             self.session_store.record_task_usage(
-                &st.task,
+                task,
                 Some(CallModel::configured(&self.config)),
                 &format!("{}_retry{}", model_run.run_id, attempt + 1),
                 Some(&model_marker_id),
@@ -2179,8 +2195,6 @@ impl ChatOrchestrator {
                 Some("retried_attempt"),
             )?;
         }
-        st.recorded_any_usage = true;
-
         // The adapter observes this once per provider per process, and
         // has no `AuditLog` of its own — see `ModelRun`. Recording it here
         // is what lets a user set `provider_reports_usage=false` and stop
@@ -2190,15 +2204,15 @@ impl ChatOrchestrator {
                 "model_usage_reporting_unsupported",
                 &[
                     ("actor", "system".to_string()),
-                    ("sessionId", st.session.id.clone()),
-                    ("taskId", st.task.id.clone()),
+                    ("sessionId", session.id.clone()),
+                    ("taskId", task.id.clone()),
                     ("provider", self.config.model_provider.clone()),
                     ("model", self.config.model_name.clone()),
                 ],
             )?;
         }
-        model_run.record_quirks(&self.audit_log, &st.session.id, &st.task.id)?;
-        Ok(ControlFlow::Continue(model_run))
+        model_run.record_quirks(&self.audit_log, &session.id, &task.id)?;
+        Ok(ModelCall::Answered(Box::new(model_run)))
     }
 
     /// The round checkpoint (spec 61 §5.1, spec 103 Task 5, spec 107 D3): at

@@ -155,6 +155,9 @@ pub use pull_request::{
 mod question;
 mod repair;
 mod segments;
+mod setup_step;
+pub(crate) use setup_step::SelectTestsInput;
+use setup_step::*;
 mod task_flow;
 mod tool_decoding;
 use tool_decoding::*;
@@ -217,6 +220,8 @@ pub struct ChatOrchestrator {
     chat_commands: bool,
     /// See [`Self::enable_code_memory_for_tests`].
     code_memory: bool,
+    /// See [`Self::enable_setup_step_for_tests`].
+    setup_step: bool,
 }
 
 impl ChatOrchestrator {
@@ -272,6 +277,7 @@ impl ChatOrchestrator {
             mcp_server_mode: false,
             chat_commands: false,
             code_memory: crate::code_notes::CODE_MEMORY_RELEASED,
+            setup_step: SETUP_STEP_RELEASED,
         }
     }
 
@@ -296,6 +302,14 @@ impl ChatOrchestrator {
     #[doc(hidden)]
     pub fn enable_code_memory_for_tests(&mut self) {
         self.code_memory = true;
+    }
+
+    /// Turns the step that works out a project's setup on before it is released
+    /// (spec 122): the step, the choice of tests and the setup in the context.
+    /// Not a `Config` field, so no setting can reach it.
+    #[doc(hidden)]
+    pub fn enable_setup_step_for_tests(&mut self) {
+        self.setup_step = true;
     }
 
     /// Lets the eval harness and integration tests fetch the `127.0.0.1` stub

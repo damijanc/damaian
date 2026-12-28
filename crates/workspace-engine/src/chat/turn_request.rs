@@ -325,7 +325,7 @@ impl ChatOrchestrator {
         Ok(tracker)
     }
 
-    fn request_for(
+    pub(super) fn request_for(
         &self,
         messages: Vec<ModelMessage>,
         tools: Option<Vec<ToolDefinition>>,

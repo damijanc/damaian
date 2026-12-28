@@ -85,6 +85,39 @@ pub(super) enum RoundStep {
     PauseForRoundBudget,
 }
 
+/// Where a turn's rounds stand, for the progress of one model call.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RoundCounts {
+    pub(super) action: u32,
+    pub(super) max_action: u32,
+    pub(super) exploration: u32,
+    pub(super) max_exploration: u32,
+    pub(super) notes_chars: usize,
+}
+
+impl RoundCounts {
+    pub(super) fn phase(self, kind: PhaseKind, label: impl Into<String>) -> TurnPhase {
+        TurnPhase::new(
+            kind,
+            label,
+            self.action,
+            self.max_action,
+            self.exploration,
+            self.max_exploration,
+            self.notes_chars,
+        )
+    }
+}
+
+/// How one request to the model ended. Its usage is recorded in every case.
+pub(super) enum ModelCall {
+    Answered(Box<ModelRun>),
+    /// The user stopped it mid-stream.
+    Stopped(Box<ModelRun>),
+    Refused(ProviderRefusal, String),
+    Failed(ClientError),
+}
+
 /// Why a model call ended the round instead of answering.
 pub(super) enum ModelCallStop {
     /// The user stopped the turn mid-stream; the run is accounted already.

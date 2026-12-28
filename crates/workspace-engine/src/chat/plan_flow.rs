@@ -962,6 +962,8 @@ pub(super) fn action_awaits_plan_review(
         | ToolAction::ProposeMemory { .. }
         | ToolAction::SaveCodeNote(_)
         | ToolAction::OpenCodeNote(_)
+        | ToolAction::ProposeSetup(_)
+        | ToolAction::SelectTests(_)
         // Prepares local records and ends on its own card; the push and the
         // publication are each the user's approval there (spec 37 D15).
         | ToolAction::ProposePullRequest(_) => false,

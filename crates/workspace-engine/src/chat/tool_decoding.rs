@@ -154,6 +154,12 @@ pub(super) fn tool_action_from_call(call: &ToolCall) -> Result<Option<ToolAction
         "open_code_note" => OpenCodeNoteInput::from_json(&call.arguments_json)
             .map(|input| Some(ToolAction::OpenCodeNote(input)))
             .map_err(ClientError::InvalidInput),
+        "propose_setup" => ProposeSetupInput::from_json(&call.arguments_json)
+            .map(|input| Some(ToolAction::ProposeSetup(input)))
+            .map_err(ClientError::InvalidInput),
+        "select_tests" => SelectTestsInput::from_json(&call.arguments_json)
+            .map(|input| Some(ToolAction::SelectTests(input)))
+            .map_err(ClientError::InvalidInput),
         // Empty notes are a model error worth naming, like a malformed
         // question: an empty append records nothing, and silently accepting it
         // would waste a round (spec 65 §5.1).

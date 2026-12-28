@@ -643,6 +643,13 @@ impl ChatOrchestrator {
             if self.has_code_notes(repository_root, &session.id) {
                 tools.push(open_code_note_tool_definition());
             }
+            // Spec 122: only where a setup can run some of the tests. Setups are
+            // proposed in their own step, never here.
+            if self.offers_test_selection(&session.id)
+                && offered(&ToolAction::SelectTests(SelectTestsInput::default()))
+            {
+                tools.push(select_tests_tool_definition());
+            }
             if self.web_diagnostics_runner.is_some()
                 && offered(&ToolAction::WebDiagnostic(WebDiagnosticCall {
                     kind: WebDiagnosticKind::Inspect,

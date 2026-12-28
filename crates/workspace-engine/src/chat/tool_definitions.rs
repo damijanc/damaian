@@ -3,6 +3,10 @@ use crate::code_notes::{
     NOTE_MAX_OPEN_QUESTIONS, NOTE_MAX_STEPS, NOTE_PLACE_MAX_LINES, NOTE_STEP_MAX_CHARS,
     NOTE_SUMMARY_MAX_CHARS, NOTE_TITLE_MAX_CHARS,
 };
+use crate::project_setup::{
+    SETUP_COMMAND_MAX_CHARS, SETUP_MAX_COMMANDS, SETUP_MAX_NOTES, SETUP_NOTE_MAX_CHARS,
+    TESTS_PLACEHOLDER,
+};
 
 /// The tools offered to providers configured with `supports_native_tools`.
 /// `run_command` mirrors the `DAMAIAN_COMMAND_V1` envelope's capability
@@ -234,6 +238,99 @@ pub(super) fn open_code_note_tool_definition() -> ToolDefinition {
     }
 }
 
+/// `propose_setup` (spec 122). The engine decides where each command comes from,
+/// so the schema has no place to say it.
+pub(super) fn propose_setup_tool_definition() -> ToolDefinition {
+    let command = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "part": {
+                "type": "string",
+                "enum": ["install", "start", "check", "related_tests"],
+                "description": "What the command is for. `related_tests` runs only some of the tests",
+            },
+            "kind": {
+                "type": "string",
+                "enum": ["tests", "lint", "types", "build"],
+                "description": "For a check: what it checks",
+            },
+            "command": {
+                "type": "string",
+                "maxLength": SETUP_COMMAND_MAX_CHARS,
+                "description": format!("One line. For `related_tests`, {TESTS_PLACEHOLDER} stands once where the tests go, outside quotes"),
+            },
+            "directory": {
+                "type": "string",
+                "description": "Where it runs, by its path in the opened folder; empty means the opened folder itself",
+            },
+            "covers": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Patterns inside `directory` for the files it checks, such as **/*.php. Leave it out when it checks all of them",
+            },
+            "runs_in": {
+                "type": "string",
+                "enum": ["mac", "docker"],
+                "description": "`docker` when it ends up in a container, also through a script or a make target",
+            },
+            "service": { "type": "string", "description": "The Docker service, when there is one" },
+            "sources": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "The files that show the command, by their paths in the opened folder. For an install, the lock file and the manifest. For a command in a container, the file with the service and the file with the command",
+            },
+        },
+        "required": ["part", "command", "directory", "sources"],
+    });
+    ToolDefinition {
+        name: "propose_setup".to_string(),
+        description: "Say how one part of the project is installed, started and checked. Damaian checks each source and uses the setup for this task. It runs nothing: each command still needs its approval. A second call for the same part replaces the first.".to_string(),
+        parameters_json: serde_json::json!({
+            "type": "object",
+            "properties": {
+                "subproject": {
+                    "type": "string",
+                    "description": "The part, as it was named to you; empty for the project as a whole",
+                },
+                "commands": { "type": "array", "minItems": 1, "maxItems": SETUP_MAX_COMMANDS, "items": command },
+                "notes": {
+                    "type": "array",
+                    "maxItems": SETUP_MAX_NOTES,
+                    "items": { "type": "string", "maxLength": SETUP_NOTE_MAX_CHARS },
+                    "description": "What must be known to run them, such as a service that must be up. No credentials",
+                },
+            },
+            "required": ["subproject", "commands"],
+        })
+        .to_string(),
+    }
+}
+
+pub(super) fn select_tests_tool_definition() -> ToolDefinition {
+    ToolDefinition {
+        name: "select_tests".to_string(),
+        description: format!("Pick the tests that bear on the change, for Damaian to run after it in place of {TESTS_PLACEHOLDER} in the project's setup. A later call replaces an earlier one. It runs nothing itself."),
+        parameters_json: serde_json::json!({
+            "type": "object",
+            "properties": {
+                "subproject": {
+                    "type": "string",
+                    "description": "The part of the project, as it was named to you; empty for the project as a whole",
+                },
+                "tests": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": MAX_SELECTED_TESTS,
+                    "items": { "type": "string" },
+                    "description": "Each as the command takes it: a file by its path from the command's directory, or a name where it takes names",
+                },
+            },
+            "required": ["subproject", "tests"],
+        })
+        .to_string(),
+    }
+}
+
 pub(super) fn search_content_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "search_content".to_string(),
@@ -341,6 +438,8 @@ fn in_app_tool_definitions(shell: &str) -> Vec<ToolDefinition> {
         propose_memory_tool_definition(),
         save_code_note_tool_definition(),
         open_code_note_tool_definition(),
+        propose_setup_tool_definition(),
+        select_tests_tool_definition(),
         inspect_web_page_tool_definition(),
         run_web_scenario_tool_definition(),
         mcp_tool_search_tool_definition(),

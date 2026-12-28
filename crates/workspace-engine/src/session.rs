@@ -4714,22 +4714,116 @@ impl SessionStore {
         store: &SetupStore,
         subproject: &str,
     ) -> Result<Option<ProjectSetup>> {
-        let own = self
-            .project_setup_events(session_id, "project_setup_in_force")
-            .into_iter()
-            .rev()
-            .filter_map(|mut payload| serde_json::from_value(payload["setup"].take()).ok())
-            .find(|setup: &ProjectSetup| setup.subproject == subproject);
-        if own.is_some() {
-            return Ok(own);
-        }
-        let Some(session) = self.read_session(session_id)? else {
-            return Ok(None);
-        };
-        Ok(store
-            .saved(&session.repository_id)?
+        Ok(self
+            .setups_in_force(session_id, store)?
             .into_iter()
             .find(|setup| setup.subproject == subproject))
+    }
+
+    /// [`Self::setup_in_force`] for every subproject that has one, by name.
+    pub fn setups_in_force(
+        &self,
+        session_id: &str,
+        store: &SetupStore,
+    ) -> Result<Vec<ProjectSetup>> {
+        let mut setups: BTreeMap<String, ProjectSetup> = BTreeMap::new();
+        if let Some(session) = self.read_session(session_id)? {
+            for setup in store.saved(&session.repository_id)? {
+                setups.insert(setup.subproject.clone(), setup);
+            }
+        }
+        for mut payload in self.project_setup_events(session_id, "project_setup_in_force") {
+            if let Ok(setup) = serde_json::from_value::<ProjectSetup>(payload["setup"].take()) {
+                setups.insert(setup.subproject.clone(), setup);
+            }
+        }
+        Ok(setups.into_values().collect())
+    }
+
+    /// Records which tests the model picked for a change (spec 122 requirement
+    /// 14), in place of what it picked for that subproject before.
+    pub fn append_tests_selected(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        subproject: &str,
+        tests: &[String],
+    ) -> Result<()> {
+        let payload = serde_json::json!({
+            "taskId": task_id,
+            "subproject": subproject,
+            "tests": tests,
+        });
+        self.append_session_event(session_id, "tests_selected", &payload.to_string())
+    }
+
+    /// The tests picked last for a subproject in this task's chain.
+    pub fn selected_tests(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        subproject: &str,
+    ) -> Result<Vec<String>> {
+        let chain = self.task_continuation_chain(session_id, task_id)?;
+        Ok(self
+            .project_setup_events(session_id, "tests_selected")
+            .into_iter()
+            .rev()
+            .filter(|payload| payload["subproject"] == subproject)
+            .find(|payload| {
+                payload["taskId"]
+                    .as_str()
+                    .is_some_and(|task| chain.contains(task))
+            })
+            .and_then(|mut payload| serde_json::from_value(payload["tests"].take()).ok())
+            .unwrap_or_default())
+    }
+
+    /// Records that the model was asked and is done, whatever came of it.
+    /// Written at the end of the step only, so a step that was cut short runs
+    /// again.
+    pub(crate) fn append_setup_step_finished(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        subproject: &str,
+        asked: SetupQuestion,
+    ) -> Result<()> {
+        let payload = serde_json::json!({
+            "taskId": task_id,
+            "subproject": subproject,
+            "asked": asked,
+        });
+        self.append_session_event(session_id, "setup_step_finished", &payload.to_string())
+    }
+
+    /// Whether the model was asked already: for a setup once in a session, for
+    /// tests once in a task's chain.
+    pub fn setup_step_asked(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        subproject: &str,
+        asked: SetupQuestion,
+    ) -> Result<bool> {
+        let chain = match asked {
+            SetupQuestion::Setup => None,
+            SetupQuestion::Tests => Some(self.task_continuation_chain(session_id, task_id)?),
+        };
+        Ok(self
+            .project_setup_events(session_id, "setup_step_finished")
+            .iter()
+            .filter(|payload| payload["subproject"] == subproject)
+            .filter(|payload| {
+                SetupQuestion::deserialize(&payload["asked"]).is_ok_and(|found| found == asked)
+            })
+            .any(|payload| {
+                chain.as_ref().is_none_or(|chain| {
+                    payload["taskId"]
+                        .as_str()
+                        .is_some_and(|task| chain.contains(task))
+                })
+            }))
     }
 
     /// One finished run of a setup's command, for this session. Call
@@ -6581,6 +6675,16 @@ fn message_json(message: &ChatMessage) -> String {
 }
 
 // Notes about how the code works (spec 124)
+
+/// What the model is asked before the checks of a change run (spec 122).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SetupQuestion {
+    /// How a subproject is checked, and which tests to run.
+    Setup,
+    /// Which tests to run only.
+    Tests,
+}
 
 /// One thing that happened to a note in a session. It holds the title, which the
 /// store has redacted, and no other text of the note.

@@ -177,6 +177,8 @@ impl ChatOrchestrator {
             }
             ToolAction::SaveCodeNote(input) => self.handle_save_code_note(cx, input)?,
             ToolAction::OpenCodeNote(input) => self.handle_open_code_note(cx, input)?,
+            ToolAction::ProposeSetup(_) => self.refuse_propose_setup(),
+            ToolAction::SelectTests(input) => self.handle_select_tests(cx, &input)?,
             ToolAction::AskUser(input) => return self.handle_ask_user(cx, input, action_marker),
             ToolAction::ProposePullRequest(input) => {
                 return self.handle_propose_pull_request(cx, input, action_marker);

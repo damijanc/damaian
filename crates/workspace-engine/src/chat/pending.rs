@@ -616,6 +616,8 @@ fn compaction_identity(
         | ToolAction::ProposeMemory { .. }
         | ToolAction::SaveCodeNote(_)
         | ToolAction::OpenCodeNote(_)
+        | ToolAction::ProposeSetup(_)
+        | ToolAction::SelectTests(_)
         | ToolAction::ProposePullRequest(_)
         | ToolAction::McpToolSearch { .. }
         | ToolAction::UseSkill { .. } => Some((

@@ -953,6 +953,10 @@ fn declared_tool_action(tool: &str) -> Option<(ToolAction, Option<CommandClassif
             ToolAction::OpenCodeNote(crate::chat::OpenCodeNoteInput::Query(String::new())),
             None,
         ),
+        "propose_setup" | "select_tests" => (
+            ToolAction::SelectTests(crate::chat::SelectTestsInput::default()),
+            None,
+        ),
         "inspect_web_page" => (
             ToolAction::WebDiagnostic(WebDiagnosticCall {
                 kind: WebDiagnosticKind::Inspect,

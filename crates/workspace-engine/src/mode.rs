@@ -185,6 +185,9 @@ pub(crate) fn profile_permits(
         // Spec 124: a note about the code authorises nothing either.
         | ToolAction::SaveCodeNote(_)
         | ToolAction::OpenCodeNote(_)
+        // Spec 122: nor does a setup, whose commands each keep their approval.
+        | ToolAction::ProposeSetup(_)
+        | ToolAction::SelectTests(_)
         // Spec 118 §5.4: loading a skill reads text the user enabled; it
         // grants nothing, so no capability key covers it.
         | ToolAction::UseSkill { .. } => None,
@@ -298,7 +301,12 @@ pub(crate) fn mode_permits(
         // `mcp_tool_search`.
         | ToolAction::UseSkill { .. } => Permission::Allowed,
 
-        ToolAction::ProposePatch(_) | ToolAction::EditFile { .. } => {
+        // Spec 122: a setup and the choice of tests are for checking a change,
+        // which only Code makes.
+        ToolAction::ProposePatch(_)
+        | ToolAction::EditFile { .. }
+        | ToolAction::ProposeSetup(_)
+        | ToolAction::SelectTests(_) => {
             if mode == Code {
                 Permission::Allowed
             } else {

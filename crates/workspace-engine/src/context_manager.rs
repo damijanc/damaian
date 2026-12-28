@@ -288,6 +288,8 @@ pub enum ContextKind {
     /// The instructions of a skill selected for this task (spec 118 §5.5).
     SkillInstruction,
     RepositoryMap,
+    /// How a part of the project is installed, started and checked (spec 122).
+    ProjectSetup,
     Symbols,
     RetrievedFile,
     PlanState,
@@ -311,6 +313,7 @@ impl ContextKind {
             Self::HookContext => "hook_context",
             Self::SkillInstruction => "skill_instruction",
             Self::RepositoryMap => "repository_map",
+            Self::ProjectSetup => "project_setup",
             Self::Symbols => "symbols",
             Self::RetrievedFile => "retrieved_file",
             Self::PlanState => "plan_state",
@@ -339,7 +342,7 @@ impl ContextKind {
             // place to search results: the message is often about it.
             Self::Pinned | Self::CommandRun => ContextCategory::Pinned,
             Self::PlanState => ContextCategory::PlanState,
-            Self::RepositoryMap => ContextCategory::RepositoryMap,
+            Self::RepositoryMap | Self::ProjectSetup => ContextCategory::RepositoryMap,
             Self::Symbols => ContextCategory::Symbols,
             Self::RetrievedFile => ContextCategory::SearchResults,
             Self::ExplicitFile => ContextCategory::FileRanges,
@@ -1623,6 +1626,19 @@ impl ContextManager {
         request: ContextRequest<'_>,
         skill: Option<&crate::skills::SelectedSkill>,
     ) -> Result<ContextPlan> {
+        self.build_context_with_setups(request, skill, &[])
+    }
+
+    /// [`Self::build_context_with_skill`] with what is known about how the
+    /// project is checked (spec 122 Task 6), one text for each part of it, in
+    /// the share of the repository map. Each text is already short and marked
+    /// as data.
+    pub fn build_context_with_setups(
+        &self,
+        request: ContextRequest<'_>,
+        skill: Option<&crate::skills::SelectedSkill>,
+        project_setups: &[String],
+    ) -> Result<ContextPlan> {
         let ContextRequest {
             repository_root,
             repository_id,
@@ -1874,6 +1890,19 @@ impl ContextManager {
         let symbols = index
             .zip(repository_map.as_ref())
             .and_then(|(index, map)| self.symbols_block(index, map, prompt));
+        for setup in project_setups {
+            push_text(
+                &mut pending,
+                add_text(
+                    &self.scanner,
+                    ContextKind::ProjectSetup,
+                    None,
+                    None,
+                    None,
+                    setup,
+                ),
+            );
+        }
         if self.repository_map.max_tokens > 0
             && let Some(map) = &repository_map
         {
@@ -3310,6 +3339,7 @@ mod tests {
             (ContextKind::HookContext, "hook_context"),
             (ContextKind::SkillInstruction, "skill_instruction"),
             (ContextKind::RepositoryMap, "repository_map"),
+            (ContextKind::ProjectSetup, "project_setup"),
             (ContextKind::Symbols, "symbols"),
             (ContextKind::RetrievedFile, "retrieved_file"),
             (ContextKind::PlanState, "plan_state"),

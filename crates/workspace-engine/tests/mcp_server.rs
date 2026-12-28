@@ -619,6 +619,8 @@ fn write_turn_notes_fetch_web_and_mcp_tools_are_absent_and_refused() {
         "propose_memory",
         "save_code_note",
         "open_code_note",
+        "propose_setup",
+        "select_tests",
         "turn_notes",
         "mcp_tool_search",
         "edit_file",

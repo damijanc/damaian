@@ -297,8 +297,9 @@ pub use project_facts::{FactKind, ProjectFact, ProjectFacts, collect_facts};
 pub use project_setup::{
     CheckKind, CommandHistory, CommandOrigin, ProjectSetup, RunsIn, SETUP_COMMAND_MAX_CHARS,
     SETUP_MAX_COMMANDS, SETUP_MAX_NOTES, SETUP_NOTE_MAX_CHARS, SetupChange, SetupCommand,
-    SetupPart, SetupStore, TESTS_PLACEHOLDER, changed_sources, check_setup, recheck_sources,
-    record_setup_run, remember_declared_setup, save_setup, verify_sources,
+    SetupPart, SetupStore, TESTS_PLACEHOLDER, changed_sources, changed_tests, check_setup,
+    fill_related, recheck_sources, record_setup_run, remember_declared_setup, save_setup,
+    verify_sources,
 };
 pub use protected_paths::{
     PROTECTED_PATH_PROMPT_PHRASES, ProtectedPath, ProtectedPathAction, ProtectedPathError,
@@ -364,7 +365,7 @@ pub use session::{
     TaskUsage, TurnNotes, TurnNotice, USER_ORIGIN, WorkerRecord, WorkerReturn,
     validate_plan_approval,
 };
-pub use session::{CodeNoteEvent, CodeNoteEventKind};
+pub use session::{CodeNoteEvent, CodeNoteEventKind, SetupQuestion};
 pub use skills::{
     ALLOWED_TOOLS_NOTE, DeclaredNeedNotice, DeclaredNeeds, InvalidSkill, MemoryNeed, NetworkNeed,
     SKILL_BUNDLED_FILE_MAX_BYTES, SKILL_CATALOGUE_DESCRIPTION_MAX_CHARS, SKILL_CATALOGUE_INTRO,

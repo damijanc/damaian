@@ -1,6 +1,6 @@
 # Feature Spec: Project Setup
 
-Status: In progress (specified, approved by the owner and started 2026-12-27; Tasks 1 to 5 of the eleven in [tasks.md](tasks.md) are Done)
+Status: In progress (specified, approved by the owner and started 2026-12-27; Tasks 1 to 6 of the eleven in [tasks.md](tasks.md) are Done)
 Order: 122 of 124
 Plan: none yet. This came from a review of language support with the owner on
 2026-12-27, not from a work package.

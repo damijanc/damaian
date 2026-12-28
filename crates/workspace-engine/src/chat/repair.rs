@@ -356,7 +356,8 @@ impl ChatOrchestrator {
             &mut options,
             sink,
         )?;
-        let mut context = self.context_manager.build_context_with_skill(
+        let project_setups = self.project_setup_texts(&session.id);
+        let mut context = self.context_manager.build_context_with_setups(
             ContextRequest {
                 repository_root,
                 repository_id: &index.repository_id,
@@ -382,6 +383,7 @@ impl ChatOrchestrator {
                 command_runs: &[],
             },
             selected_skill.as_ref(),
+            &project_setups,
         )?;
         let turn_notes = self.carry_notes_from_the_previous_turn(&session.id, &task)?;
         let prompt_conversation = build_conversation(
