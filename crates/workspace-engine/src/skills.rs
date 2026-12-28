@@ -948,6 +948,11 @@ fn declared_tool_action(tool: &str) -> Option<(ToolAction, Option<CommandClassif
             },
             None,
         ),
+        "save_code_note" | "open_code_note" => (
+            // Both are allowed alike, so one stands for both.
+            ToolAction::OpenCodeNote(crate::chat::OpenCodeNoteInput::Query(String::new())),
+            None,
+        ),
         "inspect_web_page" => (
             ToolAction::WebDiagnostic(WebDiagnosticCall {
                 kind: WebDiagnosticKind::Inspect,

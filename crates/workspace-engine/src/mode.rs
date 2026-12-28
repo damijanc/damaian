@@ -182,6 +182,9 @@ pub(crate) fn profile_permits(
         | ToolAction::AskUser(_)
         | ToolAction::TurnNotes { .. }
         | ToolAction::ProposeMemory { .. }
+        // Spec 124: a note about the code authorises nothing either.
+        | ToolAction::SaveCodeNote(_)
+        | ToolAction::OpenCodeNote(_)
         // Spec 118 §5.4: loading a skill reads text the user enabled; it
         // grants nothing, so no capability key covers it.
         | ToolAction::UseSkill { .. } => None,
@@ -285,6 +288,10 @@ pub(crate) fn mode_permits(
         ToolAction::AskUser(_)
         | ToolAction::TurnNotes { .. }
         | ToolAction::ProposeMemory { .. }
+        // Spec 124 D6: questions about how something works are mostly asked in
+        // Ask mode, and a note changes nothing in the project.
+        | ToolAction::SaveCodeNote(_)
+        | ToolAction::OpenCodeNote(_)
         | ToolAction::McpToolSearch { .. }
         // Spec 118 §5.4: `use_skill` only reads a skill's text or one bundled
         // file inside the package; it is allowed in every mode, like

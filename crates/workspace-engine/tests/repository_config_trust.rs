@@ -534,6 +534,24 @@ fn repository_config_cannot_enable_mcp_or_widen_the_server_allowlist() {
     fixture.cleanup();
 }
 
+/// Spec 124 requirement 25.
+#[test]
+fn repository_config_can_only_turn_code_memory_off() {
+    let off = fixture("memory-off", "", "code_memory_enabled=false\n");
+    assert!(!off.load().code_memory_enabled);
+    off.cleanup();
+
+    let on = fixture(
+        "memory-on",
+        "code_memory_enabled=false\n",
+        "code_memory_enabled=true\n",
+    );
+    let (config, report) = on.load_reporting();
+    assert!(!config.code_memory_enabled, "the user value must stand");
+    assert_eq!(report.rejected_key_names(), vec!["code_memory_enabled"]);
+    on.cleanup();
+}
+
 #[test]
 fn repository_config_can_disable_mcp() {
     let fixture = fixture("mcp-narrow", "mcp_enabled=true\n", "mcp_enabled=false\n");

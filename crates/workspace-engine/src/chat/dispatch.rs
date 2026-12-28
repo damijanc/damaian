@@ -175,6 +175,8 @@ impl ChatOrchestrator {
             } => {
                 self.handle_propose_memory(cx, statement, category, scope, source, evidence_path)?
             }
+            ToolAction::SaveCodeNote(input) => self.handle_save_code_note(cx, input)?,
+            ToolAction::OpenCodeNote(input) => self.handle_open_code_note(cx, input)?,
             ToolAction::AskUser(input) => return self.handle_ask_user(cx, input, action_marker),
             ToolAction::ProposePullRequest(input) => {
                 return self.handle_propose_pull_request(cx, input, action_marker);

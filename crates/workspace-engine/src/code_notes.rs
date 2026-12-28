@@ -38,6 +38,9 @@ pub const NOTE_SUMMARY_MAX_CHARS: usize = 500;
 pub const NOTE_STEP_MAX_CHARS: usize = 300;
 pub const NOTE_MAX_STEPS: usize = 20;
 pub const NOTE_MAX_OPEN_QUESTIONS: usize = 5;
+/// Notes are off for users until a saved one can be seen and undone (spec 124
+/// Task 5). Tests turn them on.
+pub(crate) const CODE_MEMORY_RELEASED: bool = false;
 /// The most lines one place may name.
 pub const NOTE_PLACE_MAX_LINES: usize = 40;
 pub const NOTES_PER_REPOSITORY: usize = 200;
@@ -112,7 +115,7 @@ pub enum NoteRefusal {
     TooLong { field: String, limit: usize },
     Empty { field: String },
     StepCount,
-    RepositoryFull,
+    RepositoryFull { repository: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,7 +175,7 @@ impl NoteRefusal {
             Self::TooLong { .. } => "too_long",
             Self::Empty { .. } => "empty",
             Self::StepCount => "step_count",
-            Self::RepositoryFull => "repository_full",
+            Self::RepositoryFull { .. } => "repository_full",
         }
     }
 }
@@ -189,9 +192,9 @@ impl std::fmt::Display for NoteRefusal {
             }
             Self::Empty { field } => write!(formatter, "The {field} is empty."),
             Self::StepCount => write!(formatter, "It needs 1 to {NOTE_MAX_STEPS} steps."),
-            Self::RepositoryFull => write!(
+            Self::RepositoryFull { repository } => write!(
                 formatter,
-                "A repository has {NOTES_PER_REPOSITORY} notes, which is the limit."
+                "The repository {repository} has {NOTES_PER_REPOSITORY} notes, which is the limit."
             ),
         }
     }
@@ -550,10 +553,15 @@ impl CodeNoteStore {
                 }
             }
         }
-        if counts.iter().any(|count| *count >= NOTES_PER_REPOSITORY) {
+        let full = counts
+            .iter()
+            .position(|count| *count >= NOTES_PER_REPOSITORY);
+        if let Some(full) = full {
             return Err(self.refused(
                 current.map(|note| note.id.as_str()),
-                NoteRefusal::RepositoryFull,
+                NoteRefusal::RepositoryFull {
+                    repository: added[full].name.clone(),
+                },
             ));
         }
         Ok(())
@@ -812,11 +820,11 @@ fn from_note(note: CodeNote) -> NewNote {
     }
 }
 
-fn is_same_repository(one: &NoteRepository, other: &NoteRepository) -> bool {
+pub(crate) fn is_same_repository(one: &NoteRepository, other: &NoteRepository) -> bool {
     one.project_key == other.project_key || one.repository_id == other.repository_id
 }
 
-fn repositories(steps: &[NoteStep]) -> Vec<&NoteRepository> {
+pub(crate) fn repositories(steps: &[NoteStep]) -> Vec<&NoteRepository> {
     let mut found: Vec<&NoteRepository> = Vec::new();
     for step in steps {
         if let NotePlace::Lines { repository, .. } = &step.place

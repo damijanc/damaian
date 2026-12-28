@@ -454,6 +454,7 @@ pub fn split_profile_keys(overlay: ConfigOverlay) -> (ConfigOverlay, Vec<Rejecte
         skill_enabled_user,
         skill_enabled_by_repository,
         skills_enabled,
+        code_memory_enabled,
         project_checks_by_repository,
         language_servers,
         command_rules,
@@ -762,6 +763,7 @@ pub fn split_profile_keys(overlay: ConfigOverlay) -> (ConfigOverlay, Vec<Rejecte
         // Spec 118 §5.3: restrict only; the merge refuses `true` at profile
         // scope.
         skills_enabled,
+        code_memory_enabled,
         agent_max_exploration_rounds,
         worker_preplan_exploration_rounds,
         worker_task_budget_action_rounds,

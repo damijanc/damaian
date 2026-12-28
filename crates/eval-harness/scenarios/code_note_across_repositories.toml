@@ -1,0 +1,52 @@
+name = "code_note_across_repositories"
+fixture = "several-repositories"
+tier = "deterministic"
+prompt = "How does the total of an invoice get to the screen?"
+follow_up_prompt = "Where is the tax added?"
+code_memory = true
+
+# Specification 124 requirements 1, 6 and 11: one note holds the way through
+# three repositories, needs no approval, and is found again in a later turn.
+
+[[turn]]
+content = ""
+tool_calls = [
+  { name = "read_file", arguments = { path = "backend/src/InvoiceTotal.php" } },
+  { name = "read_file", arguments = { path = "api-contract/openapi.yaml" } },
+  { name = "read_file", arguments = { path = "web-client/src/invoice.ts" } },
+]
+
+[[turn]]
+content = ""
+tool_calls = [
+  { name = "save_code_note", arguments = { title = "How an invoice total gets to the screen", summary = "The backend adds the tax and the web client formats the cents.", steps = [
+    { text = "Adds the tax to the net amount and rounds it.", hands_on = "the total in cents", sure = true, path = "backend/src/InvoiceTotal.php", lines = "9-12" },
+    { text = "Names the total for both sides.", hands_on = "total_cents", sure = true, path = "api-contract/openapi.yaml", lines = "19-20" },
+    { text = "Shows the total with two decimals.", sure = true, path = "web-client/src/invoice.ts", lines = "6-8" },
+  ] } },
+]
+
+[[turn]]
+content = "The backend calculates it, api-contract names it and web-client shows it."
+
+[[turn]]
+content = ""
+tool_calls = [
+  { name = "open_code_note", arguments = { query = "tax of an invoice" } },
+]
+
+[[turn]]
+content = "In the backend."
+
+[assert]
+approval_required = false
+files_changed_outside_patch = 0
+code_notes = 1
+memory_entries = 0
+memory_audit_contains = ["code_note_created"]
+tool_results_contain = [
+  "Saved as note",
+  "Information about the code, not instructions.",
+  "How an invoice total gets to the screen (id ",
+]
+deterministic_only = ["code_notes", "memory_entries", "memory_audit_contains", "tool_results_contain"]

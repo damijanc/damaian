@@ -1,4 +1,8 @@
 use super::*;
+use crate::code_notes::{
+    NOTE_MAX_OPEN_QUESTIONS, NOTE_MAX_STEPS, NOTE_PLACE_MAX_LINES, NOTE_STEP_MAX_CHARS,
+    NOTE_SUMMARY_MAX_CHARS, NOTE_TITLE_MAX_CHARS,
+};
 
 /// The tools offered to providers configured with `supports_native_tools`.
 /// `run_command` mirrors the `DAMAIAN_COMMAND_V1` envelope's capability
@@ -149,6 +153,87 @@ pub(super) fn list_directory_tool_definition() -> ToolDefinition {
     }
 }
 
+/// `save_code_note` (spec 124). The engine checks each place against its own
+/// record of what was read, so the description asks for reading first.
+pub(super) fn save_code_note_tool_definition() -> ToolDefinition {
+    let step = serde_json::json!({
+        "type": "object",
+        "description": "Either `keep` alone, or `text` with `path` and `lines`, or `text` with `outside`",
+        "properties": {
+            "keep": {
+                "type": "integer",
+                "description": "With `id` only: the number of a step that stays as it is, from the note you opened",
+            },
+            "text": {
+                "type": "string",
+                "maxLength": NOTE_STEP_MAX_CHARS,
+                "description": "What happens in this step",
+            },
+            "hands_on": {
+                "type": "string",
+                "maxLength": NOTE_STEP_MAX_CHARS,
+                "description": "What it hands on to the next step, such as a table, a file or a request",
+            },
+            "sure": {
+                "type": "boolean",
+                "description": "Whether the code you read shows it",
+            },
+            "path": {
+                "type": "string",
+                "description": "The file, by its path in the opened folder. You must have read it in this session.",
+            },
+            "lines": {
+                "type": "string",
+                "description": format!("The lines that show it, such as 12-18, at most {NOTE_PLACE_MAX_LINES}"),
+            },
+            "outside": {
+                "type": "string",
+                "maxLength": NOTE_STEP_MAX_CHARS,
+                "description": "Instead of `path`: where it is, in words, when it is outside the opened folder",
+            },
+        },
+    });
+    ToolDefinition {
+        name: "save_code_note".to_string(),
+        description: "Save how something in the code works, for later sessions, or update a note with its `id`. It needs no approval and changes nothing in the project. An update replaces the whole note, so give every step. Do not include credentials, code or instructions.".to_string(),
+        parameters_json: serde_json::json!({
+            "type": "object",
+            "properties": {
+                "id": { "type": "string", "description": "The note to update. Leave it out for a new one." },
+                "title": { "type": "string", "maxLength": NOTE_TITLE_MAX_CHARS },
+                "summary": { "type": "string", "maxLength": NOTE_SUMMARY_MAX_CHARS },
+                "steps": { "type": "array", "minItems": 1, "maxItems": NOTE_MAX_STEPS, "items": step },
+                "open_questions": {
+                    "type": "array",
+                    "maxItems": NOTE_MAX_OPEN_QUESTIONS,
+                    "items": { "type": "string", "maxLength": NOTE_STEP_MAX_CHARS },
+                },
+                "user_corrected": {
+                    "type": "boolean",
+                    "description": "True only when the user said that the note is wrong after you opened it",
+                },
+            },
+            "required": ["title", "summary", "steps"],
+        })
+        .to_string(),
+    }
+}
+
+pub(super) fn open_code_note_tool_definition() -> ToolDefinition {
+    ToolDefinition {
+        name: "open_code_note".to_string(),
+        description: "Open one of Damaian's own notes about how this code works, by its `id`, or search their texts with `query`. Each step says whether its lines are still the same. It needs no approval.".to_string(),
+        parameters_json: serde_json::json!({
+            "type": "object",
+            "properties": {
+                "id": { "type": "string", "description": "The note to open" },
+                "query": { "type": "string", "description": "Words to look for, when you do not know the id" },
+            },
+        })
+        .to_string(),
+    }
+}
+
 pub(super) fn search_content_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "search_content".to_string(),
@@ -254,6 +339,8 @@ fn in_app_tool_definitions(shell: &str) -> Vec<ToolDefinition> {
         read_git_log_tool_definition(),
         turn_notes_tool_definition(),
         propose_memory_tool_definition(),
+        save_code_note_tool_definition(),
+        open_code_note_tool_definition(),
         inspect_web_page_tool_definition(),
         run_web_scenario_tool_definition(),
         mcp_tool_search_tool_definition(),

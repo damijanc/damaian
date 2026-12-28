@@ -6,15 +6,16 @@ pub(super) const SUBPROJECTS_PARAGRAPH: &str = "The opened folder holds several 
 
 /// `system_prompt` plus the paragraphs for what the opened folder holds
 /// (spec 122) and for what the host and the session can do: run a command with
-/// one click (spec 123), and hand work off.
+/// one click (spec 123), save notes about the code (spec 124), and hand work off.
 /// `system_prompt` itself never changes, which is how each being off stays
 /// byte-for-byte off (spec 57 requirement 1, spec 122 requirement 2, spec 123
-/// requirement 13).
+/// requirement 13, spec 124 requirement 25).
 pub(super) fn system_prompt_for_session(
     mode: SessionMode,
     options: &ChatTurnOptions,
     lists_subprojects: bool,
     can_run_commands: bool,
+    explains_code_notes: bool,
     offer_handoffs: bool,
     shell: &str,
 ) -> String {
@@ -37,6 +38,10 @@ pub(super) fn system_prompt_for_session(
     if can_run_commands {
         prompt.push_str("\n\n");
         prompt.push_str(RUN_COMMAND_PARAGRAPH);
+    }
+    if explains_code_notes {
+        prompt.push_str("\n\n");
+        prompt.push_str(CODE_MEMORY_PARAGRAPH);
     }
     if offer_handoffs {
         format!("{prompt}\n\n{WORKTREE_TASK_PARAGRAPH}\n\n{WORKER_HANDOFF_PARAGRAPH}")

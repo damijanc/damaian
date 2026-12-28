@@ -727,6 +727,9 @@ pub struct Config {
     /// Whether skills are on at all. Defaults to true; a repository or profile
     /// may set it false and never true (restrict-only).
     pub skills_enabled: bool,
+    /// Whether Damaian saves notes about how the code works and uses them
+    /// (spec 124). A repository or a profile can only turn it off.
+    pub code_memory_enabled: bool,
     /// Checks the user added to one repository's task-completion floor
     /// (spec 109 D9), keyed by repository id: how a project whose files
     /// Damaian detects no check for is still verified. The user's own
@@ -1813,6 +1816,7 @@ impl Config {
             skill_enabled_user,
             skill_enabled_by_repository,
             skills_enabled,
+            code_memory_enabled,
             project_checks_by_repository,
             language_servers,
             command_rules,
@@ -2232,6 +2236,12 @@ impl Config {
                 false,
             ),
             ("mcp_enabled", &mut self.mcp_enabled, mcp_enabled, false),
+            (
+                "code_memory_enabled",
+                &mut self.code_memory_enabled,
+                code_memory_enabled,
+                false,
+            ),
         ] {
             if let Some(value) = incoming
                 && let Some(loosened) =
@@ -4434,6 +4444,11 @@ impl Config {
         );
         push_line(
             &mut output,
+            "code_memory_enabled",
+            &self.code_memory_enabled.to_string(),
+        );
+        push_line(
+            &mut output,
             "agent_max_tool_rounds",
             &self.agent_max_tool_rounds.to_string(),
         );
@@ -4760,6 +4775,7 @@ impl Default for Config {
             // Spec 118 §5.3: skills are on by default; a repository may only
             // turn them off.
             skills_enabled: true,
+            code_memory_enabled: true,
             project_checks_by_repository: BTreeMap::new(),
             // None: with nothing configured no server is ever spawned, and the
             // heuristic tier stands alone (proposal §5.4).
@@ -4920,6 +4936,8 @@ pub struct ConfigOverlay {
     pub skill_enabled_by_repository: BTreeMap<String, BTreeSet<String>>,
     /// `skills_enabled`, restrict-only: a repository or profile may set false.
     pub skills_enabled: Option<bool>,
+    /// `code_memory_enabled`, restrict-only like `skills_enabled`.
+    pub code_memory_enabled: Option<bool>,
     /// `project_checks.<repository_id>` entries (spec 109 D9).
     pub project_checks_by_repository: BTreeMap<String, Vec<ProjectCheck>>,
     /// `language_server.<language>` entries, by language.
@@ -5188,6 +5206,9 @@ classify_overlay_fields! {
     // Skills add instructions to a request, so a repository or profile may
     // turn them off and may never turn them on.
     skills_enabled => Capability,
+    // Notes go to the model provider with a request, so a repository may refuse
+    // them for itself and may not turn them on.
+    code_memory_enabled => Capability,
     // Spec 109 D9: a check is a command Damaian runs at task completion, so
     // adding one is a capability; a repository may only narrow the list.
     project_checks_by_repository => Capability,
@@ -5518,6 +5539,7 @@ impl ConfigOverlay {
             }
             "enable_worker_sessions" => self.enable_worker_sessions = Some(parse_bool(key, value)?),
             "skills_enabled" => self.skills_enabled = Some(parse_bool(key, value)?),
+            "code_memory_enabled" => self.code_memory_enabled = Some(parse_bool(key, value)?),
             "agent_max_tool_rounds" => {
                 self.agent_max_tool_rounds = Some(parse_round_count(key, value)?)
             }
@@ -6223,6 +6245,7 @@ impl ConfigOverlay {
             skill_enabled_user,
             skill_enabled_by_repository,
             skills_enabled,
+            code_memory_enabled,
             project_checks_by_repository,
             language_servers,
             command_rules,
@@ -6666,6 +6689,9 @@ impl ConfigOverlay {
         }
         if let Some(value) = skills_enabled {
             push_line(&mut output, "skills_enabled", &value.to_string());
+        }
+        if let Some(value) = code_memory_enabled {
+            push_line(&mut output, "code_memory_enabled", &value.to_string());
         }
         for (repository_id, checks) in project_checks_by_repository {
             let entries: Vec<String> = checks.iter().map(ProjectCheck::to_entry).collect();

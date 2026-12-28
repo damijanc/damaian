@@ -6580,6 +6580,128 @@ fn message_json(message: &ChatMessage) -> String {
     )
 }
 
+// Notes about how the code works (spec 124)
+
+/// One thing that happened to a note in a session. It holds the title, which the
+/// store has redacted, and no other text of the note.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeNoteEvent {
+    pub task_id: String,
+    pub kind: CodeNoteEventKind,
+    /// Empty for [`CodeNoteEventKind::LimitReached`], which is about no note.
+    pub note_id: String,
+    pub version: u32,
+    /// For [`CodeNoteEventKind::LimitReached`], the repository that is full.
+    pub title: String,
+    /// When the note was last checked, before this event.
+    pub note_date_ms: u128,
+    /// How many of its steps had changed or were missing.
+    pub changed: usize,
+    /// Its steps, or for [`CodeNoteEventKind::LimitReached`] the limit.
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodeNoteEventKind {
+    Saved,
+    Updated,
+    /// Kept beside a note that the user edited. The version is the held one's.
+    Held,
+    Used,
+    Undone,
+    LimitReached,
+}
+
+const CODE_NOTE_EVENT: &str = "code_note_event";
+const FILE_READ_EVENT: &str = "file_read_recorded";
+
+impl SessionStore {
+    /// Records that Damaian read a file of the opened folder, once per path.
+    pub(crate) fn record_file_read(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        path: &str,
+    ) -> Result<()> {
+        let mut lock = SessionLogLock::acquire(&self.session_lock_path(session_id))?;
+        if self.files_read(session_id)?.contains(path) {
+            return Ok(());
+        }
+        let payload = serde_json::json!({ "taskId": task_id, "path": path });
+        self.append_session_event_locked(
+            session_id,
+            FILE_READ_EVENT,
+            &payload.to_string(),
+            &mut lock,
+        )
+    }
+
+    /// The files read in the active conversation, from the opened folder.
+    pub(crate) fn files_read(&self, session_id: &str) -> Result<HashSet<String>> {
+        Ok(self
+            .code_note_log(session_id)
+            .iter()
+            .filter(|event| event.event_type == FILE_READ_EVENT)
+            .filter_map(|event| event.text("path"))
+            .collect())
+    }
+
+    pub(crate) fn record_code_note_event(
+        &self,
+        session_id: &str,
+        event: &CodeNoteEvent,
+    ) -> Result<()> {
+        let payload = serde_json::to_string(event)
+            .map_err(|error| crate::error::ClientError::Io(error.to_string()))?;
+        self.append_session_event(session_id, CODE_NOTE_EVENT, &payload)
+    }
+
+    /// What happened to notes in the active conversation, oldest first.
+    pub fn code_note_events(&self, session_id: &str) -> Result<Vec<CodeNoteEvent>> {
+        Ok(self
+            .code_note_log(session_id)
+            .iter()
+            .filter_map(code_note_event)
+            .collect())
+    }
+
+    /// Whether the user wrote a message, or answered a question, after the note
+    /// was opened here. Only then can they have corrected it (D17).
+    pub(crate) fn user_wrote_since_code_note_was_opened(
+        &self,
+        session_id: &str,
+        note_id: &str,
+    ) -> Result<bool> {
+        let events = self.code_note_log(session_id);
+        let opened = events.iter().position(|event| {
+            code_note_event(event).is_some_and(|event| {
+                event.kind == CodeNoteEventKind::Used && event.note_id == note_id
+            })
+        });
+        Ok(opened.is_some_and(|opened| {
+            events[opened..]
+                .iter()
+                .filter_map(parse_transcript_event)
+                .any(|message| {
+                    message.role == "answer" || (message.role == "user" && message.kind.is_none())
+                })
+        }))
+    }
+
+    fn code_note_log(&self, session_id: &str) -> Vec<SessionEvent> {
+        let content = fs::read_to_string(self.session_log_path(session_id)).unwrap_or_default();
+        active_events(&content)
+    }
+}
+
+fn code_note_event(event: &SessionEvent) -> Option<CodeNoteEvent> {
+    (event.event_type == CODE_NOTE_EVENT)
+        .then(|| serde_json::from_value(event.payload.clone()).ok())
+        .flatten()
+}
+
 /// One parsed log line.
 ///
 /// Every read path goes through this rather than matching substrings, so a

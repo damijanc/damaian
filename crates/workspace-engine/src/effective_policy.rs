@@ -188,6 +188,7 @@ pub fn rule_label(key: &str) -> Option<String> {
         "semantic_search_max_chunks" => "Most chunks semantic search embeds",
         "enable_worker_sessions" => "Worker sessions",
         "skills_enabled" => "Skills",
+        "code_memory_enabled" => "Memory of how your code works",
         "agent_max_tool_rounds" => "Tool rounds per turn",
         "agent_max_exploration_rounds" => "Read-only rounds per turn",
         "worker_preplan_exploration_rounds" => "Worker pre-plan exploration rounds",

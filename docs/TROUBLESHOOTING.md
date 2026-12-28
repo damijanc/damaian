@@ -298,7 +298,7 @@ remove one
 | `restricted_patterns`, `ignore_patterns`, `command_blocklist` | Added to the user's list, never replacing it |
 | `require_approval_for_*` | May be set `true`, never `false` |
 | `allow_file_edits`, `allow_browser_diagnostics`, `allow_mutating_mcp_tools`, `command_access` | May be turned down, never up |
-| `mcp_enabled`, `mcp_server.<id>.enabled` | May be turned off, never on |
+| `mcp_enabled`, `mcp_server.<id>.enabled`, `code_memory_enabled` | May be turned off, never on |
 | `mcp_server_allowlist` | May be narrowed, never widened |
 | `mcp_server.<id>.*` for a server the user already configured | Ignored: it would redirect a process the user trusts |
 | `command_timeout_secs`, `max_read_lines`, `max_list_entries`, `max_search_matches`, `max_match_line_chars`, `repository_map_max_tokens`, `agent_max_task_tokens`, `agent_max_turn_messages`, `agent_max_exploration_rounds`, `worker_preplan_exploration_rounds`, `agent_max_turn_notes_chars`, `worker_task_budget_action_rounds`, `worker_task_budget_exploration_rounds`, `worker_task_budget_input_tokens`, `worker_task_budget_output_tokens`, `worker_task_budget_max_action_rounds`, `worker_task_budget_max_exploration_rounds`, `worker_task_budget_max_input_tokens`, `worker_task_budget_max_output_tokens` | May be lowered, never raised |

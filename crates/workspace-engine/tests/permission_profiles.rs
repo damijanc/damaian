@@ -685,6 +685,12 @@ fn weakening_cases() -> Vec<WeakeningCase> {
             "skills_enabled=true\n",
             Reported("skills_enabled"),
         ),
+        case(
+            "code_memory_enabled",
+            "code_memory_enabled=false\n",
+            "code_memory_enabled=true\n",
+            Reported("code_memory_enabled"),
+        ),
         // Spec 109 D9: a check the user did not configure would make Damaian
         // run a command of the clone's choosing at every task's end, so a
         // repository may only narrow the user's list.

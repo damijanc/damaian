@@ -1,6 +1,6 @@
 # Feature Spec: Run Commands From Chat
 
-Status: Done 2026-12-28 (specified, approved by the owner and started 2026-12-27; all five tasks in [tasks.md](tasks.md) are Done; the full gate in CI is pending)
+Status: Done 2026-12-28 (specified, approved by the owner and started 2026-12-27; all five tasks in [tasks.md](tasks.md) are Done; the full seven-check gate passed in CI on 2026-12-28)
 Order: 123 of 123
 Plan: none. The owner asked for it on 2026-12-27 while reviewing spec 122.
 Depends on: [#46](../46_process_registry_and_orphan_sweep/proposal.md) (process

@@ -634,6 +634,15 @@ impl ChatOrchestrator {
             }) {
                 tools.push(propose_memory_tool_definition());
             }
+            // Spec 124: allowed in every mode, so only the switch, the session
+            // and the notes there are decide. A log that cannot be read offers
+            // no saving; the handler refuses for the same reasons.
+            if self.may_save_code_notes(&session.id).unwrap_or(false) {
+                tools.push(save_code_note_tool_definition());
+            }
+            if self.has_code_notes(repository_root, &session.id) {
+                tools.push(open_code_note_tool_definition());
+            }
             if self.web_diagnostics_runner.is_some()
                 && offered(&ToolAction::WebDiagnostic(WebDiagnosticCall {
                     kind: WebDiagnosticKind::Inspect,

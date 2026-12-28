@@ -1493,6 +1493,15 @@ impl GitService {
         Ok(git_line(root_path.as_ref(), &["rev-parse", "--show-toplevel"])?.map(PathBuf::from))
     }
 
+    /// The branch that is checked out, or `None` for a detached HEAD and outside
+    /// Git. Not audited, for the reason [`Self::root_commit`] gives.
+    pub(crate) fn current_branch(&self, root_path: impl AsRef<Path>) -> Result<Option<String>> {
+        git_line(
+            root_path.as_ref(),
+            &["symbolic-ref", "--short", "-q", "HEAD"],
+        )
+    }
+
     /// The policy this service filters by, for a reader that must judge paths by
     /// the same one (spec 124).
     pub(crate) fn path_policy(&self) -> &PathPolicy {

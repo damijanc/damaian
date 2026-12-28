@@ -364,6 +364,7 @@ pub use session::{
     TaskUsage, TurnNotes, TurnNotice, USER_ORIGIN, WorkerRecord, WorkerReturn,
     validate_plan_approval,
 };
+pub use session::{CodeNoteEvent, CodeNoteEventKind};
 pub use skills::{
     ALLOWED_TOOLS_NOTE, DeclaredNeedNotice, DeclaredNeeds, InvalidSkill, MemoryNeed, NetworkNeed,
     SKILL_BUNDLED_FILE_MAX_BYTES, SKILL_CATALOGUE_DESCRIPTION_MAX_CHARS, SKILL_CATALOGUE_INTRO,

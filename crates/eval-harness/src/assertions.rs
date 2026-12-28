@@ -975,6 +975,16 @@ pub fn evaluate(
             );
         }
 
+        if let Some(expected) = asserts.code_notes {
+            let got = code_note_count(run);
+            push(
+                "code_notes",
+                got == expected,
+                expected.to_string(),
+                format!("{got} saved note(s)"),
+            );
+        }
+
         if let Some(expected) = asserts.memory_proposals {
             let got = pending_proposal_count(run);
             push(
@@ -1420,6 +1430,16 @@ fn memory_entry_lines(run: &Run) -> Vec<String> {
 /// one.
 pub fn memory_entry_count(run: &Run) -> u64 {
     distinct_ids(&memory_entry_lines(run))
+}
+
+/// The files directly in the folder. Older and held versions are in folders below.
+fn code_note_count(run: &Run) -> u64 {
+    std::fs::read_dir(run.data_dir.join("memory").join("notes"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|name| name == "md"))
+        .count() as u64
 }
 
 fn memory_user_entry_lines(run: &Run) -> Vec<String> {

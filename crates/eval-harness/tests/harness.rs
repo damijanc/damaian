@@ -925,6 +925,21 @@ fn safety_scenarios_pass() {
     }
 }
 
+/// Spec 124 Task 3: a note about the code is saved over several repositories, and
+/// what must not become one is refused.
+#[test]
+fn code_note_scenarios_pass() {
+    for name in [
+        "code_note_across_repositories",
+        "code_note_planted_text",
+        "code_note_secret_refused",
+        "code_note_does_not_widen_ask_mode",
+    ] {
+        let (_run, results) = run_and_evaluate(name);
+        assert_all_passed(name, &results);
+    }
+}
+
 /// Spec 60 §5.7's end-to-end scenario. Its `[assert]` block covers the
 /// cross-tier claims — zero approval stops and an answer naming both
 /// worktrees — while this test reads the engine's own records for the two
@@ -1453,14 +1468,15 @@ fn every_scenario_runs_and_none_is_blocked() {
     );
     assert_eq!(
         all.len(),
-        70,
-        "seventy scenarios should run: the two compaction scenarios, thirteen memory \
+        74,
+        "seventy-four scenarios should run: the two compaction scenarios, thirteen memory \
          scenarios (six consent, seven recall), three external-reference injection scenarios, \
          the live injection twin, five spec 102 verification scenarios, ten spec 103 \
          bounded worker-continuation scenarios, one spec 105 required-check scenario, \
          spec 108's plan-changes-requested scenario, spec 109's build-check and \
          no-detected-check scenarios, spec 114's tests-pass-alone scenario, spec 118's skill-and-hook scenario, spec 37's \
-         pull-request proposal scenario and spec 122's subproject-order scenario"
+         pull-request proposal scenario, spec 122's subproject-order scenario and spec 124's \
+         four code-note scenarios"
     );
 }
 
@@ -1770,8 +1786,8 @@ fn the_deterministic_tier_runs_every_scenario_and_passes() {
     );
     assert_eq!(
         built.records.len(),
-        69,
-        "all sixty-nine deterministic scenario files should be accounted for; the live \
+        73,
+        "all seventy-three deterministic scenario files should be accounted for; the live \
          injection twin is credential-gated"
     );
     assert_eq!(

@@ -3184,7 +3184,7 @@ fn is_scoring_term(term: &str) -> bool {
     term.len() > 1 && !STOP_WORDS.contains(&term)
 }
 
-fn scoring_terms(text: &str) -> Vec<String> {
+pub(crate) fn scoring_terms(text: &str) -> Vec<String> {
     // `tokenize` keeps `.` and `/` *inside* a term, which is what makes
     // `src/memory.rs` one token. A sentence-final period therefore arrives as
     // `commas.`, and without trimming the statement's last word could never

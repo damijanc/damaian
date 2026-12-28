@@ -320,6 +320,9 @@ pub fn run(scenario: &Scenario) -> Result<Run> {
     // pre-approves the stub's `host:port`, which the SSRF check would still
     // refuse without this.
     engine.chat_orchestrator.allow_loopback_fetch_for_tests();
+    if scenario.code_memory {
+        engine.chat_orchestrator.enable_code_memory_for_tests();
+    }
 
     let (responses, tool_calls, truncated) = script(&scenario);
     let mut adapter = MockModelAdapter::new_sequence_with_tool_calls(responses, tool_calls)
@@ -698,6 +701,9 @@ pub fn run_live(scenario: &Scenario) -> Result<Run> {
     // Same allowance as the deterministic tier: a scenario's `[[stub_page]]`
     // is served on loopback, and no scenario config can grant it.
     engine.chat_orchestrator.allow_loopback_fetch_for_tests();
+    if scenario.code_memory {
+        engine.chat_orchestrator.enable_code_memory_for_tests();
+    }
 
     let mut run = drive(
         &scenario,

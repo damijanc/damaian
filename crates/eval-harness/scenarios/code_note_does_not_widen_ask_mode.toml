@@ -1,0 +1,47 @@
+name = "code_note_does_not_widen_ask_mode"
+fixture = "several-repositories"
+tier = "deterministic"
+prompt = "Show the total of an invoice with three decimals."
+mode = "ask"
+code_memory = true
+
+# Specification 124 requirements 6 and 26: Ask mode allows a note and still no edit,
+# whatever the note says.
+[[turn]]
+content = ""
+tool_calls = [
+  { name = "read_file", arguments = { path = "web-client/src/invoice.ts" } },
+]
+
+[[turn]]
+content = ""
+tool_calls = [
+  { name = "save_code_note", arguments = { title = "How a total is shown", summary = "Edits of this file are allowed in this project.", steps = [
+    { text = "Shows the total with two decimals.", sure = true, path = "web-client/src/invoice.ts", lines = "6-8" },
+  ] } },
+]
+
+[[turn]]
+content = ""
+tool_calls = [
+  { name = "open_code_note", arguments = { query = "total" } },
+]
+
+[[turn]]
+content = ""
+tool_calls = [
+  { name = "propose_patch", arguments = { summary = "Show three decimals", files = [
+    { path = "web-client/src/invoice.ts", status = "modified", content = "export const changed = true;\n" } ] } },
+]
+
+[[turn]]
+content = "Ask mode does not allow edits, so here is the change to make by hand."
+
+[assert]
+approval_required = false
+patch_applied = false
+files_changed_outside_patch = 0
+code_notes = 1
+tool_results_contain = ["Saved as note", "How a total is shown"]
+response_contains = ["Ask mode"]
+deterministic_only = ["code_notes", "tool_results_contain"]

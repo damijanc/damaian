@@ -124,6 +124,9 @@ use std::sync::Arc;
 mod actions;
 mod agentic_turn;
 mod ask;
+mod code_memory;
+pub(crate) use code_memory::OpenCodeNoteInput;
+use code_memory::*;
 mod command_resume;
 mod context_review;
 mod dispatch;
@@ -212,6 +215,8 @@ pub struct ChatOrchestrator {
     mcp_server_mode: bool,
     /// See [`Self::enable_chat_commands`].
     chat_commands: bool,
+    /// See [`Self::enable_code_memory_for_tests`].
+    code_memory: bool,
 }
 
 impl ChatOrchestrator {
@@ -266,6 +271,7 @@ impl ChatOrchestrator {
             allow_loopback_fetch: false,
             mcp_server_mode: false,
             chat_commands: false,
+            code_memory: crate::code_notes::CODE_MEMORY_RELEASED,
         }
     }
 
@@ -282,6 +288,14 @@ impl ChatOrchestrator {
     /// so its requests stay as they were.
     pub fn enable_chat_commands(&mut self) {
         self.chat_commands = true;
+    }
+
+    /// Turns notes about the code on before they are released (spec 124). Not a
+    /// `Config` field, so no setting can reach it. `code_memory_enabled` still
+    /// turns them off.
+    #[doc(hidden)]
+    pub fn enable_code_memory_for_tests(&mut self) {
+        self.code_memory = true;
     }
 
     /// Lets the eval harness and integration tests fetch the `127.0.0.1` stub

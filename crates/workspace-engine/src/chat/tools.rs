@@ -172,6 +172,11 @@ pub(crate) enum ToolAction {
         source: Option<String>,
         evidence_path: Option<String>,
     },
+    /// Saves or updates a note about how the code works (spec 124). It needs no
+    /// approval, since it changes nothing in the project.
+    SaveCodeNote(SaveCodeNoteInput),
+    /// Opens a note, or searches all of them.
+    OpenCodeNote(OpenCodeNoteInput),
     /// The model proposes delivering the current branch as a pull request
     /// (spec 37 D15). It prepares and ends the turn on the pull-request card;
     /// it never pushes or publishes. Each of those is the user's own approval.
@@ -268,6 +273,10 @@ pub(crate) fn action_effect(action: &ToolAction) -> ActionEffect {
         // action. It is charged like notes so a round of reads plus one
         // suggestion is exploration, not an action round.
         ToolAction::TurnNotes { .. } | ToolAction::ProposeMemory { .. } => ActionEffect::Notes,
+        // A note goes to Damaian's own data directory, and one lock covers the
+        // write, so a crash leaves the old or the new file. Opening one stores
+        // when it was checked, so it is no plain read either.
+        ToolAction::SaveCodeNote(_) | ToolAction::OpenCodeNote(_) => ActionEffect::Notes,
         // A search reads the local inventory and calls no tool, so it is
         // charged as exploration. It is not `ReadOnly` because it is never
         // batched: it needs the turn's MCP runtime, which only the loop
@@ -391,6 +400,8 @@ pub(super) fn tool_event_payload(
         ToolAction::FetchUrl { .. } => ("fetch_url", Vec::new()),
         ToolAction::TurnNotes { .. } => ("turn_notes", Vec::new()),
         ToolAction::ProposeMemory { .. } => ("propose_memory", Vec::new()),
+        ToolAction::SaveCodeNote(_) => ("save_code_note", Vec::new()),
+        ToolAction::OpenCodeNote(_) => ("open_code_note", Vec::new()),
         ToolAction::ProposePullRequest(_) => ("propose_pull_request", Vec::new()),
         ToolAction::Command(_) => ("run_command", Vec::new()),
         ToolAction::WebDiagnostic(_) => ("web_diagnostic", Vec::new()),
@@ -535,6 +546,9 @@ fn tool_action_marker_unscoped(
         // The statement is model-authored and may contain a secret the gate
         // will refuse; the marker carries no reference for it.
         ToolAction::ProposeMemory { .. } => ("propose_memory", String::new(), side_effecting),
+        // Empty for the same reason: every text is the model's.
+        ToolAction::SaveCodeNote(_) => ("save_code_note", String::new(), side_effecting),
+        ToolAction::OpenCodeNote(_) => ("open_code_note", String::new(), side_effecting),
         // The title is model-authored and not yet redacted when the marker is
         // written, so the reference stays empty.
         ToolAction::ProposePullRequest(_) => {
@@ -665,6 +679,8 @@ pub(super) fn tool_action_label(action: &ToolAction) -> String {
             Err(_) => "Fetch URL".to_string(),
         },
         ToolAction::ProposeMemory { .. } => "Suggesting a memory".to_string(),
+        ToolAction::SaveCodeNote(_) => "Saving to memory".to_string(),
+        ToolAction::OpenCodeNote(_) => "Reading from memory".to_string(),
         ToolAction::ProposePullRequest(_) => "Preparing a pull request".to_string(),
         ToolAction::TurnNotes { replace, .. } => {
             if *replace {

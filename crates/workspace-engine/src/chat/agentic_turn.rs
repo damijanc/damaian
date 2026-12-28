@@ -1694,6 +1694,15 @@ impl ChatOrchestrator {
                         dispatched_call_key.clone(),
                     )
                 });
+                // Spec 124 D15: recorded with or without a plan, and only for this
+                // checkout, since a note is about the code that is open here.
+                if self.code_memory_is_on()
+                    && let ToolAction::ReadFile { worktree: None, .. } = &after_tool_action
+                    && let ActionOutcome::FileRead { path, .. } = &action_outcome
+                {
+                    self.session_store
+                        .record_file_read(&st.session.id, &st.task.id, path)?;
+                }
                 // Accrued before the marker is consumed, since the marker id is
                 // what ties this evidence back to the action in the log. Evidence
                 // belongs to whichever step is open; with no plan there is nothing

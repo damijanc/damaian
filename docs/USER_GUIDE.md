@@ -122,6 +122,7 @@ Every key, with its default, the values it accepts and what a repository may do 
 | `checkpoint_retention_days` | `90` | How long [checkpoints](#rewind) are kept | No |
 | `audit_retention_days` | `90` | How long audit records are kept | Yes |
 | `repository_map_max_tokens` | `800` | Size of the [repository map](#the-map-the-assistant-sees) | Lower only |
+| `code_memory_enabled` | `true` | Whether Damaian saves notes about how your code works and uses them later. It has no effect yet, because this is still being built. | Turn off only |
 | `memory_max_entries` | `5` | Most remembered entries recalled into one turn ([How memory reaches the model](#how-memory-reaches-the-model)) | Lower only |
 | `memory_retention_days` | `0` (no expiry) | Days after which a remembered entry expires | No |
 | `symbol_context_max_tokens` | `1600` | Size of the symbol hints added when a prompt names one ([Symbol Search and Language Servers](#symbol-search-and-language-servers)) | Lower only |
@@ -135,7 +136,7 @@ Because that file arrives with a clone, a repository can only make Damaian *more
 
 - `shell`, `command_path_from_interactive_shell`, `data_dir`, `allowed_roots`, `secret_patterns`, `audit_enabled`, `block_generated_secrets`, `enable_worker_sessions`, `checkpoint_retention_days`, `checkpoint_max_total_bytes`, `checkpoint_census_max_paths`, `semantic_search_max_chunks`, `memory_retention_days`, every `language_server.<language>` key, and every `model_*` key are ignored in repository config. Damaian tells you once, per repository, when a repository tried to set one, and records it in the audit log.
 - `restricted_patterns`, `ignore_patterns`, and `command_blocklist` are added to yours rather than replacing them.
-- The `require_approval_for_*` flags can be turned on by a repository, not off. MCP and individual MCP servers can be turned off, not on.
+- The `require_approval_for_*` flags can be turned on by a repository, not off. MCP, individual MCP servers and `code_memory_enabled` can be turned off, not on.
 - A repository's `command_rule` lines may `ask` or `deny`, never `allow`; an `allow` is refused and named by its line in **Settings → Commands**. `command_shell_parameters` can only be narrowed. See [Command rules](#command-rules).
 - `command_allowlist` is never taken from repository config; *Allow Always* writes to your own config instead. See [Allow Always](#allow-always).
 - Budgets and preferences — `max_file_bytes`, `max_command_output_bytes`, `audit_retention_days`, `enable_semantic_search`, `agent_max_tool_rounds`, and the root overrides `project_roots_added` and `project_roots_removed` ([Repository Roots](#repository-roots)) — apply as written.

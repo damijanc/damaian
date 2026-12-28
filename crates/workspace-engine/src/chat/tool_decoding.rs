@@ -148,6 +148,12 @@ pub(super) fn tool_action_from_call(call: &ToolCall) -> Result<Option<ToolAction
                 evidence_path: string_argument(&arguments, "evidence_path"),
             }))
         }
+        "save_code_note" => SaveCodeNoteInput::from_json(&call.arguments_json)
+            .map(|input| Some(ToolAction::SaveCodeNote(input)))
+            .map_err(ClientError::InvalidInput),
+        "open_code_note" => OpenCodeNoteInput::from_json(&call.arguments_json)
+            .map(|input| Some(ToolAction::OpenCodeNote(input)))
+            .map_err(ClientError::InvalidInput),
         // Empty notes are a model error worth naming, like a malformed
         // question: an empty append records nothing, and silently accepting it
         // would waste a round (spec 65 §5.1).

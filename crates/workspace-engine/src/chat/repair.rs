@@ -396,6 +396,7 @@ impl ChatOrchestrator {
                 &options,
                 context.lists_subprojects(),
                 self.chat_commands,
+                self.explains_code_notes(&session.id)?,
                 false,
                 &self.config.shell,
             )),
