@@ -563,6 +563,13 @@ card, has no accent edge of its own, because the frame draws it. When a card
 asks first (*Run in a worker* or *Continue here*), the line and the panel come
 after the answer. **Reject** never asks what should change in a worker's session.
 
+**The memory line** (spec 124) is `.memory-line`, for what Damaian saved to memory or
+used from it. It is muted text with `.btn-sm .btn-quiet` buttons and no mark. Its text
+wraps, since a cut title would hide what was saved. *From memory* stands above the
+answer, every other line after it. **View** opens `.memory-note-dialog`, a native
+`<dialog>` with `showModal()`: the browser holds the focus, closes it with Escape and
+gives the focus back. A toast would be hidden behind it, so an error is written inside.
+
 ### Hook review
 
 Spec 32 lets a repository ship a hook. It does not run until the user approves

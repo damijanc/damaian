@@ -4471,6 +4471,122 @@ body.review-panel-resizing {
   color: var(--warn);
 }
 
+/* What Damaian saved to memory or used from it (spec 124). Its text wraps: a
+   cut title would hide what was saved. */
+.memory-line {
+  display: flex;
+  align-items: baseline;
+  gap: 4px 8px;
+  width: min(880px, 100%);
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.memory-line:focus {
+  outline: none;
+}
+
+.memory-line-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.memory-line-actions {
+  display: flex;
+  flex: none;
+}
+
+/* A note in the browser's own `dialog`. `display` is set for the open one only,
+   since a closed one must stay hidden. */
+.app-dialog.memory-note-dialog {
+  width: min(720px, calc(100vw - 32px));
+  max-height: 85vh;
+  color: var(--ink);
+  overscroll-behavior: contain;
+}
+
+.memory-note-dialog:not([open]) {
+  display: none;
+}
+
+.memory-note-dialog[open] {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.memory-note-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(31, 36, 40, 0.32);
+}
+
+.memory-note-dialog .app-dialog-title {
+  overflow-wrap: anywhere;
+}
+
+.memory-note-body {
+  overflow-y: auto;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.memory-note-version {
+  display: grid;
+  gap: 10px;
+}
+
+.memory-note-version + .memory-note-version {
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+
+.memory-note-summary,
+.memory-note-step {
+  color: var(--ink);
+}
+
+.memory-note-heading {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.memory-note-steps,
+.memory-note-questions {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding-left: 22px;
+}
+
+.memory-note-place {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.memory-note-state[data-state="changed"],
+.memory-note-state[data-state="missing"] {
+  color: var(--warn);
+}
+
+.memory-note-hands-on,
+.memory-note-date {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.memory-note-status {
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.memory-note-status:empty {
+  display: none;
+}
+
 .app-dialog-backdrop {
   position: fixed;
   z-index: 150;
@@ -7512,6 +7628,12 @@ body.worker-view #chat-model-menu {
 
 .context-path:hover {
   text-decoration: underline;
+}
+
+.memory-note-place .context-path {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .context-item-tokens {

@@ -1161,6 +1161,10 @@ pub(crate) fn turn_progress_event(progress: TurnProgress) -> Option<TurnEvent> {
         // worker's own progress sink still records the typed event.
         TurnProgress::NoteAdded { message_id } => Some(TurnEvent::Note(message_id)),
         TurnProgress::StatusRow { kind, text } => Some(TurnEvent::StatusRow { kind, text }),
+        TurnProgress::CodeNote(event) => Some(TurnEvent::CodeNote(Box::new(CodeNoteLine {
+            can_choose: event.kind == CodeNoteEventKind::Held,
+            event,
+        }))),
         TurnProgress::Paused | TurnProgress::Resumed | TurnProgress::ProtectedPaths(_) => None,
     }
 }

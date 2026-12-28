@@ -122,7 +122,7 @@ Every key, with its default, the values it accepts and what a repository may do 
 | `checkpoint_retention_days` | `90` | How long [checkpoints](#rewind) are kept | No |
 | `audit_retention_days` | `90` | How long audit records are kept | Yes |
 | `repository_map_max_tokens` | `800` | Size of the [repository map](#the-map-the-assistant-sees) | Lower only |
-| `code_memory_enabled` | `true` | Whether Damaian saves notes about how your code works and uses them later. It has no effect yet, because this is still being built. | Turn off only |
+| `code_memory_enabled` | `true` | Whether Damaian saves notes about how your code works and uses them later ([Notes about how your code works](#notes-about-how-your-code-works)) | Turn off only |
 | `memory_max_entries` | `5` | Most remembered entries recalled into one turn ([How memory reaches the model](#how-memory-reaches-the-model)) | Lower only |
 | `memory_retention_days` | `0` (no expiry) | Days after which a remembered entry expires | No |
 | `symbol_context_max_tokens` | `1600` | Size of the symbol hints added when a prompt names one ([Symbol Search and Language Servers](#symbol-search-and-language-servers)) | Lower only |
@@ -557,6 +557,10 @@ the team decided against a runtime dependency — instead of making you explain 
 again. It is a local store of short, confirmed sentences. It is not a transcript,
 a file cache, or a set of instructions.
 
+Damaian also keeps [notes about how your code works](#notes-about-how-your-code-works).
+It saves those by itself, and you can take each one back. The rest of this section
+is about the sentences.
+
 **Three scopes, and only two are on by default.**
 
 | Scope | What it means | Default |
@@ -664,6 +668,46 @@ repository text was ever involved.
 proposes user scope while the scope is off, it offers to save the memory for
 this project instead. Enabling cross-project recall stays the separate setting
 described above. A confirmation never flips it for you.
+
+### Notes about how your code works
+
+When Damaian had to read several files to learn how something works, it saves what
+it learned: a title, a short summary, the steps in order, and what is still open.
+Each step names the lines of code that show it. In a later session Damaian opens
+the note, checks each place, and reads again what has changed. A note can cover
+several repositories in one opened folder.
+
+**Damaian saves these without asking, and always shows it.** A line in the
+conversation says what happened:
+
+| Line | What you can do |
+|---|---|
+| *Saved to memory* or *Updated in memory* | **View** opens the note. **Undo** takes back this change. |
+| *From memory, 27 Dec. 1 of 4 steps had changed.* | The answer used a note. **View** opens it. |
+| *You edited this one, so I kept my new version beside it* | **View** shows both. Choose **Use new version** or **Keep mine**. |
+| *Taken back* | The change is gone. Damaian does not save the same again in this session. |
+| *Memory is full* | A repository can have 200 notes. Damaian saves no new one for it until some are deleted. |
+
+**View** shows the note as it is now, and for each place whether it is unchanged.
+Select a place to open it in Visual Studio Code.
+
+**Undo takes back only the change its line shows.** If the note has changed since,
+**Undo** does nothing and says so. When you go back to an earlier point in the
+conversation, the line goes away but the note stays.
+
+**What is not saved.** A note holds no code, only where it is. Damaian refuses a note
+that contains a detected credential, reads as an instruction, or names a file it may
+not read. If such a file is protected later, the note is no longer used or shown.
+
+**Turning it off.** Set `code_memory_enabled=false` in your user configuration, or in
+a repository's `.damaian/config.conf` for that repository only. Damaian then neither
+saves nor uses notes. Those you have stay on your Mac and work again when you
+turn it back on.
+
+**Where they are.** Each note is a text file in `<data dir>/memory/notes/`. You can edit
+its text. Damaian replaces what you wrote only when you say that the note is wrong or
+choose its new version. You can also delete the file.
+A list in Settings is not built yet.
 
 ### How memory reaches the model
 

@@ -79,6 +79,9 @@ pub(crate) enum Route {
     MemoryProposals,
     MemoryConfirm,
     MemoryDismiss,
+    CodeNote,
+    CodeNoteUndo,
+    CodeNoteResolve,
     Findings,
     FindingStatus,
     FindingsRepair,
@@ -288,6 +291,9 @@ pub(crate) const ROUTES: &[(&str, &str, Route)] = &[
     ("GET", "/api/memory-proposals", Route::MemoryProposals),
     ("POST", "/api/memory-confirm", Route::MemoryConfirm),
     ("POST", "/api/memory-dismiss", Route::MemoryDismiss),
+    ("GET", "/api/code-notes", Route::CodeNote),
+    ("POST", "/api/code-notes/undo", Route::CodeNoteUndo),
+    ("POST", "/api/code-notes/resolve", Route::CodeNoteResolve),
     ("GET", "/api/findings", Route::Findings),
     ("POST", "/api/finding-status", Route::FindingStatus),
     ("POST", "/api/findings-repair", Route::FindingsRepair),
@@ -574,6 +580,10 @@ impl Route {
             | Route::MemoryProposals
             | Route::MemoryConfirm
             | Route::MemoryDismiss
+            // Spec 124: the user reads or decides about a note. No turn runs.
+            | Route::CodeNote
+            | Route::CodeNoteUndo
+            | Route::CodeNoteResolve
             | Route::Findings
             | Route::FindingStatus
             // Builds a repair prompt; the repair itself is an ask.

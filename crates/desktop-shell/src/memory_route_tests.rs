@@ -544,3 +544,328 @@ fn there_is_no_bulk_confirmation_route_or_button() {
     assert!(!app.contains("accept all"));
     assert!(!app.contains("accept-all"));
 }
+
+// Notes about how the code works, in the conversation (spec 124, Task 5)
+
+const NOTE_TITLE: &str = "How <img src=x onerror=alert(1)> a price reaches the shop";
+
+/// One turn of a scripted model that makes `calls` one after the other.
+fn note_turn(repo: &Path, session: Option<&str>, calls: &[(&str, serde_json::Value)]) -> String {
+    let mut config = engine_for_repo(&repo.to_string_lossy()).unwrap().config;
+    config.enable_index_watcher = false;
+    config
+        .model_providers
+        .push(workspace_engine::ModelProviderConfig {
+            id: "note-tests".to_string(),
+            label: "Note tests".to_string(),
+            base_url: String::new(),
+            api_key_env: String::new(),
+            models: Vec::new(),
+            supports_native_tools: true,
+            max_output_tokens: None,
+            context_token_budget: None,
+            context_window: None,
+            provider_reports_usage: true,
+            price_per_million_input_tokens: None,
+            price_per_million_output_tokens: None,
+            price_per_million_cached_input_tokens: None,
+            supports_explicit_cache_breakpoints: false,
+            supports_image_input: None,
+            image_token_rule: None,
+        });
+    config.model_provider = "note-tests".to_string();
+    let mut engine = WorkspaceEngine::new(config);
+    engine.chat_orchestrator.enable_code_memory_for_tests();
+    let mut responses = vec![String::new(); calls.len()];
+    responses.push("Done.".to_string());
+    let mut tool_calls: Vec<Vec<workspace_engine::ToolCall>> = calls
+        .iter()
+        .enumerate()
+        .map(|(number, (name, arguments))| {
+            vec![workspace_engine::ToolCall {
+                id: format!("call_{number}"),
+                name: name.to_string(),
+                arguments_json: arguments.to_string(),
+            }]
+        })
+        .collect();
+    tool_calls.push(Vec::new());
+    let mut adapter =
+        workspace_engine::MockModelAdapter::new_sequence_with_tool_calls(responses, tool_calls);
+    engine
+        .chat_orchestrator
+        .ask_with_session(
+            repo,
+            "How does a price get to the shop?",
+            &[],
+            session,
+            &mut adapter,
+            &mut workspace_engine::TurnSink {
+                on_token: &mut |_: &str| {},
+                on_progress: &mut |_: workspace_engine::TurnProgress| {},
+                cancel: &CancelToken::new(),
+                steering: None,
+            },
+        )
+        .unwrap()
+        .session
+        .id
+}
+
+fn note_arguments(id: Option<&str>, text: &str) -> serde_json::Value {
+    let mut arguments = serde_json::json!({
+        "title": NOTE_TITLE,
+        "summary": "The shop shows what the import read.",
+        "steps": [{ "text": text, "sure": true, "path": "README.md", "lines": "1" }],
+        "open_questions": ["Who starts the import?"],
+    });
+    if let Some(id) = id {
+        arguments["id"] = serde_json::json!(id);
+    }
+    arguments
+}
+
+/// A repository, and a session in it that saved one note.
+fn saved_note(name: &str) -> (PathBuf, String, String) {
+    isolated_data_dir();
+    let repo = repo_fixture(name);
+    let session = note_turn(
+        &repo,
+        None,
+        &[
+            ("read_file", serde_json::json!({ "path": "README.md" })),
+            (
+                "save_code_note",
+                note_arguments(None, "Shows <b>the</b> price."),
+            ),
+        ],
+    );
+    let id = note_lines(&session)[0]["noteId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (repo, session, id)
+}
+
+/// The lines of a conversation as a reload gets them.
+fn note_lines(session: &str) -> Vec<serde_json::Value> {
+    let (port, token) = serve();
+    let reloaded = get(port, &token, &format!("/api/session?session_id={session}"));
+    body_json(&reloaded)["codeNotes"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn view_note(repo: &Path, session: &str, id: &str) -> String {
+    let (port, token) = serve();
+    get(
+        port,
+        &token,
+        &format!(
+            "/api/code-notes?repo={}&session_id={session}&id={id}",
+            encode(&repo.to_string_lossy())
+        ),
+    )
+}
+
+fn undo_note(session: &str, id: &str, version: &str) -> serde_json::Value {
+    let (port, token) = serve();
+    let response = post(
+        port,
+        &token,
+        "/api/code-notes/undo",
+        &[
+            ("session_id", session),
+            ("note_id", id),
+            ("version", version),
+        ],
+    );
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    body_json(&response)
+}
+
+#[test]
+fn a_reload_shows_a_saved_code_note_and_undo_removes_it() {
+    let (repo, session, id) = saved_note("note-undo");
+    let lines = note_lines(&session);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["kind"], "saved");
+    assert_eq!(lines[0]["title"], NOTE_TITLE);
+    assert_eq!(lines[0]["version"], 1);
+
+    let viewed = view_note(&repo, &session, &id);
+    assert!(viewed.starts_with("HTTP/1.1 200"), "{viewed}");
+    let viewed = body_json(&viewed);
+    // The texts come as they are. Only the page decides how to draw them.
+    assert_eq!(viewed["note"]["title"], NOTE_TITLE);
+    let step = &viewed["note"]["steps"][0];
+    assert_eq!(step["text"], "Shows <b>the</b> price.");
+    assert_eq!(step["state"], "unchanged");
+    assert_eq!(
+        (&step["file"], &step["line"]),
+        (&"README.md".into(), &1.into())
+    );
+    assert_eq!(viewed["note"]["openQuestions"][0], "Who starts the import?");
+
+    let undone = undo_note(&session, &id, "1");
+    assert_eq!(undone["outcome"], "undone", "{undone}");
+    assert_eq!(undone["line"]["kind"], "undone");
+    let lines = note_lines(&session);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["kind"], "undone");
+    assert!(view_note(&repo, &session, &id).starts_with("HTTP/1.1 404"));
+    assert_eq!(undo_note(&session, &id, "1")["outcome"], "gone");
+}
+
+#[test]
+fn undo_of_a_code_note_that_another_session_changed_changes_nothing() {
+    let (repo, session, id) = saved_note("note-late");
+    note_turn(
+        &repo,
+        None,
+        &[
+            ("read_file", serde_json::json!({ "path": "README.md" })),
+            (
+                "save_code_note",
+                note_arguments(Some(&id), "Shows the new price."),
+            ),
+        ],
+    );
+    assert_eq!(undo_note(&session, &id, "1")["outcome"], "changed_since");
+    let viewed = body_json(&view_note(&repo, &session, &id));
+    assert_eq!(viewed["note"]["version"], 2);
+    assert_eq!(viewed["note"]["steps"][0]["text"], "Shows the new price.");
+    assert_eq!(note_lines(&session)[0]["kind"], "saved");
+}
+
+#[test]
+fn a_held_code_note_waits_for_the_users_choice_also_after_a_reload() {
+    let (repo, session, id) = saved_note("note-held");
+    let file = isolated_data_dir().join(format!("memory/notes/{id}.md"));
+    let content = fs::read_to_string(&file).unwrap();
+    fs::write(
+        &file,
+        content.replacen("The shop shows", "My shop shows", 1),
+    )
+    .unwrap();
+    let update = [(
+        "save_code_note",
+        note_arguments(Some(&id), "Shows the new price."),
+    )];
+    note_turn(&repo, Some(&session), &update);
+    let held = note_lines(&session).pop().unwrap();
+    assert_eq!(
+        (&held["kind"], &held["canChoose"]),
+        (&"held".into(), &true.into())
+    );
+    let viewed = body_json(&view_note(&repo, &session, &id));
+    assert_eq!(viewed["editedByUser"], true);
+    assert_eq!(viewed["held"]["steps"][0]["text"], "Shows the new price.");
+
+    let (port, token) = serve();
+    let choose = |use_new: &str| {
+        post(
+            port,
+            &token,
+            "/api/code-notes/resolve",
+            &[
+                ("session_id", &session),
+                ("note_id", &id),
+                ("use_new", use_new),
+            ],
+        )
+    };
+    assert!(choose("maybe").starts_with("HTTP/1.1 500"));
+    let chosen = body_json(&choose("true"));
+    assert_eq!(chosen["outcome"], "updated", "{chosen}");
+    assert_eq!(chosen["line"]["kind"], "updated");
+    assert_eq!(body_json(&choose("false"))["outcome"], "changed_since");
+    let lines = note_lines(&session);
+    assert_eq!(lines[1]["canChoose"], false);
+    assert_eq!(lines[2]["kind"], "updated");
+}
+
+#[test]
+fn a_code_note_is_not_readable_from_another_project_or_when_withheld() {
+    let (repo, session, id) = saved_note("note-private");
+    let other = repo_fixture("note-other");
+    let sessions = SessionStore::new(isolated_data_dir());
+    let elsewhere = sessions
+        .create_session(&repository_id_for_root(&other), "Another project")
+        .unwrap()
+        .id;
+    // A session cannot stand for a repository that is not its own either.
+    let borrowed = view_note(&other, &session, &id);
+    assert!(borrowed.starts_with("HTTP/1.1 500"), "{borrowed}");
+    let foreign = view_note(&other, &elsewhere, &id);
+    assert!(foreign.starts_with("HTTP/1.1 404"), "{foreign}");
+    let absent = view_note(&other, &elsewhere, "n_none");
+    assert_eq!(body_json(&foreign), body_json(&absent));
+
+    // The repository's own configuration now restricts the file.
+    fs::create_dir_all(repo.join(".damaian")).unwrap();
+    fs::write(
+        repo.join(".damaian/config.conf"),
+        "restricted_patterns=README.md\n",
+    )
+    .unwrap();
+    let withheld = view_note(&repo, &session, &id);
+    assert!(withheld.starts_with("HTTP/1.1 404"), "{withheld}");
+    for response in [&borrowed, &foreign, &withheld] {
+        assert!(!response.contains("price"), "{response}");
+    }
+}
+
+#[test]
+fn the_code_note_routes_need_the_token() {
+    let (repo, session, id) = saved_note("note-token");
+    let (port, _) = serve();
+    let read = get(
+        port,
+        "wrong",
+        &format!(
+            "/api/code-notes?repo={}&session_id={session}&id={id}",
+            encode(&repo.to_string_lossy())
+        ),
+    );
+    assert!(read.starts_with("HTTP/1.1 401"), "{read}");
+    let fields = [
+        ("session_id", session.as_str()),
+        ("note_id", id.as_str()),
+        ("version", "1"),
+        ("use_new", "true"),
+    ];
+    for path in ["/api/code-notes/undo", "/api/code-notes/resolve"] {
+        let refused = post(port, "wrong", path, &fields);
+        assert!(refused.starts_with("HTTP/1.1 401"), "{refused}");
+    }
+    assert_eq!(note_lines(&session)[0]["kind"], "saved");
+}
+
+/// Titles, steps and names come from a model and a repository.
+#[test]
+fn a_code_note_is_drawn_as_text_and_never_as_markup() {
+    for name in [
+        "createMemoryLine",
+        "drawMemoryLine",
+        "takeBackMemory",
+        "chooseMemoryVersion",
+        "viewMemoryNote",
+        "memoryNoteContent",
+        "memoryNoteStep",
+    ] {
+        let function = crate::tests::app_js_function(name);
+        for markup in [
+            "innerHTML",
+            "insertAdjacentHTML",
+            "outerHTML",
+            "renderMarkdown",
+        ] {
+            assert!(!function.contains(markup), "{name} uses {markup}");
+        }
+        for word in ["finding", "code note"] {
+            assert!(!function.to_lowercase().contains(word), "{name}: {word}");
+        }
+    }
+}

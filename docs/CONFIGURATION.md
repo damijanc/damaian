@@ -214,7 +214,7 @@ See [Memory](USER_GUIDE.md#memory) and [How memory reaches the model](USER_GUIDE
 
 | Key | Default | Values | What it does | Repository may change it? |
 |---|---|---|---|---|
-| `code_memory_enabled` | `true` | `true`, `false` | Whether Damaian saves notes about how your code works and uses them later. It has no effect yet, because this is still being built. | Turn off only |
+| `code_memory_enabled` | `true` | `true`, `false` | Whether Damaian saves notes about how your code works and uses them later ([Memory](USER_GUIDE.md#notes-about-how-your-code-works)) | Turn off only |
 | `memory_user_scope_enabled` | `false` | `true`, `false` | Let memory hold facts that apply across projects | No |
 | `memory_max_entries` | `5` | 0 or more; `0` recalls nothing | Most remembered entries recalled into one turn | Lower only |
 | `memory_retention_days` | `0` (no expiry) | Days | Days after which a remembered entry expires | No |

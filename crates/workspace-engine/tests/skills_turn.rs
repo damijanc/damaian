@@ -206,7 +206,7 @@ fn a_selected_skill_is_one_context_item_and_the_selection_is_recorded() {
 
     let (system, user) = request_text(&adapter);
     assert!(
-        system.ends_with(workspace_engine::SKILL_INSTRUCTION_PARAGRAPH),
+        system.contains(workspace_engine::SKILL_INSTRUCTION_PARAGRAPH),
         "the active skill adds the prompt sentence: {system}"
     );
     assert_eq!(

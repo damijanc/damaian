@@ -1,6 +1,7 @@
 //! Spec 124: the note about how code works, its file and its store (Task 1), the
 //! places of its steps in real Git repositories (Task 2), the two tools of the
-//! model, driven by a scripted one (Task 3), and the index in the context (Task 4).
+//! model, driven by a scripted one (Task 3), the index in the context (Task 4),
+//! and what the user does with a note in the conversation (Task 5).
 //!
 //! Every test writes to folders of its own below the system's temporary folder.
 
@@ -14,13 +15,14 @@ use serde_json::{Value, json};
 use workspace_engine::hash::create_id;
 use workspace_engine::path_policy::PathPolicy;
 use workspace_engine::{
-    AgentContextReview, AuditLog, CancelToken, CodeNote, CodeNoteEvent, CodeNoteEventKind,
-    CodeNoteStore, CommandPolicy, Config, ContextCategory, ContextDecision, ContextKind,
-    GitReadCaps, GitService, LineRange, MockModelAdapter, ModelProviderConfig, ModelRequest,
-    NewNote, NoteCheck, NoteError, NotePlace, NoteRefusal, NoteRepository, NoteStep,
-    OpenRepositories, PlaceProtection, PlaceState, ProjectIdentity, ProjectIndexer,
-    ProtectionRules, RepositoryMap, SecretScanner, SessionMode, StoredNote, ToolCall, TurnProgress,
-    TurnSink, UndoOutcome, WorkerRecord, WorkspaceEngine, check_place, repository_id_for_root,
+    AgentContextReview, AuditLog, CancelToken, CodeNote, CodeNoteChoice, CodeNoteEvent,
+    CodeNoteEventKind, CodeNoteStore, CodeNoteUndo, CommandPolicy, Config, ContextCategory,
+    ContextDecision, ContextKind, GitReadCaps, GitService, LineRange, MockModelAdapter,
+    ModelProviderConfig, ModelRequest, NewNote, NoteCheck, NoteError, NotePlace, NoteRefusal,
+    NoteRepository, NoteStep, OpenRepositories, PlaceProtection, PlaceState, ProjectIdentity,
+    ProjectIndexer, ProtectionRules, RepositoryMap, SecretScanner, SessionMode, StoredNote,
+    ToolCall, TurnProgress, TurnSink, UndoOutcome, WorkerRecord, WorkspaceEngine, check_place,
+    repository_id_for_root,
 };
 
 struct Fixture {
@@ -1932,6 +1934,8 @@ struct Turn {
     /// The answer to each tool call that could be read, in order.
     answers: Vec<String>,
     requests: Vec<ModelRequest>,
+    /// What the open conversation was told about notes while the turn ran.
+    live: Vec<CodeNoteEvent>,
 }
 
 impl Turn {
@@ -2064,6 +2068,7 @@ fn turn(
     tool_calls.push(Vec::new());
     let mut adapter = MockModelAdapter::new_sequence_with_tool_calls(responses, tool_calls);
     let cancel = CancelToken::new();
+    let mut live = Vec::new();
     let result = engine
         .chat_orchestrator
         .ask_with_session(
@@ -2074,7 +2079,11 @@ fn turn(
             &mut adapter,
             &mut TurnSink {
                 on_token: &mut |_: &str| {},
-                on_progress: &mut |_: TurnProgress| {},
+                on_progress: &mut |progress: TurnProgress| {
+                    if let TurnProgress::CodeNote(event) = progress {
+                        live.push(event);
+                    }
+                },
                 cancel: &cancel,
                 steering: None,
             },
@@ -2094,6 +2103,7 @@ fn turn(
         task: result.task.id,
         answers,
         requests: adapter.requests,
+        live,
     }
 }
 
@@ -2215,6 +2225,7 @@ fn three_steps_in_three_repositories_are_saved_with_their_keys_and_hashes() {
             note_date_ms: note.checked_at_ms,
             changed: 0,
             total: 3,
+            files: Vec::new(),
         }]
     );
     // Neither a sentence of the other memory, nor its text in the audit log.
@@ -2834,30 +2845,29 @@ fn off_leaves_no_trace_in_a_request_and_refuses_both_tools() {
     let mut config = workspace.config();
     config.code_memory_enabled = false;
     let switched_off = turn(&engine_with_notes(config), &root, None, &calls);
-    // As users get it until a saved note can be seen and undone.
-    let unreleased = turn(
+    let first = format!("{:?}", switched_off.requests[0]);
+    assert!(!first.contains("code_note"), "{first}");
+    assert_says(&switched_off.answers[1], &["off"]);
+    assert_says(&switched_off.answers[2], &["off"]);
+    assert!(!switched_off.answers[2].contains(TITLE));
+    let log = workspace
+        .data_dir()
+        .join("sessions")
+        .join(format!("{}.jsonl", switched_off.session));
+    assert!(
+        !fs::read_to_string(log)
+            .unwrap()
+            .contains("file_read_recorded")
+    );
+
+    // Without a setting, users have notes.
+    let as_released = turn(
         &WorkspaceEngine::new(workspace.config()),
         &root,
         None,
-        &calls,
+        &calls[..1],
     );
-    for off in [&switched_off, &unreleased] {
-        let first = format!("{:?}", off.requests[0]);
-        assert!(!first.contains("code_note"), "{first}");
-        assert_says(&off.answers[1], &["off"]);
-        assert_says(&off.answers[2], &["off"]);
-        assert!(!off.answers[2].contains(TITLE));
-        let log = workspace
-            .data_dir()
-            .join("sessions")
-            .join(format!("{}.jsonl", off.session));
-        assert!(
-            !fs::read_to_string(log)
-                .unwrap()
-                .contains("file_read_recorded")
-        );
-    }
-    assert_eq!(switched_off.requests[0], unreleased.requests[0]);
+    assert!(format!("{:?}", as_released.requests[0]).contains("save_code_note"));
     assert_eq!(workspace.note().id, id);
 }
 
@@ -3361,4 +3371,357 @@ fn measures_a_request_with_200_notes_in_eight_repositories() {
     timed("eleven requests with notes", &mut || {
         drop(turn(&on, &root, None, &reads))
     });
+}
+
+// The conversation shows it, with Undo (Task 5)
+
+/// Changes step 2 of the note, whose file must have been read in the session.
+fn update_step(id: &str, text: &str) -> (&'static str, Value) {
+    let mut arguments = whole_path();
+    arguments["id"] = json!(id);
+    arguments["steps"] = json!([
+        { "keep": 1 },
+        new_step(text, "pricing/src/main.rs", "4-6"),
+        { "keep": 3 },
+    ]);
+    save(arguments)
+}
+
+#[test]
+fn the_open_conversation_is_told_what_the_log_keeps() {
+    let workspace = Workspace::project("live");
+    let engine = workspace.engine();
+    let first = save_whole_path(&workspace, &engine);
+    assert_eq!(first.live, events(&engine, &first.session));
+    let id = workspace.note().id;
+    let next = turn(
+        &engine,
+        &workspace.path("project"),
+        Some(&first.session),
+        &[
+            open_note(json!({ "id": id })),
+            update_step(&id, "Applies all discounts."),
+        ],
+    );
+    let kinds: Vec<_> = next.live.iter().map(|event| event.kind).collect();
+    assert_eq!(
+        kinds,
+        [CodeNoteEventKind::Used, CodeNoteEventKind::Updated],
+        "{:?}",
+        next.answers
+    );
+}
+
+#[test]
+fn undo_removes_a_new_note_and_it_is_not_saved_again_in_that_session() {
+    let workspace = Workspace::project("undo-new");
+    let engine = workspace.engine();
+    let first = save_whole_path(&workspace, &engine);
+    let note = workspace.note();
+    let chat = &engine.chat_orchestrator;
+
+    let undone = chat
+        .undo_code_note(&first.session, &note.id, note.version)
+        .unwrap();
+    assert!(matches!(undone, CodeNoteUndo::Undone(_)), "{undone:?}");
+    assert!(workspace.store().list().unwrap().is_empty());
+
+    // After a restart the line of the note says so, in its place.
+    let engine = workspace.engine();
+    let lines = engine
+        .chat_orchestrator
+        .code_note_lines(&first.session)
+        .unwrap();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].event.kind, CodeNoteEventKind::Undone);
+    assert_eq!(lines[0].event.task_id, first.task);
+    assert_eq!(lines[0].event.title, TITLE);
+
+    let mut same = whole_path();
+    same["title"] = json!("The way a price gets from the import into the shop");
+    let mut other = whole_path();
+    other["title"] = json!("Who may change a discount");
+    let root = workspace.path("project");
+    let again = turn(
+        &engine,
+        &root,
+        Some(&first.session),
+        &[save(same), save(other)],
+    );
+    assert_says(&again.answers[0], &["Not saved", "took it back"]);
+    assert_says(&again.answers[1], &["Saved"]);
+    // Another session may find it out again.
+    let elsewhere = save_whole_path(&workspace, &engine);
+    assert_says(&elsewhere.answers[3], &["Saved"]);
+}
+
+#[test]
+fn undo_brings_back_the_previous_version_and_only_a_correction_changes_it_again() {
+    let workspace = Workspace::project("undo-update");
+    let engine = workspace.engine();
+    let first = save_whole_path(&workspace, &engine);
+    let before = workspace.note();
+    let root = workspace.path("project");
+    let session = Some(first.session.as_str());
+    turn(
+        &engine,
+        &root,
+        session,
+        &[update_step(&before.id, "Applies all discounts.")],
+    );
+    assert_eq!(workspace.note().version, 2);
+
+    let engine = workspace.engine();
+    let undone = engine
+        .chat_orchestrator
+        .undo_code_note(&first.session, &before.id, 2)
+        .unwrap();
+    assert!(matches!(undone, CodeNoteUndo::Undone(_)), "{undone:?}");
+    assert_eq!(workspace.note(), before);
+    let lines = engine
+        .chat_orchestrator
+        .code_note_lines(&first.session)
+        .unwrap();
+    let kinds: Vec<_> = lines.iter().map(|line| line.event.kind).collect();
+    assert_eq!(kinds, [CodeNoteEventKind::Saved, CodeNoteEventKind::Undone]);
+
+    let again = turn(
+        &engine,
+        &root,
+        session,
+        &[
+            open_note(json!({ "id": before.id })),
+            update_step(&before.id, "Applies all discounts."),
+        ],
+    );
+    assert_says(&again.answers[1], &["Not saved", "took back"]);
+    assert_eq!(workspace.note().version, before.version);
+
+    // The user's next message can ask for it.
+    let (name, mut corrected) = update_step(&before.id, "Applies all discounts.");
+    corrected["user_corrected"] = json!(true);
+    let asked = turn(&engine, &root, session, &[(name, corrected)]);
+    assert_says(&asked.answers[0], &["Updated"]);
+}
+
+#[test]
+fn undo_does_nothing_after_another_session_changed_the_note() {
+    let workspace = Workspace::project("undo-late");
+    let engine = workspace.engine();
+    let first = save_whole_path(&workspace, &engine);
+    let id = workspace.note().id;
+    let other = turn(
+        &engine,
+        &workspace.path("project"),
+        None,
+        &[
+            open_note(json!({ "id": id })),
+            read("pricing/src/main.rs"),
+            update_step(&id, "Applies all discounts."),
+        ],
+    );
+    assert_says(&other.answers[2], &["Updated"]);
+    let current = workspace.note();
+    let chat = &engine.chat_orchestrator;
+
+    assert_eq!(
+        chat.undo_code_note(&first.session, &id, 1).unwrap(),
+        CodeNoteUndo::ChangedSince
+    );
+    assert_eq!(workspace.note(), current);
+    assert_eq!(
+        event_kinds(&engine, &first.session),
+        [CodeNoteEventKind::Saved]
+    );
+    // A session takes back only what it saved itself.
+    assert!(chat.undo_code_note(&first.session, &id, 2).is_err());
+    assert!(chat.undo_code_note("session_none", &id, 2).is_err());
+    assert_eq!(workspace.note(), current);
+
+    workspace.store().delete(&id).unwrap();
+    assert_eq!(
+        chat.undo_code_note(&first.session, &id, 1).unwrap(),
+        CodeNoteUndo::Gone
+    );
+}
+
+/// A note that the user edited, with Damaian's newer version held beside it.
+fn held_note(workspace: &Workspace, engine: &WorkspaceEngine) -> (String, Turn) {
+    let first = save_whole_path(workspace, engine);
+    let id = workspace.note().id;
+    workspace.edit_note(&id, "Applies the discounts.", "My words.");
+    let held = turn(
+        engine,
+        &workspace.path("project"),
+        Some(&first.session),
+        &[update_step(&id, "Applies all discounts.")],
+    );
+    assert_says(&held.answers[0], &["beside"]);
+    (id, held)
+}
+
+fn can_choose(engine: &WorkspaceEngine, session: &str) -> Vec<bool> {
+    let lines = engine.chat_orchestrator.code_note_lines(session).unwrap();
+    lines.iter().map(|line| line.can_choose).collect()
+}
+
+#[test]
+fn the_new_version_replaces_the_users_and_can_be_taken_back() {
+    let workspace = Workspace::project("choose-new");
+    let engine = workspace.engine();
+    let (id, held) = held_note(&workspace, &engine);
+    assert_eq!(can_choose(&engine, &held.session), [false, true]);
+    let chat = &engine.chat_orchestrator;
+
+    let CodeNoteChoice::Updated(event) = chat
+        .choose_code_note_version(&held.session, &id, true)
+        .unwrap()
+    else {
+        panic!("the new version was not used");
+    };
+    assert_eq!(workspace.note().steps[1].text, "Applies all discounts.");
+    assert_eq!(event.task_id, held.task);
+    assert_eq!(can_choose(&engine, &held.session), [false, false, false]);
+
+    chat.undo_code_note(&held.session, &id, event.version)
+        .unwrap();
+    assert_eq!(workspace.note().steps[1].text, "My words.");
+}
+
+#[test]
+fn the_users_version_stays_and_the_new_one_goes() {
+    let workspace = Workspace::project("choose-mine");
+    let engine = workspace.engine();
+    let (id, held) = held_note(&workspace, &engine);
+    let chat = &engine.chat_orchestrator;
+    let choose = || {
+        chat.choose_code_note_version(&held.session, &id, false)
+            .unwrap()
+    };
+    assert_eq!(choose(), CodeNoteChoice::Kept);
+    assert_eq!(workspace.note().steps[1].text, "My words.");
+    assert!(workspace.held().is_none());
+    assert_eq!(can_choose(&engine, &held.session), [false, false]);
+    assert_eq!(choose(), CodeNoteChoice::ChangedSince);
+    assert!(
+        chat.choose_code_note_version("session_none", &id, false)
+            .is_err()
+    );
+}
+
+/// The user chooses between the versions that their line is about.
+#[test]
+fn a_version_another_session_held_since_is_not_chosen_from_the_old_line() {
+    let workspace = Workspace::project("choose-late");
+    let engine = workspace.engine();
+    let (id, held) = held_note(&workspace, &engine);
+    let other = turn(
+        &engine,
+        &workspace.path("project"),
+        None,
+        &[
+            open_note(json!({ "id": id })),
+            read("pricing/src/main.rs"),
+            update_step(&id, "Rounds the price."),
+        ],
+    );
+    assert_says(&other.answers[2], &["beside"]);
+    assert_eq!(can_choose(&engine, &held.session), [false, false]);
+    assert_eq!(can_choose(&engine, &other.session), [false, true]);
+    let chat = &engine.chat_orchestrator;
+    assert_eq!(
+        chat.choose_code_note_version(&held.session, &id, true)
+            .unwrap(),
+        CodeNoteChoice::ChangedSince
+    );
+    assert_eq!(workspace.note().steps[1].text, "My words.");
+}
+
+#[test]
+fn a_viewed_note_gives_each_step_with_its_file_and_state() {
+    let workspace = Workspace::project("view");
+    let engine = workspace.engine();
+    let first = save_whole_path(&workspace, &engine);
+    let id = workspace.note().id;
+    // One line above moves the first place, and the third file is gone.
+    let import = workspace.path("project/import/src/main.rs");
+    let content = fs::read_to_string(&import).unwrap();
+    fs::write(&import, format!("// new\n{content}")).unwrap();
+    fs::remove_file(workspace.path("project/shop/src/main.rs")).unwrap();
+    let view = |root: &str, session: &str| {
+        engine
+            .chat_orchestrator
+            .view_code_note(&workspace.path(root), session, &id)
+            .unwrap()
+    };
+
+    let viewed = view("project", &first.session).unwrap();
+    assert_eq!(viewed.note.title, TITLE);
+    assert!(viewed.held.is_none());
+    let places: Vec<_> = viewed
+        .note
+        .steps
+        .iter()
+        .map(|step| (step.place.as_str(), step.file.as_deref(), step.line))
+        .collect();
+    assert_eq!(
+        places,
+        [
+            (
+                "import/src/main.rs, lines 11-13",
+                Some("import/src/main.rs"),
+                Some(11)
+            ),
+            (
+                "pricing/src/main.rs, lines 4-6",
+                Some("pricing/src/main.rs"),
+                Some(4)
+            ),
+            ("shop/src/main.rs, line 7", None, None),
+        ]
+    );
+    let states: Vec<_> = viewed.note.steps.iter().map(|step| step.state).collect();
+    assert_eq!(states, ["unchanged", "unchanged", "missing"]);
+
+    // A step whose repository is not open names it and opens nothing.
+    let alone = view("project/import", &first.session).unwrap();
+    assert_eq!(alone.note.steps[1].state, "not_checked");
+    assert_eq!(alone.note.steps[1].file, None);
+    assert_eq!(
+        alone.note.steps[1].place,
+        "src/main.rs in the repository pricing, lines 4-6"
+    );
+}
+
+#[test]
+fn a_note_of_another_project_or_a_withheld_one_cannot_be_viewed() {
+    let workspace = Workspace::project("view-withheld");
+    workspace.repository("elsewhere");
+    let engine = workspace.engine();
+    let first = save_whole_path(&workspace, &engine);
+    let id = workspace.note().id;
+    let root = workspace.path("project");
+    let view = |engine: &WorkspaceEngine, root: &Path, id: &str| {
+        engine
+            .chat_orchestrator
+            .view_code_note(root, &first.session, id)
+            .unwrap()
+    };
+    assert!(view(&engine, &root, &id).is_some());
+    assert!(view(&engine, &workspace.path("elsewhere"), &id).is_none());
+    assert!(view(&engine, &root, "../../config").is_none());
+    assert!(view(&engine, &root, "n_none").is_none());
+
+    // The user may still take back what they cannot open any more.
+    let mut config = workspace.config();
+    config
+        .restricted_patterns
+        .push("pricing/src/main.rs".to_string());
+    let restricted = engine_with_notes(config);
+    assert!(view(&restricted, &root, &id).is_none());
+    restricted
+        .chat_orchestrator
+        .undo_code_note(&first.session, &id, 1)
+        .unwrap();
+    assert!(workspace.store().list().unwrap().is_empty());
 }

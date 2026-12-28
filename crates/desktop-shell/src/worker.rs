@@ -1597,11 +1597,12 @@ impl ProgressSink<'_> {
             }
             // The session is the worker's own, and diagnostics are in the
             // session log; neither is a board column.
-            // A status row is in the session log too.
+            // A status row and what happened to a note are in the session log too.
             TurnProgress::Session(_)
             | TurnProgress::WebDiagnostic(_)
             | TurnProgress::Context(_)
-            | TurnProgress::StatusRow { .. } => {}
+            | TurnProgress::StatusRow { .. }
+            | TurnProgress::CodeNote(_) => {}
         }
     }
 }

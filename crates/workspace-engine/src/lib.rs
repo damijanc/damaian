@@ -107,11 +107,12 @@ pub use chat::{
     AgentCheckBatch, AgentCommandProposal, AgentContextReview, AgentFallbackProposal,
     AgentFetchProposal, AgentPatchProposal, AgentPlanProposal, AgentPullRequestProposal,
     AgentQuestionProposal, AgentRoundBudgetProposal, BUILD_CHECK_CARD_TITLE, ChatOrchestrator,
-    ChatTurnOptions, ChatTurnResult, CheckBatchHeading, ContextDecision, FetchComponentFlag,
-    FetchDecision, McpTokenResolver, MemoryDisplayEntry, PausedTurns, PendingFetchCall, PhaseKind,
-    PlanRevisionCheck, PlanRevisionStep, PlanWorkerPrompt, PullRequestProposalOutcome,
-    ResumeDecisionOptions, RoundBudgetDecision, RoundBudgetPause, TurnPhase, TurnProgress,
-    TurnSink, load_pull_request_proposal,
+    ChatTurnOptions, ChatTurnResult, CheckBatchHeading, CodeNoteChoice, CodeNoteContent,
+    CodeNoteLine, CodeNoteStepView, CodeNoteUndo, CodeNoteView, ContextDecision,
+    FetchComponentFlag, FetchDecision, McpTokenResolver, MemoryDisplayEntry, PausedTurns,
+    PendingFetchCall, PhaseKind, PlanRevisionCheck, PlanRevisionStep, PlanWorkerPrompt,
+    PullRequestProposalOutcome, ResumeDecisionOptions, RoundBudgetDecision, RoundBudgetPause,
+    TurnPhase, TurnProgress, TurnSink, load_pull_request_proposal,
 };
 pub use chat_commands::{
     ChatCommandRun, ChatCommandState, Playable, STORED_OUTPUT_CHARS, playable, runs_for_turn,
@@ -365,7 +366,7 @@ pub use session::{
     TaskUsage, TurnNotes, TurnNotice, USER_ORIGIN, WorkerRecord, WorkerReturn,
     validate_plan_approval,
 };
-pub use session::{CodeNoteEvent, CodeNoteEventKind, SetupQuestion};
+pub use session::{CodeNoteEvent, CodeNoteEventKind, CodeNoteFile, SetupQuestion};
 pub use skills::{
     ALLOWED_TOOLS_NOTE, DeclaredNeedNotice, DeclaredNeeds, InvalidSkill, MemoryNeed, NetworkNeed,
     SKILL_BUNDLED_FILE_MAX_BYTES, SKILL_CATALOGUE_DESCRIPTION_MAX_CHARS, SKILL_CATALOGUE_INTRO,

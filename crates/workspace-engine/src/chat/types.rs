@@ -269,6 +269,9 @@ pub enum TurnProgress {
         kind: String,
         text: String,
     },
+    /// What just happened to a note about the code (spec 124), so an open
+    /// conversation shows its line now. The same event is in the session log.
+    CodeNote(crate::session::CodeNoteEvent),
 }
 
 /// The per-turn side channel: where answer tokens go, where progress goes, and

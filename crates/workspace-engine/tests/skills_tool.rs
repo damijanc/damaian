@@ -973,7 +973,7 @@ fn a_model_loaded_skill_is_the_context_item_on_a_later_turn_of_the_task() {
         .map(|message| message.content.clone())
         .unwrap();
     assert!(
-        system.ends_with(workspace_engine::SKILL_INSTRUCTION_PARAGRAPH),
+        system.contains(workspace_engine::SKILL_INSTRUCTION_PARAGRAPH),
         "{system}"
     );
     assert!(

@@ -38,9 +38,9 @@ pub const NOTE_SUMMARY_MAX_CHARS: usize = 500;
 pub const NOTE_STEP_MAX_CHARS: usize = 300;
 pub const NOTE_MAX_STEPS: usize = 20;
 pub const NOTE_MAX_OPEN_QUESTIONS: usize = 5;
-/// Notes are off for users until a saved one can be seen and undone (spec 124
-/// Task 5). Tests turn them on.
-pub(crate) const CODE_MEMORY_RELEASED: bool = false;
+/// Whether users have notes about the code. On since a saved one can be seen and
+/// undone (spec 124 Task 5); the user's switch is `code_memory_enabled`.
+pub(crate) const CODE_MEMORY_RELEASED: bool = true;
 /// The most lines one place may name.
 pub const NOTE_PLACE_MAX_LINES: usize = 40;
 pub const NOTES_PER_REPOSITORY: usize = 200;

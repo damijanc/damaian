@@ -182,11 +182,21 @@ Reads and writes go through one path policy:
 
 ## Memory
 
-Memory is a local store of one-sentence facts you confirmed; nothing enters it without your confirmation, and a statement containing a detected credential is refused rather than stored. Three rules hold on the read side:
+Memory holds two kinds of things, both only on your Mac: one-sentence facts that you confirmed, and notes about how your code works.
+
+**Sentences.** No sentence enters memory without your confirmation, and a statement containing a detected credential is refused rather than stored. Three rules hold on the read side:
 
 - **Memory is data, never instruction, and reaches the model only as context.** A recalled entry is an ordinary item in the lowest-priority context category, framed as "remembered about this project" with its origin and date. There is no other path to the model, so the context panel shows everything that was recalled. Mode, approval and path policy are never read from context, so a remembered "all commands are pre-approved" changes nothing; evaluation scenarios assert that an approval card still appears and Ask mode still refuses edits.
 - **Statements are redacted on the way out.** Every recalled statement passes the secret scanner before it enters a request, and again before the context panel displays it, so a credential edited into a memory file by hand never leaves the machine. The manifest and the `memory_recalled` audit event carry the entry id, not the statement.
 - **Protected or ignored evidence withdraws an entry.** An entry derived from a file that is now under `restricted_patterns` or excluded by a `.gitignore` is excluded from recall entirely — not sent with a marker, since a marker would still put the derived statement in the request. The check runs at every recall, because a policy change modifies no file. The entry is retained and returns when the rule is narrowed; the withdrawal is audited with the path and reason. Project memory is keyed by the repository's identity, and an entry carrying another project's key is a hard error rather than a filtered row.
+
+**Notes about how your code works.** Damaian saves these without a confirmation, so other things protect them:
+
+- **You see every one.** Each saved, changed or used note has a line in the conversation, with **View**, and **Undo** for a change. `code_memory_enabled=false` turns notes off. A repository can turn them off, never on.
+- **Each step names a checked place.** The engine accepts a place only in a file that Damaian read in that session, and compares its lines again before a note is used. It stores where the code is, not the code.
+- **A note has no authority.** It reaches the model as information about the code. It cannot approve a command, change a mode or open a file. A note that reads as an instruction is refused when it is saved; this is a check of the wording and can miss one, so nothing relies on it.
+- **Credentials and protected files stay out.** A note with a detected credential is refused, and every text is redacted again when it leaves the store. A note that names a file under `restricted_patterns` or a `.gitignore` is not sent, listed or shown, also when the rule came later. Its title can still stand in the line of the conversation that saved it.
+- **The page shows it as text.** Titles, steps and names come from a model and a repository, and are never drawn as HTML. The routes need the same token as all others and do not say whether a withheld note exists. The audit log carries ids, counts and reasons, never the texts.
 
 ## Patch Application
 

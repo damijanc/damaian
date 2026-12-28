@@ -6704,6 +6704,18 @@ pub struct CodeNoteEvent {
     pub changed: usize,
     /// Its steps, or for [`CodeNoteEventKind::LimitReached`] the limit.
     pub total: usize,
+    /// Only for [`CodeNoteEventKind::Undone`]: the files of the note, by which the
+    /// same subject is recognised and not saved again in this session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<CodeNoteFile>,
+}
+
+/// A file that a note names, from the top level of its repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeNoteFile {
+    pub repository: crate::code_notes::NoteRepository,
+    pub path: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

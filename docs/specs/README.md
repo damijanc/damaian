@@ -307,9 +307,10 @@ gate that proves the sequence works as one system (Done, 2026-11-09).
 - **In progress:** [#124](124_code_memory/proposal.md) (a memory for how
   the code works), approved on 2026-12-27 and started on 2026-12-28, eight tasks.
   Tasks 1 (the note and its store), 2 (its places in the code), 3 (the model
-  saves and opens notes) and 4 (the index in the context) are Done; Task 5 is next.
-  It edits `app.js`. Notes stay off for users until Task 5. #122 Tasks 7
-  to 11 run beside it.
+  saves and opens notes), 4 (the index in the context) and 5 (the lines in the
+  conversation, with Undo) are Done. Since Task 5 users have notes. Task 6 is next:
+  the trial on a real workspace, which needs the owner. Task 7 edits `app.js`. #122
+  Tasks 7 to 11 run beside it.
 - **Done:** [#121](121_popular_skills/proposal.md) popular skills (specified and
   started 2026-12-24 as a five-task folder spec at the owner's request) finished on
   2026-12-27, after each of the five skills was used on a real task with a live
@@ -1114,7 +1115,7 @@ is ready.
 | 121 | [121_popular_skills/](121_popular_skills/proposal.md) | **Done 2026-12-27** (specified and started 2026-12-24 as a folder spec; all five tasks in [tasks.md](121_popular_skills/tasks.md) are Done; decisions in [context.md](121_popular_skills/context.md)). Phase 4 WP7. Five skills ship with Damaian in a **Popular skills** list, off until the user reads one and turns it on. That makes the user's own copy, theirs to change; app updates never touch it, but offer a newer version. Two are adapted from Superpowers and one from Modern Web Guidance, with their licences and without Node.js or downloads |
 | 122 | [122_project_setup/](122_project_setup/proposal.md) | **In progress** (specified, approved by the owner and started 2026-12-27; eleven tasks in [tasks.md](122_project_setup/tasks.md), Tasks 1 to 6 Done; what was measured and the decisions are in [context.md](122_project_setup/context.md)). First of six parts that make Damaian usable on other people's projects, newcomers first. Damaian collects what a project declares about how it is installed, started and checked, the model combines it, and each command shows its source. Covers mixed languages, checks that run in Docker, and a folder holding several repositories as one project. |
 | 123 | [123_run_commands_from_chat/](123_run_commands_from_chat/proposal.md) | **Done 2026-12-28** (specified, approved by the owner and started 2026-12-27; all five tasks in [tasks.md](123_run_commands_from_chat/tasks.md); the full seven-check gate passed in CI on 2026-12-28). A play button on the commands Damaian hands to the user, such as a push or a full test suite, which the model marks. It runs in the open terminal with no time limit, its output appears under the command, and a button opens the terminal there. Built before #122, which uses it for full test suites. |
-| 124 | [124_code_memory/](124_code_memory/proposal.md) | **In progress** (specified and approved 2026-12-27, started 2026-12-28; eight tasks in [tasks.md](124_code_memory/tasks.md), Tasks 1 to 4 Done). Damaian remembers how something works, also across several repositories: ordered steps, each with its place in the code. It saves these notes without asking, shows a line with **Undo**, and checks each place before relying on it. Needs #122 Task 1, which finds the repositories in an opened folder. |
+| 124 | [124_code_memory/](124_code_memory/proposal.md) | **In progress** (specified and approved 2026-12-27, started 2026-12-28; eight tasks in [tasks.md](124_code_memory/tasks.md), Tasks 1 to 5 Done). Damaian remembers how something works, also across several repositories: ordered steps, each with its place in the code. It saves these notes without asking, shows a line with **Undo**, and checks each place before relying on it. Needs #122 Task 1, which finds the repositories in an opened folder. |
 
 **Ordering exception.** Numbers are assigned in creation order, so build order
 can differ from number order. #34 was built ahead of #14–#33:

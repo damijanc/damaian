@@ -18963,6 +18963,328 @@ function renderPatchLines(patches, patchRepo) {
   }
 }
 
+// Memory lines (spec 124 §5.6): what Damaian saved about how the code works,
+// what it changed and what it used, each with what the user can do about it.
+// Titles, steps and names come from a model and a repository, so everything
+// here is set as text.
+
+function memoryDate(ms) {
+  const date = new Date(Number(ms));
+  const thisYear = date.getFullYear() === new Date().getFullYear();
+  return date.toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    ...(thisYear ? {} : { year: "numeric" }),
+  });
+}
+
+function memoryLineText(event) {
+  switch (event.kind) {
+    case "saved":
+      return `Saved to memory: ${event.title}`;
+    case "updated":
+      return `Updated in memory: ${event.title}`;
+    case "held":
+      return `You edited this one, so I kept my new version beside it: ${event.title}`;
+    case "used": {
+      const steps = event.total === 1 ? "step" : "steps";
+      const changed = event.changed
+        ? ` ${event.changed} of ${event.total} ${steps} had changed.`
+        : "";
+      return `From memory, ${memoryDate(event.noteDateMs)}.${changed}`;
+    }
+    case "undone":
+      return `Taken back: ${event.title}`;
+    case "limit_reached":
+      return `Memory is full for ${event.title}.`;
+    default:
+      return "";
+  }
+}
+
+// Two lines with one key say the same thing. A note opened twice in a turn is
+// one use of it.
+function memoryLineKey(event) {
+  return event.kind === "used"
+    ? `used ${event.taskId} ${event.noteId}`
+    : [event.kind, event.taskId, event.noteId, event.version, event.noteDateMs].join(" ");
+}
+
+function createMemoryLine(event, sessionId) {
+  const element = document.createElement("div");
+  element.className = "memory-line";
+  // Focus goes here when a pressed button leaves the line.
+  element.tabIndex = -1;
+  const line = { element, sessionId, event, busy: false };
+  drawMemoryLine(line);
+  return line;
+}
+
+// `note` is what an action came to, after the line's own text.
+function drawMemoryLine(line, note = "", { gone = false } = {}) {
+  const { element, event } = line;
+  const hadFocus = element.contains(document.activeElement);
+  element.dataset.kind = event.kind;
+  element.dataset.noteId = event.noteId;
+  element.dataset.key = memoryLineKey(event);
+  const text = document.createElement("span");
+  text.className = "memory-line-text";
+  const said = memoryLineText(event);
+  text.textContent = note ? `${said}${said.endsWith(".") ? "" : "."} ${note}` : said;
+  const actions = document.createElement("span");
+  actions.className = "memory-line-actions";
+  const add = (label, run) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn-sm btn-quiet";
+    button.textContent = label;
+    // `disabled` would take the keyboard focus from the button, and the dialog
+    // could not give it back.
+    button.addEventListener("click", async () => {
+      if (line.busy) return;
+      line.busy = true;
+      try {
+        await run();
+      } catch (error) {
+        toast(error.message);
+      } finally {
+        line.busy = false;
+      }
+    });
+    actions.append(button);
+    return button;
+  };
+  if (!gone && ["saved", "updated", "held", "used"].includes(event.kind)) {
+    const view = add("View", () => viewMemoryNote(line));
+    // The line of a use does not name what was used.
+    if (event.kind === "used") view.setAttribute("aria-label", `View: ${event.title}`);
+  }
+  if (!note && ["saved", "updated"].includes(event.kind)) add("Undo", () => takeBackMemory(line));
+  if (event.canChoose) {
+    add("Use new version", () => chooseMemoryVersion(line, true));
+    add("Keep mine", () => chooseMemoryVersion(line, false));
+  }
+  element.replaceChildren(text, ...(actions.childElementCount ? [actions] : []));
+  if (hadFocus) element.focus({ preventScroll: true });
+}
+
+const MEMORY_CHANGED_SINCE = "It has changed since. Open it to see the current version.";
+
+async function takeBackMemory(line) {
+  const { event, sessionId } = line;
+  const { outcome, line: undone } = await api(
+    "/api/code-notes/undo",
+    form({ session_id: sessionId, note_id: event.noteId, version: event.version }),
+  );
+  if (outcome === "undone") {
+    line.event = undone;
+    drawMemoryLine(line);
+  } else if (outcome === "changed_since") {
+    drawMemoryLine(line, MEMORY_CHANGED_SINCE);
+  } else if (outcome === "too_old") {
+    drawMemoryLine(line, "The version before it is not kept any more.");
+  } else {
+    drawMemoryLine(line, "It is not in memory any more.", { gone: true });
+  }
+}
+
+async function chooseMemoryVersion(line, useNew) {
+  const { event, sessionId } = line;
+  const { outcome, line: updated } = await api(
+    "/api/code-notes/resolve",
+    form({ session_id: sessionId, note_id: event.noteId, use_new: useNew }),
+  );
+  event.canChoose = false;
+  if (outcome === "kept") {
+    drawMemoryLine(line, "I kept yours.");
+  } else if (outcome === "updated") {
+    drawMemoryLine(line);
+    line.element.after(createMemoryLine(updated, sessionId).element);
+  } else {
+    drawMemoryLine(line, MEMORY_CHANGED_SINCE);
+  }
+}
+
+// What was used stands above the answer that used it. What was saved follows
+// the answer, after the lines that are there already.
+function placeMemoryLine(element, kind, answer) {
+  if (!answer) {
+    $("chat-log").append(element);
+    return;
+  }
+  if (kind === "used") {
+    answer.before(element);
+    return;
+  }
+  let last = answer;
+  while (last.nextElementSibling?.matches(".memory-line, .review-line")) {
+    last = last.nextElementSibling;
+  }
+  last.after(element);
+}
+
+function hasMemoryLine(event) {
+  const key = memoryLineKey(event);
+  return [...$("chat-log").querySelectorAll(".memory-line")].some(
+    (element) => element.dataset.key === key,
+  );
+}
+
+// The lines of `/api/session`, each at the answer of its turn.
+function renderMemoryLines(events, sessionId) {
+  const answers = [...$("chat-log").querySelectorAll(".message.assistant")];
+  for (const event of events || []) {
+    if (hasMemoryLine(event)) continue;
+    const answer = answers.findLast((entry) => entry.dataset.taskId === event.taskId);
+    placeMemoryLine(createMemoryLine(event, sessionId).element, event.kind, answer);
+  }
+}
+
+// One line while the turn works (`code_note` in its stream).
+function insertLiveMemoryLine(event, sessionId) {
+  if (hasMemoryLine(event)) return;
+  const log = $("chat-log");
+  if (event.kind === "held") {
+    // Only the newest version waits, so an older line has no choice left.
+    for (const element of log.querySelectorAll('.memory-line[data-kind="held"]')) {
+      if (element.dataset.noteId !== event.noteId) continue;
+      const [view] = element.querySelectorAll("button");
+      element.querySelector(".memory-line-actions")?.replaceChildren(view);
+    }
+  }
+  const answer = [...log.querySelectorAll(":scope > .message.assistant:not(.status)")].at(-1);
+  placeMemoryLine(createMemoryLine(event, sessionId).element, event.kind, answer);
+  log.scrollTop = log.scrollHeight;
+}
+
+const MEMORY_PLACE_STATES = {
+  unchanged: "unchanged",
+  changed: "changed since",
+  missing: "not there any more",
+  not_checked: "not checked",
+  not_checked_yet: "not checked yet",
+};
+
+// One note in a dialog of the browser's own: it holds the focus, closes with
+// Escape and gives the focus back.
+async function viewMemoryNote(line) {
+  const noteRepo = patchRepoFor(line.sessionId) || repo();
+  const query = new URLSearchParams({
+    repo: noteRepo,
+    session_id: line.sessionId,
+    id: line.event.noteId,
+  });
+  const { note, editedByUser, held } = await api(`/api/code-notes?${query}`);
+  // The user went elsewhere while it was read.
+  if (!line.element.isConnected) return;
+  const dialog = document.createElement("dialog");
+  dialog.className = "app-dialog memory-note-dialog";
+  dialog.setAttribute("aria-labelledby", "memory-note-title");
+  dialog.setAttribute("closedby", "any");
+  const title = document.createElement("h1");
+  title.id = "memory-note-title";
+  title.className = "app-dialog-title";
+  title.textContent = note.title;
+  const body = document.createElement("div");
+  body.className = "memory-note-body";
+  body.tabIndex = 0;
+  body.setAttribute("role", "region");
+  body.setAttribute("aria-labelledby", "memory-note-title");
+  const status = document.createElement("p");
+  status.className = "memory-note-status";
+  status.setAttribute("role", "status");
+  // A toast would be behind the dialog, so what went wrong is said inside it.
+  const openPlace = async (step) => {
+    status.textContent = "";
+    try {
+      await api(
+        "/api/open-vscode-file",
+        form({ repo: noteRepo, path: step.file, line: step.line ? String(step.line) : "" }),
+      );
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  };
+  body.append(memoryNoteContent(note, held || editedByUser ? "Your version" : "", openPlace));
+  if (held) body.append(memoryNoteContent(held, "My new version", openPlace));
+  const actions = document.createElement("div");
+  actions.className = "app-dialog-actions";
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "app-dialog-btn";
+  close.autofocus = true;
+  close.textContent = "Close";
+  close.addEventListener("click", () => dialog.close());
+  actions.append(close);
+  dialog.append(title, body, status, actions);
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function memoryNoteContent(note, heading, openPlace) {
+  const section = document.createElement("section");
+  section.className = "memory-note-version";
+  const addText = (tag, className, text) => {
+    const element = document.createElement(tag);
+    element.className = className;
+    element.textContent = text;
+    section.append(element);
+    return element;
+  };
+  if (heading) addText("h2", "memory-note-heading", heading);
+  addText("p", "memory-note-summary", note.summary);
+  const steps = document.createElement("ol");
+  steps.className = "memory-note-steps";
+  steps.append(...note.steps.map((step) => memoryNoteStep(step, openPlace)));
+  section.append(steps);
+  if (note.openQuestions.length) {
+    addText(heading ? "h3" : "h2", "memory-note-heading", "Open questions");
+    const questions = document.createElement("ul");
+    questions.className = "memory-note-questions";
+    for (const question of note.openQuestions) {
+      const item = document.createElement("li");
+      item.textContent = question;
+      questions.append(item);
+    }
+    section.append(questions);
+  }
+  const branch = note.branch ? ` on ${note.branch}` : "";
+  addText("p", "memory-note-date", `Last checked ${memoryDate(note.checkedAtMs)}${branch}.`);
+  return section;
+}
+
+function memoryNoteStep(step, openPlace) {
+  const item = document.createElement("li");
+  const text = document.createElement("p");
+  text.className = "memory-note-step";
+  text.textContent = step.sure ? step.text : `${step.text} (not sure)`;
+  item.append(text);
+  if (step.handsOn) {
+    const handsOn = document.createElement("p");
+    handsOn.className = "memory-note-hands-on";
+    handsOn.textContent = `Hands on: ${step.handsOn}`;
+    item.append(handsOn);
+  }
+  const where = document.createElement("p");
+  where.className = "memory-note-place";
+  const place = document.createElement(step.file ? "button" : "span");
+  place.textContent = step.place;
+  if (step.file) {
+    place.type = "button";
+    place.className = "context-path";
+    place.title = `${step.file} — open in Visual Studio Code`;
+    place.addEventListener("click", () => void openPlace(step));
+  }
+  const state = document.createElement("span");
+  state.className = "memory-note-state";
+  state.dataset.state = step.state;
+  state.textContent = MEMORY_PLACE_STATES[step.state] || "";
+  where.append(place, state);
+  item.append(where);
+  return item;
+}
+
 // The review panel (spec 120): code changes are reviewed beside the
 // conversation, one patch at a time. The panel shows a review and decides
 // nothing; hiding it, closing it or showing another leaves the patch as it is.
@@ -20651,6 +20973,7 @@ async function loadSession(sessionId) {
   // files are in its own checkout, and that is where a rollback writes.
   openSessionPatches = payload.patches || [];
   renderPatchLines(openSessionPatches, patchRepoFor(currentSessionId));
+  renderMemoryLines(payload.codeNotes, currentSessionId);
   // Spec 100: a completed worker's durable result follows the conversation it
   // belongs to, with its own explicit continuation.
   renderWorkerResultCards(payload.workerReturns);
@@ -21117,6 +21440,9 @@ async function processSseEvent(raw, handlers, turn = null) {
   if (event === "note" && turn) deliverTurnNote(turn, payload);
   if (event === "status_row" && turn?.sessionId && turn.sessionId === currentSessionId) {
     insertLiveStatusRow(payload);
+  }
+  if (event === "code_note" && turn?.sessionId && turn.sessionId === currentSessionId) {
+    insertLiveMemoryLine(payload, turn.sessionId);
   }
   if (event === "notes_returned" && turn) turn.returned = payload.notes || [];
   if (event === "done" && turn) turn.outcome = payload.cancelled ? "stopped" : "completed";
@@ -22332,7 +22658,8 @@ $("ask-btn").addEventListener("click", () => {
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || !composerStopTarget()) return;
   // Escape already closes dialogs and popovers; those keep priority.
-  if (document.querySelector(".app-dialog-backdrop, .model-popover:not([hidden])")) return;
+  if (document.querySelector(".app-dialog-backdrop, dialog[open], .model-popover:not([hidden])"))
+    return;
   stopFromComposer();
 });
 

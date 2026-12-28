@@ -683,7 +683,8 @@ fn preparation_is_deterministic() {
 /// The window for tests that need the turn to reach a pausing tool after a
 /// compacted read. The smallest provable request (system prompt plus every
 /// tool definition) was within 27 tokens of 10,000, so adding one tool
-/// (`propose_pull_request`) made these turns end "cannot fit" instead. The
+/// (`propose_pull_request`) made these turns end "cannot fit" instead, and the
+/// two tools for notes about the code did it to one more. The
 /// huge read is ~55k tokens, so it is still compacted at this size.
 const PAUSE_TEST_WINDOW: u32 = 12_000;
 
@@ -710,7 +711,7 @@ fn a_threshold_crossing_attempt_is_durable_content_safe_and_leaves_the_transcrip
     let repo = temp_repo("durable");
     let secret = "sk-abcdefghijklmnopqrstuvwxyz012345";
     huge_file(&repo, "big.txt", secret);
-    let engine = engine(&repo, Some(10_000), 100);
+    let engine = engine(&repo, Some(PAUSE_TEST_WINDOW), 100);
     let mut adapter = MockModelAdapter::new_sequence_with_tool_calls(
         vec!["Done.".to_string(), "Done.".to_string()],
         vec![vec![read_call("c1", "big.txt")], Vec::new()],

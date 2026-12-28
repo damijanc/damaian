@@ -8,8 +8,9 @@
 use super::*;
 use crate::code_notes::{
     CodeNote, CodeNoteStore, NOTE_TITLE_MAX_CHARS, NOTES_PER_REPOSITORY, NewNote, NoteCheck,
-    NoteError, NotePlace, NoteRefusal, NoteStep, OpenRepositories, PlaceState, ProtectionRules,
-    StoredNote, check_place, check_place_again, is_same_repository, one_line, repositories,
+    NoteError, NotePlace, NoteRefusal, NoteRepository, NoteStep, OpenRepositories, PlaceState,
+    ProtectionRules, StoredNote, check_place, check_place_again, is_same_repository, one_line,
+    repositories,
 };
 use crate::context_manager::{ContextKind, TokenEstimate};
 use crate::external_reference::utc_date;
@@ -175,18 +176,18 @@ fn line_range(value: &serde_json::Value) -> Option<LineRange> {
 
 /// The notes one request may use. It holds the open repositories, which can
 /// change, so it is made anew for each request.
-struct NotesHere {
+pub(super) struct NotesHere {
     store: CodeNoteStore,
-    repositories: OpenRepositories,
+    pub(super) repositories: OpenRepositories,
     root: PathBuf,
     ignore_patterns: Vec<String>,
     restriction: Option<Vec<String>>,
 }
 
-struct UsableNote {
-    note: CodeNote,
-    edited_by_user: bool,
-    held: Option<CodeNote>,
+pub(super) struct UsableNote {
+    pub(super) note: CodeNote,
+    pub(super) edited_by_user: bool,
+    pub(super) held: Option<CodeNote>,
 }
 
 impl NotesHere {
@@ -220,7 +221,7 @@ impl NotesHere {
         })
     }
 
-    fn get(&self, id: &str) -> Answer<UsableNote> {
+    pub(super) fn get(&self, id: &str) -> Answer<UsableNote> {
         let stored = self.store.get(id).map_err(|error| error.to_string())?;
         stored
             .and_then(|stored| self.usable(stored))
@@ -235,35 +236,43 @@ impl NotesHere {
             .collect())
     }
 
+    /// The file of a place, from the opened folder. The file may be gone.
+    pub(super) fn path_in_folder(&self, place: &NotePlace) -> Option<String> {
+        let file = self.repositories.locate(place)?;
+        Some(file.strip_prefix(&self.root).ok()?.display().to_string())
+    }
+
+    /// The first and the last line, where they are now if that is known.
+    pub(super) fn lines_now(place: &NotePlace, state: PlaceState) -> (u32, u32) {
+        match (state, place) {
+            (PlaceState::Unchanged { start, end }, _) => (start, end),
+            (_, NotePlace::Lines { start, end, .. }) => (*start, *end),
+            (_, NotePlace::Outside { .. }) => (0, 0),
+        }
+    }
+
     /// Where a place is, for a reader in the opened folder.
-    fn describe(&self, place: &NotePlace, state: PlaceState) -> String {
-        let NotePlace::Lines {
-            repository,
-            path,
-            start,
-            end,
-            ..
-        } = place
-        else {
-            let NotePlace::Outside { described } = place else {
-                unreachable!("a place has lines or is outside")
-            };
-            return format!("Outside the opened folder: {described}. Not checked.");
-        };
-        let (start, end) = match state {
-            PlaceState::Unchanged { start, end } => (start, end),
-            _ => (*start, *end),
+    pub(super) fn name_place(&self, place: &NotePlace, state: PlaceState) -> String {
+        let (repository, path) = match place {
+            NotePlace::Outside { described } => return described.clone(),
+            NotePlace::Lines {
+                repository, path, ..
+            } => (repository, path),
         };
         let shown = self
-            .repositories
-            .locate(place)
-            .and_then(|file| Some(file.strip_prefix(&self.root).ok()?.display().to_string()))
+            .path_in_folder(place)
             .unwrap_or_else(|| format!("{path} in the repository {}", repository.name));
-        let lines = if start == end {
-            format!("line {start}")
-        } else {
-            format!("lines {start}-{end}")
-        };
+        match Self::lines_now(place, state) {
+            (start, end) if start == end => format!("{shown}, line {start}"),
+            (start, end) => format!("{shown}, lines {start}-{end}"),
+        }
+    }
+
+    fn describe(&self, place: &NotePlace, state: PlaceState) -> String {
+        let named = self.name_place(place, state);
+        if matches!(place, NotePlace::Outside { .. }) {
+            return format!("Outside the opened folder: {named}. Not checked.");
+        }
         let state = match state {
             PlaceState::Unchanged { .. } => "Unchanged.".to_string(),
             PlaceState::Changed => format!("Changed. {READ_AGAIN}"),
@@ -271,7 +280,7 @@ impl NotesHere {
             PlaceState::NotChecked => "Not checked: its repository is not open.".to_string(),
             PlaceState::NotCheckedYet => "Not checked yet.".to_string(),
         };
-        format!("{shown}, {lines}. {state}")
+        format!("{named}. {state}")
     }
 
     fn render_step(&self, step: &NoteStep, state: PlaceState) -> String {
@@ -320,56 +329,54 @@ impl UsableNote {
         if held.steps.len() == self.note.steps.len() {
             return held.steps.get(index).filter(is_new);
         }
-        held.steps
-            .iter()
-            .filter(is_new)
-            .find(|newer| is_same_file(&newer.place, &step.place))
+        held.steps.iter().filter(is_new).find(|newer| {
+            match (file_of(&newer.place), file_of(&step.place)) {
+                (Some(newer), Some(step)) => is_same_file(newer, step),
+                _ => false,
+            }
+        })
     }
 }
 
-fn is_same_file(one: &NotePlace, other: &NotePlace) -> bool {
-    match (one, other) {
-        (
-            NotePlace::Lines {
-                repository: one,
-                path: one_path,
-                ..
-            },
-            NotePlace::Lines {
-                repository: other,
-                path: other_path,
-                ..
-            },
-        ) => one_path == other_path && is_same_repository(one, other),
-        _ => false,
+/// A file of a note: its repository, and the path from the top level of that.
+type NoteFile<'a> = (&'a NoteRepository, &'a str);
+
+fn file_of(place: &NotePlace) -> Option<NoteFile<'_>> {
+    match place {
+        NotePlace::Lines {
+            repository, path, ..
+        } => Some((repository, path)),
+        NotePlace::Outside { .. } => None,
     }
+}
+
+fn is_same_file(one: NoteFile<'_>, other: NoteFile<'_>) -> bool {
+    one.1 == other.1 && is_same_repository(one.0, other.0)
 }
 
 /// D16: the titles share at least 60 % of their words, and the notes at least
 /// half of the files of the one with fewer. Words such as "how" and "the" are
 /// left out, since nearly every title has them.
-fn is_same_subject(title: &str, steps: &[NoteStep], note: &CodeNote) -> bool {
+fn is_same_subject(one: (&str, &[NoteFile<'_>]), other: (&str, &[NoteFile<'_>])) -> bool {
     let words = |title: &str| scoring_terms(title).into_iter().collect::<HashSet<_>>();
-    let (one, other) = (words(title), words(&note.title));
-    let shared = one.intersection(&other).count();
-    if shared == 0 || shared * 2 * 100 < (one.len() + other.len()) * 60 {
+    let (one_words, other_words) = (words(one.0), words(other.0));
+    let shared = one_words.intersection(&other_words).count();
+    if shared == 0 || shared * 2 * 100 < (one_words.len() + other_words.len()) * 60 {
         return false;
     }
-    let (one, other) = (files(steps), files(&note.steps));
+    let (one, other) = (one.1, other.1);
     let shared = one
         .iter()
-        .filter(|file| other.iter().any(|known| is_same_file(file, known)))
+        .filter(|file| other.iter().any(|known| is_same_file(**file, *known)))
         .count();
     shared > 0 && shared * 2 >= one.len().min(other.len())
 }
 
-fn files(steps: &[NoteStep]) -> Vec<&NotePlace> {
-    let mut files: Vec<&NotePlace> = Vec::new();
-    for step in steps {
-        if matches!(step.place, NotePlace::Lines { .. })
-            && !files.iter().any(|known| is_same_file(known, &step.place))
-        {
-            files.push(&step.place);
+pub(super) fn files(steps: &[NoteStep]) -> Vec<NoteFile<'_>> {
+    let mut files: Vec<NoteFile<'_>> = Vec::new();
+    for file in steps.iter().filter_map(|step| file_of(&step.place)) {
+        if !files.iter().any(|known| is_same_file(*known, file)) {
+            files.push(file);
         }
     }
     files
@@ -621,7 +628,7 @@ impl ChatOrchestrator {
         }
     }
 
-    fn code_note_store(&self) -> CodeNoteStore {
+    pub(super) fn code_note_store(&self) -> CodeNoteStore {
         CodeNoteStore::new(
             &self.config.data_dir,
             self.scanner.clone(),
@@ -629,7 +636,7 @@ impl ChatOrchestrator {
         )
     }
 
-    fn notes_here(&self, repository_root: &Path, session_id: &str) -> Result<NotesHere> {
+    pub(super) fn notes_here(&self, repository_root: &Path, session_id: &str) -> Result<NotesHere> {
         let index = crate::index_cache::IndexCache::get_or_build(&self.indexer, repository_root)?;
         let (map, _) = RepositoryMapStore::new(&self.config.data_dir, self.audit_log.clone())
             .load_or_build(&index, self.validation_orchestrator.command_policy())?;
@@ -646,9 +653,17 @@ impl ChatOrchestrator {
         })
     }
 
+    /// Writes what happened to a note into the log and the open conversation.
+    fn report_code_note(&self, cx: &mut CallContext<'_, '_>, event: &CodeNoteEvent) -> Result<()> {
+        self.session_store
+            .record_code_note_event(&cx.session.id, event)?;
+        cx.sink.progress(TurnProgress::CodeNote(event.clone()));
+        Ok(())
+    }
+
     pub(super) fn handle_save_code_note(
         &self,
-        cx: &CallContext<'_, '_>,
+        cx: &mut CallContext<'_, '_>,
         input: SaveCodeNoteInput,
     ) -> Result<ToolResult> {
         let event = match self.save_code_note(cx, input) {
@@ -661,8 +676,7 @@ impl ChatOrchestrator {
                 ));
             }
         };
-        self.session_store
-            .record_code_note_event(&cx.session.id, &event)?;
+        self.report_code_note(cx, &event)?;
         let id = &event.note_id;
         let (summary, text) = match event.kind {
             CodeNoteEventKind::Saved => ("Saved to memory.", format!("Saved as note {id}.")),
@@ -680,14 +694,15 @@ impl ChatOrchestrator {
 
     fn save_code_note(
         &self,
-        cx: &CallContext<'_, '_>,
+        cx: &mut CallContext<'_, '_>,
         input: SaveCodeNoteInput,
     ) -> Answer<CodeNoteEvent> {
         let failed = |error: ClientError| error.to_string();
         if !self.code_memory_is_on() {
             return Err(TURNED_OFF.to_string());
         }
-        let session_id = &cx.session.id;
+        let session = cx.session;
+        let session_id = &session.id;
         if !self.may_save_code_notes(session_id).map_err(failed)? {
             return Err("A worker saves no notes. Put what you found out in your result.".into());
         }
@@ -728,6 +743,18 @@ impl ChatOrchestrator {
             Some(_) => {}
         }
 
+        // Requirement 18. What the user asks for is not the same thing again.
+        if let Some(current) = &current
+            && !input.user_corrected
+            && taken_back(&events).any(|event| event.note_id == current.note.id)
+        {
+            return Err(
+                "The user took back a change to this note in this session. Change it again only \
+                 when the user asks for it, with `user_corrected`."
+                    .into(),
+            );
+        }
+
         let is_held = current
             .as_ref()
             .is_some_and(|current| current.edited_by_user && !input.user_corrected);
@@ -749,11 +776,27 @@ impl ChatOrchestrator {
 
         let (kind, saved) = match &current {
             None => {
+                let new_files = files(&new.steps);
+                let subject = (new.title.as_str(), new_files.as_slice());
+                let was_taken_back = taken_back(&events).any(|event| {
+                    let files: Vec<NoteFile<'_>> = event
+                        .files
+                        .iter()
+                        .map(|file| (&file.repository, file.path.as_str()))
+                        .collect();
+                    is_same_subject(subject, (&event.title, &files))
+                });
+                if was_taken_back {
+                    return Err(
+                        "You saved this in this session, and the user took it back. Do not save \
+                         it again."
+                            .into(),
+                    );
+                }
                 let known = notes.list()?;
-                if let Some(same) = known
-                    .iter()
-                    .find(|known| is_same_subject(&new.title, &new.steps, &known.note))
-                {
+                if let Some(same) = known.iter().find(|known| {
+                    is_same_subject(subject, (&known.note.title, &files(&known.note.steps)))
+                }) {
                     return Err(format!(
                         "There is a note about this already: \"{}\", id {}. Open it, and give \
                          its `id` to update it.",
@@ -775,31 +818,30 @@ impl ChatOrchestrator {
                 }
             }
         };
-        let note = saved.map_err(|error| {
-            if let NoteError::Refused(NoteRefusal::RepositoryFull { repository }) = &error
-                && !events
-                    .iter()
-                    .any(|event| event.kind == CodeNoteEventKind::LimitReached)
-            {
-                let event = CodeNoteEvent {
-                    task_id: cx.task.id.clone(),
-                    kind: CodeNoteEventKind::LimitReached,
-                    note_id: String::new(),
-                    version: 0,
-                    title: self.scanner.redact(repository).text,
-                    note_date_ms: now_millis(),
-                    changed: 0,
-                    total: NOTES_PER_REPOSITORY,
-                };
-                if let Err(error) = self
-                    .session_store
-                    .record_code_note_event(session_id, &event)
+        let note = match saved {
+            Ok(note) => note,
+            Err(error) => {
+                if let NoteError::Refused(NoteRefusal::RepositoryFull { repository }) = &error
+                    && !events
+                        .iter()
+                        .any(|event| event.kind == CodeNoteEventKind::LimitReached)
                 {
-                    return error.to_string();
+                    let event = CodeNoteEvent {
+                        task_id: cx.task.id.clone(),
+                        kind: CodeNoteEventKind::LimitReached,
+                        note_id: String::new(),
+                        version: 0,
+                        title: self.scanner.redact(repository).text,
+                        note_date_ms: now_millis(),
+                        changed: 0,
+                        total: NOTES_PER_REPOSITORY,
+                        files: Vec::new(),
+                    };
+                    self.report_code_note(cx, &event).map_err(failed)?;
                 }
+                return Err(error.to_string());
             }
-            error.to_string()
-        })?;
+        };
         Ok(note_event(&cx.task.id, kind, &note, 0))
     }
 
@@ -890,7 +932,7 @@ impl ChatOrchestrator {
 
     pub(super) fn handle_open_code_note(
         &self,
-        cx: &CallContext<'_, '_>,
+        cx: &mut CallContext<'_, '_>,
         input: OpenCodeNoteInput,
     ) -> Result<ToolResult> {
         let opened = match input {
@@ -903,8 +945,7 @@ impl ChatOrchestrator {
         Ok(match opened {
             Ok((answer, event)) => {
                 let summary = if let Some(event) = event {
-                    self.session_store
-                        .record_code_note_event(&cx.session.id, &event)?;
+                    self.report_code_note(cx, &event)?;
                     "Read a note from memory."
                 } else {
                     "Searched memory."
@@ -1067,7 +1108,14 @@ fn kept_step(
     Ok(newer.unwrap_or(&note.steps[index]).clone())
 }
 
-fn note_event(
+/// The changes of notes that the user took back in this session.
+fn taken_back(events: &[CodeNoteEvent]) -> impl Iterator<Item = &CodeNoteEvent> {
+    events
+        .iter()
+        .filter(|event| event.kind == CodeNoteEventKind::Undone)
+}
+
+pub(super) fn note_event(
     task_id: &str,
     kind: CodeNoteEventKind,
     note: &CodeNote,
@@ -1082,6 +1130,7 @@ fn note_event(
         note_date_ms: note.checked_at_ms,
         changed,
         total: note.steps.len(),
+        files: Vec::new(),
     }
 }
 
@@ -1165,7 +1214,7 @@ mod tests {
         };
         let same = |title: &str, paths: &[&str]| {
             let steps: Vec<NoteStep> = paths.iter().map(|path| step(path)).collect();
-            is_same_subject(title, &steps, &note)
+            is_same_subject((title, &files(&steps)), (&note.title, &files(&note.steps)))
         };
         // Three words each, "price", "import" and "works" of the note.
         assert!(same("How the import of a price works", &["a", "x"]));

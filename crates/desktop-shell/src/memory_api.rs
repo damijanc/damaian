@@ -1,4 +1,5 @@
-//! Memory routes: the proposal list and the two decisions (spec 29).
+//! Memory routes: the proposal list and the two decisions (spec 29), and the
+//! notes about the code that a conversation shows (spec 124 §5.6).
 
 use super::*;
 
@@ -150,5 +151,118 @@ pub(crate) fn handle_memory_dismiss(
             "{{\"proposalId\":{},\"dismissed\":true}}",
             serde_json::to_string(&proposal_id).map_err(|error| error.to_string())?
         ),
+    )
+}
+
+/// The one answer for a note that cannot be shown. Whether it was deleted, is
+/// withheld or belongs to another project is not said, since that would tell
+/// that it exists.
+const NOTE_NOT_AVAILABLE: &str = "This note is not available. It may have been deleted, or it \
+     names a file that Damaian may not use now.";
+
+/// `GET /api/code-notes?repo=&session_id=&id=`: one note, with each place
+/// checked against the files as they are now. The engine is built for the
+/// repository, so that its restrictions decide what is withheld.
+pub(crate) fn handle_code_note(stream: &mut dyn Write, request: &Request) -> Result<(), String> {
+    let repo = required_param(request, "repo")?;
+    let session_id = required_param(request, "session_id")?;
+    let note_id = required_param(request, "id")?;
+    let engine = engine_for_repo(&repo)?;
+    let session = engine
+        .session_store
+        .read_session(&session_id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("Unknown session: {session_id}"))?;
+    if session.repository_id != repository_id_for_root(Path::new(&repo)) {
+        return Err("That session belongs to another repository.".to_string());
+    }
+    let view = engine
+        .chat_orchestrator
+        .view_code_note(Path::new(&repo), &session_id, &note_id)
+        .map_err(|error| error.to_string())?;
+    let Some(view) = view else {
+        return write_response(
+            stream,
+            request,
+            404,
+            "application/json",
+            &json_error(NOTE_NOT_AVAILABLE),
+        );
+    };
+    write_response(
+        stream,
+        request,
+        200,
+        "application/json",
+        &serde_json::to_string(&view).map_err(|error| error.to_string())?,
+    )
+}
+
+/// `POST /api/code-notes/undo`: takes back the version that a line shows, and
+/// only that one. The engine refuses a version this session did not save.
+pub(crate) fn handle_code_note_undo(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let session_id = required_form(&form, "session_id")?;
+    let note_id = required_form(&form, "note_id")?;
+    let version = required_form(&form, "version")?
+        .parse::<u32>()
+        .map_err(|_| "version must be a number".to_string())?;
+    let undone = default_engine()?
+        .chat_orchestrator
+        .undo_code_note(&session_id, &note_id, version)
+        .map_err(|error| error.to_string())?;
+    let (outcome, line) = match undone {
+        CodeNoteUndo::Undone(event) => ("undone", Some(event)),
+        CodeNoteUndo::ChangedSince => ("changed_since", None),
+        CodeNoteUndo::TooOld => ("too_old", None),
+        CodeNoteUndo::Gone => ("gone", None),
+    };
+    write_code_note_outcome(stream, request, outcome, line)
+}
+
+/// `POST /api/code-notes/resolve`: the user's choice between their version and
+/// the one Damaian kept beside it.
+pub(crate) fn handle_code_note_resolve(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let session_id = required_form(&form, "session_id")?;
+    let note_id = required_form(&form, "note_id")?;
+    let use_new = required_form(&form, "use_new")?
+        .parse::<bool>()
+        .map_err(|_| "use_new must be true or false".to_string())?;
+    let choice = default_engine()?
+        .chat_orchestrator
+        .choose_code_note_version(&session_id, &note_id, use_new)
+        .map_err(|error| error.to_string())?;
+    let (outcome, line) = match choice {
+        CodeNoteChoice::Updated(event) => ("updated", Some(event)),
+        CodeNoteChoice::Kept => ("kept", None),
+        CodeNoteChoice::ChangedSince => ("changed_since", None),
+    };
+    write_code_note_outcome(stream, request, outcome, line)
+}
+
+/// What an action came to, and the line to draw for it when there is one.
+fn write_code_note_outcome(
+    stream: &mut dyn Write,
+    request: &Request,
+    outcome: &str,
+    event: Option<CodeNoteEvent>,
+) -> Result<(), String> {
+    let line = event.map(|event| CodeNoteLine {
+        event,
+        can_choose: false,
+    });
+    write_response(
+        stream,
+        request,
+        200,
+        "application/json",
+        &serde_json::json!({ "outcome": outcome, "line": line }).to_string(),
     )
 }

@@ -127,6 +127,10 @@ mod ask;
 mod code_memory;
 pub(crate) use code_memory::OpenCodeNoteInput;
 use code_memory::*;
+mod code_memory_view;
+pub use code_memory_view::{
+    CodeNoteChoice, CodeNoteContent, CodeNoteLine, CodeNoteStepView, CodeNoteUndo, CodeNoteView,
+};
 mod command_resume;
 mod context_review;
 mod dispatch;
@@ -296,8 +300,8 @@ impl ChatOrchestrator {
         self.chat_commands = true;
     }
 
-    /// Turns notes about the code on before they are released (spec 124). Not a
-    /// `Config` field, so no setting can reach it. `code_memory_enabled` still
+    /// Turns notes about the code on where `CODE_MEMORY_RELEASED` is off (spec
+    /// 124). It is on now, so this changes nothing. `code_memory_enabled` still
     /// turns them off.
     #[doc(hidden)]
     pub fn enable_code_memory_for_tests(&mut self) {
