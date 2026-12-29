@@ -4644,6 +4644,16 @@ body.review-panel-resizing {
   min-width: 0;
 }
 
+.quick-check-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.quick-check-input-row input {
+  width: 96px;
+}
+
 #memory-show-all-btn {
   justify-self: start;
 }

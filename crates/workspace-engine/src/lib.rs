@@ -302,8 +302,8 @@ pub use project_setup::{
     CheckKind, CommandHistory, CommandOrigin, ProjectSetup, RunsIn, SETUP_COMMAND_MAX_CHARS,
     SETUP_MAX_COMMANDS, SETUP_MAX_NOTES, SETUP_NOTE_MAX_CHARS, SetupChange, SetupCommand,
     SetupPart, SetupStore, TESTS_PLACEHOLDER, changed_sources, changed_tests, check_setup,
-    fill_related, recheck_sources, record_setup_run, remember_declared_setup, save_setup,
-    verify_sources,
+    edit_setup, fill_related, recheck_sources, record_setup_run, remember_declared_setup,
+    save_setup, user_setup, verify_sources,
 };
 pub use protected_paths::{
     PROTECTED_PATH_PROMPT_PHRASES, ProtectedPath, ProtectedPathAction, ProtectedPathError,

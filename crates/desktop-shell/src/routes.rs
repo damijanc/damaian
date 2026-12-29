@@ -131,6 +131,8 @@ pub(crate) enum Route {
     RepositoryRoots,
     ProjectChecks,
     ProjectChecksSet,
+    ProjectSetup,
+    ProjectSetupSet,
     CommandRules,
     CommandRulesSet,
     Symbols,
@@ -390,6 +392,8 @@ pub(crate) const ROUTES: &[(&str, &str, Route)] = &[
     ("POST", "/api/repository-roots", Route::RepositoryRoots),
     ("GET", "/api/project-checks", Route::ProjectChecks),
     ("POST", "/api/project-checks", Route::ProjectChecksSet),
+    ("GET", "/api/project-setup", Route::ProjectSetup),
+    ("POST", "/api/project-setup", Route::ProjectSetupSet),
     ("GET", "/api/command-rules", Route::CommandRules),
     ("POST", "/api/command-rules", Route::CommandRulesSet),
     ("GET", "/api/symbols", Route::Symbols),
@@ -627,6 +631,9 @@ impl Route {
             // Spec 109 D9: the user's own config, like `/api/config-set`.
             | Route::ProjectChecks
             | Route::ProjectChecksSet
+            // Spec 122 Task 10: the user's own saved setups, in the data folder.
+            | Route::ProjectSetup
+            | Route::ProjectSetupSet
             // Spec 111 Task 5: the user's own command rules, in user config.
             | Route::CommandRules
             | Route::CommandRulesSet

@@ -701,6 +701,8 @@ fn dispatch(
         Route::RepositoryRoots => handle_repository_roots(stream, request),
         Route::ProjectChecks => handle_project_checks(stream, request),
         Route::ProjectChecksSet => handle_project_checks_set(stream, request),
+        Route::ProjectSetup => handle_project_setup(stream, request),
+        Route::ProjectSetupSet => handle_project_setup_set(stream, request),
         Route::CommandRules => handle_command_rules(stream, request),
         Route::CommandRulesSet => handle_command_rules_set(stream, request),
         // Spec 25 Task 10: symbol search, on-demand references, and the state
@@ -823,3 +825,7 @@ mod command_block_tests;
 /// Spec 118 Task 6: the skill routes, and a chat request that names a skill.
 #[cfg(test)]
 mod skill_route_tests;
+
+/// Spec 122 Task 10: Settings › General › Project setup and quick checks.
+#[cfg(test)]
+mod project_setup_route_tests;

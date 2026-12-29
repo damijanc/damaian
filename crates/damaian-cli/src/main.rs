@@ -42,6 +42,7 @@ fn usage() -> &'static str {
   damaian hooks <repo>
   damaian hook-review <repo> <id> approve|decline
   damaian hook-run <repo> <id> <event>
+  damaian project-setup <repo>
   damaian skills <repo>
   damaian skill-review <repo> <name> approve|decline
   damaian skill-enable <repo> <name>
@@ -336,6 +337,10 @@ fn run() -> workspace_engine::Result<()> {
         }
         "skills" => {
             print!("{}", skills::listing(require_arg(&args, 1, "<repo>")?)?);
+        }
+        "project-setup" => {
+            let repo = require_arg(&args, 1, "<repo>")?;
+            print!("{}", project_setup_listing(repo)?);
         }
         "skill-review" => {
             let repo = require_arg(&args, 1, "<repo>")?;
@@ -1060,6 +1065,102 @@ fn hooks_listing(repo: &str) -> workspace_engine::Result<String> {
         output.push_str(&format!("  command: {command}\n"));
         if let Some(hash) = hook.hash {
             output.push_str(&format!("  review hash: {hash}\n"));
+        }
+    }
+    Ok(output)
+}
+
+/// Every saved setup of the project, with the source of each command and
+/// whether it has worked here (spec 122 Task 10). Nothing is run or approved.
+fn project_setup_listing(repo: &str) -> workspace_engine::Result<String> {
+    let root = Path::new(repo);
+    if !root.is_dir() {
+        return Err(workspace_engine::ClientError::InvalidInput(format!(
+            "not a repository folder: {repo}"
+        )));
+    }
+    let config = Config::load_for_repository(Some(root))?;
+    let scanner = workspace_engine::SecretScanner::new(config.secret_patterns.clone());
+    let store = workspace_engine::SetupStore::new(&config.data_dir, scanner);
+    let repository_id = workspace_engine::repository_id_for_root(root);
+    let setups = store.saved(&repository_id)?;
+    if setups.is_empty() {
+        return Ok("no project setup saved\n".to_string());
+    }
+    let mut output = String::new();
+    for setup in setups {
+        let heading = if setup.subproject.is_empty() {
+            "this project".to_string()
+        } else {
+            workspace_engine::visible_line(&setup.subproject)
+        };
+        output.push_str(&format!("{heading}\n"));
+        for command in &setup.commands {
+            use workspace_engine::{CheckKind, CommandOrigin, SetupPart};
+            let part = match command.part {
+                SetupPart::Install => "install".to_string(),
+                SetupPart::Start => "start".to_string(),
+                SetupPart::Check => match command.kind {
+                    Some(CheckKind::Tests) | None => "check (tests)".to_string(),
+                    Some(CheckKind::Lint) => "check (lint)".to_string(),
+                    Some(CheckKind::Types) => "check (types)".to_string(),
+                    Some(CheckKind::Build) => "check (build)".to_string(),
+                },
+                SetupPart::RelatedTests => "related tests".to_string(),
+            };
+            let source = match command.origin {
+                CommandOrigin::User => "You wrote it".to_string(),
+                CommandOrigin::Suggested => "Suggested by the model".to_string(),
+                CommandOrigin::Declared | CommandOrigin::Combined => {
+                    let files: Vec<String> = command
+                        .sources
+                        .iter()
+                        .map(|source| workspace_engine::visible_line(source))
+                        .collect();
+                    if files.is_empty() {
+                        "From the project".to_string()
+                    } else {
+                        format!("From {}", files.join(" and "))
+                    }
+                }
+            };
+            let check =
+                workspace_engine::CheckId::new(command.directory.clone(), command.command.clone());
+            let worked = if store.history(&repository_id, &check)?.passed_once {
+                "Worked here"
+            } else {
+                "Not run yet"
+            };
+            output.push_str(&format!(
+                "  {part}  `{}`  {source}  {worked}\n",
+                workspace_engine::visible_line(&command.command)
+            ));
+            if !command.directory.is_empty() {
+                output.push_str(&format!(
+                    "    in {}\n",
+                    workspace_engine::visible_line(&command.directory)
+                ));
+            }
+            match &command.runs_in {
+                workspace_engine::RunsIn::Mac => {}
+                workspace_engine::RunsIn::Docker { service: None } => {
+                    output.push_str("    Runs in Docker\n");
+                }
+                workspace_engine::RunsIn::Docker {
+                    service: Some(service),
+                } => {
+                    output.push_str(&format!(
+                        "    Runs in Docker, in the service `{}`\n",
+                        workspace_engine::visible_line(service)
+                    ));
+                }
+            }
+        }
+        for note in &setup.notes {
+            output.push_str(&format!(
+                "  note: {}\n",
+                workspace_engine::visible_line(note)
+            ));
         }
     }
     Ok(output)

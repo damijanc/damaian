@@ -768,6 +768,38 @@
             <div id="repository-root-detail" class="repository-root-detail" hidden></div>
             <div id="repository-roots-excluded" class="repository-roots-excluded" hidden></div>
           </section>
+          <section class="settings-section" id="project-setup-section">
+            <div class="section-heading">
+              <h3 id="project-setup-title" tabindex="-1">Project setup</h3>
+            </div>
+            <p class="settings-page-hint">
+              How Damaian installs, starts and checks this project, saved in Damaian's own data on
+              this Mac. A setup authorises nothing: every command still goes through your command
+              policy when it runs. A command you edit becomes yours and is not replaced by a new
+              proposal.
+            </p>
+            <p id="project-setup-status" class="settings-page-hint"></p>
+            <div id="project-setup-list" class="settings-list-card"></div>
+            <label class="field" for="quick-check-minutes-input">
+              <span>Run the full test suite by itself when it takes at most</span>
+              <span class="quick-check-input-row">
+                <input
+                  id="quick-check-minutes-input"
+                  type="number"
+                  min="0"
+                  max="60"
+                  step="any"
+                  inputmode="decimal"
+                  disabled
+                />
+                <span>minutes</span>
+              </span>
+              <small class="field-note">
+                A suite not timed yet is offered instead. With 0 Damaian never runs a full suite by
+                itself; related tests, lint, type checks and builds still run.
+              </small>
+            </label>
+          </section>
           <section class="settings-section" id="project-checks-section">
             <div class="section-heading">
               <h3>Project checks</h3>

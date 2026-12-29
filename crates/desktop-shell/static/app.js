@@ -3718,6 +3718,7 @@ function applyRepositoryMap(payload) {
 /// a root. A missing repository clears both.
 async function refreshRepositoryRoots(repoPath = repo()) {
   void refreshProjectChecks(repoPath).catch(() => {});
+  void refreshProjectSetup(repoPath).catch(() => {});
   if (!repoPath) {
     applyRepositoryMap(null);
     return null;
@@ -3769,6 +3770,299 @@ async function saveProjectChecks() {
   renderProjectChecks(payload);
   toast("Project checks saved");
   return payload;
+}
+
+// Spec 122 Task 10: Settings › General › Project setup. The setups come from
+// Damaian's own data and are shown as text, never as markup. Edit and Remove
+// send the setup this page showed, so a setup that changed meanwhile is not
+// overwritten.
+const PROJECT_SETUP_CHANGED =
+  "It has changed since you opened it, so nothing was saved. Close this and open it again.";
+let projectSetupPage = null;
+let projectSetupLoad = 0;
+
+async function refreshProjectSetup(repoPath = repo()) {
+  const list = $("project-setup-list");
+  const status = $("project-setup-status");
+  if (!list || !status) return null;
+  const load = ++projectSetupLoad;
+  if (!repoPath) {
+    projectSetupPage = null;
+    status.textContent = "No repository selected.";
+    drawProjectSetupList([], "Open a folder to see its project setup.");
+    return null;
+  }
+  let payload;
+  try {
+    payload = await api(`/api/project-setup?repo=${encodeURIComponent(repoPath)}`);
+  } catch (error) {
+    if (load !== projectSetupLoad) return null;
+    projectSetupPage = null;
+    status.textContent = `Project setup could not be loaded: ${error.message}`;
+    drawProjectSetupList([], "Nothing could be loaded.");
+    return null;
+  }
+  if (load !== projectSetupLoad || repo() !== repoPath) return null;
+  projectSetupPage = { repoPath, ...payload };
+  const setups = payload.setups || [];
+  status.textContent = setups.length
+    ? `${setups.length === 1 ? "1 setup" : `${setups.length} setups`} · saved in Damaian's data for this project`
+    : "";
+  drawProjectSetupList(
+    setups.map(projectSetupRow),
+    "Damaian works this out the first time it changes this project.",
+  );
+  return payload;
+}
+
+function drawProjectSetupList(rows, emptyText) {
+  const list = $("project-setup-list");
+  if (!list) return;
+  if (rows.length) {
+    list.replaceChildren(...rows);
+    return;
+  }
+  const row = document.createElement("div");
+  row.className = "provider-empty-row";
+  row.textContent = emptyText;
+  list.replaceChildren(row);
+}
+
+function projectSetupCommandLabel(command) {
+  const kind = {
+    tests: "tests",
+    lint: "lint",
+    types: "types",
+    build: "build",
+  }[command.kind || "tests"];
+  switch (command.part) {
+    case "install":
+      return "Install";
+    case "start":
+      return "Start";
+    case "relatedTests":
+      return "Related tests";
+    default:
+      return `Check (${kind})`;
+  }
+}
+
+function projectSetupSource(command) {
+  if (command.origin === "user") return "You wrote it";
+  if (command.origin === "suggested") return "Suggested by the model";
+  const sources = command.sources || [];
+  return sources.length ? `From ${sources.join(", ")}` : "From the project";
+}
+
+function projectSetupWhere(command) {
+  if (command.runsIn?.where === "docker") {
+    const service = command.runsIn.service;
+    return service ? `Runs in Docker (${service})` : "Runs in Docker";
+  }
+  return "On this Mac";
+}
+
+function projectSetupStored(setup) {
+  return {
+    subproject: setup.subproject || "",
+    commands: (setup.commands || []).map((command) => ({
+      part: command.part,
+      kind: command.kind ?? null,
+      command: command.command || "",
+      directory: command.directory || "",
+      covers: command.covers || [],
+      runsIn: command.runsIn || { where: "mac" },
+      sources: command.sources || [],
+      origin: command.origin,
+    })),
+    notes: setup.notes || [],
+    sourceHashes: setup.sourceHashes || {},
+  };
+}
+
+function projectSetupRow(setup) {
+  const name = setup.subproject === "" ? "This project" : setup.subproject;
+  const lines = (setup.commands || []).map((command, index) => {
+    const directory = command.directory ? ` in ${command.directory}` : "";
+    const worked = command.workedHere ? "Worked here" : "Not run yet";
+    return `${index + 1}. ${projectSetupCommandLabel(command)}: ${command.command}${directory} · ${projectSetupWhere(command)} · ${projectSetupSource(command)} · ${worked}`;
+  });
+  if (!lines.length) lines.push("No commands in this setup.");
+  return memorySettingsRow(`setup:${setup.subproject || ""}`, name, lines, [
+    { label: "Edit", run: () => editProjectSetup(setup) },
+    { label: "Remove", danger: true, run: (button) => deleteProjectSetup(setup, button) },
+  ]);
+}
+
+function projectSetupRefusal(error, commandCount) {
+  const message = errorMessage(error);
+  const match = /command (\d+)/i.exec(message);
+  let field = null;
+  if (match) {
+    const index = Number(match[1]) - 1;
+    if (index >= 0 && index < commandCount) {
+      field = /directory/i.test(message) ? `directory:${index}` : `command:${index}`;
+    }
+  }
+  return { field, message };
+}
+
+function editProjectSetup(setup) {
+  if (!projectSetupPage?.repoPath) return;
+  const commands = setup.commands || [];
+  const fields = commands.flatMap((command, index) => [
+    {
+      name: `command:${index}`,
+      label: `Command ${index + 1}: ${projectSetupCommandLabel(command)}`,
+      value: command.command || "",
+    },
+    {
+      name: `directory:${index}`,
+      label: `Directory for command ${index + 1}`,
+      hint: "Empty for the project root.",
+      value: command.directory || "",
+    },
+  ]);
+  openMemoryEditor({
+    title: "Edit project setup",
+    intro:
+      (setup.subproject ? `For ${setup.subproject}.` : "For this project.") +
+      " A command you change becomes yours.",
+    fields,
+    save: async (values) => {
+      const edited = projectSetupStored(setup);
+      edited.commands.forEach((command, index) => {
+        command.command = values[`command:${index}`];
+        command.directory = values[`directory:${index}`].trim();
+      });
+      try {
+        const payload = await api(
+          "/api/project-setup",
+          form({
+            repo: projectSetupPage.repoPath,
+            action: "save",
+            subproject: setup.subproject || "",
+            shown: JSON.stringify(projectSetupStored(setup)),
+            setup: JSON.stringify(edited),
+          }),
+        );
+        if (payload.outcome === "changed_since") {
+          return { message: PROJECT_SETUP_CHANGED };
+        }
+        return null;
+      } catch (error) {
+        return projectSetupRefusal(error, commands.length);
+      }
+    },
+    saved: () => refreshProjectSetupPage("project-setup-list", `setup:${setup.subproject || ""}`),
+  });
+}
+
+async function deleteProjectSetup(setup, button) {
+  if (!projectSetupPage?.repoPath) return;
+  const name = setup.subproject === "" ? "this project" : `“${setup.subproject}”`;
+  const confirmed = await confirmDialog(
+    "Remove this project setup?",
+    `Damaian forgets how ${name} is installed, started and checked. The next task that changes it works it out again. This cannot be undone.`,
+    { danger: true, cautious: true, confirmLabel: "Remove" },
+  );
+  if (!confirmed) {
+    button.focus();
+    return;
+  }
+  const payload = await api(
+    "/api/project-setup",
+    form({
+      repo: projectSetupPage.repoPath,
+      action: "remove",
+      subproject: setup.subproject || "",
+      shown: JSON.stringify(projectSetupStored(setup)),
+    }),
+  );
+  toast(
+    payload.outcome === "changed_since"
+      ? "The setup changed since you opened it. Look at it again."
+      : "Project setup removed",
+  );
+  await refreshProjectSetupPage("project-setup-list", `setup:${setup.subproject || ""}`);
+}
+
+async function refreshProjectSetupPage(listId, key) {
+  const list = $(listId);
+  const rows = () => [...list.querySelectorAll(".memory-entry")];
+  const at = rows().findIndex((row) => row.dataset.key === key);
+  const pressed = [...(rows()[at]?.querySelectorAll("button") || [])].indexOf(
+    document.activeElement,
+  );
+  await refreshProjectSetup();
+  const now = rows();
+  const same = now.find((entry) => entry.dataset.key === key);
+  const buttons = (same || now[Math.min(at, now.length - 1)])?.querySelectorAll("button") || [];
+  ((same && buttons[pressed]) || buttons[0] || $("project-setup-title")).focus();
+}
+
+// Minutes are shown and seconds stored. A value that is not a whole minute is
+// shown with enough decimals to round back to the same second, and is not
+// written again unless the user changes it.
+function formatQuickCheckMinutes(seconds) {
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value < 0) return "";
+  if (value % 60 === 0) return String(value / 60);
+  return (value / 60).toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
+}
+
+async function refreshQuickCheckSetting() {
+  const input = $("quick-check-minutes-input");
+  if (!input) return null;
+  let rules = [];
+  try {
+    const payload = await api(`/api/effective-policy?repo=${encodeURIComponent(repo() || "")}`);
+    rules = payload.rules || [];
+  } catch {
+    input.value = "";
+    input.disabled = true;
+    return null;
+  }
+  const rule = rules.find((entry) => entry.key === "quick_check_secs");
+  const seconds = Number(rule?.value);
+  if (!rule || !/^\d+$/.test(String(rule.value)) || !Number.isFinite(seconds)) {
+    input.value = "";
+    input.disabled = true;
+    return null;
+  }
+  input.value = formatQuickCheckMinutes(seconds);
+  input.dataset.seconds = String(seconds);
+  input.dataset.shown = input.value;
+  input.disabled = false;
+  return seconds;
+}
+
+async function saveQuickCheckSetting(input) {
+  const value = String(input.value || "").trim();
+  if (!/^\d+(?:\.\d+)?$/.test(value)) {
+    toast("Minutes must be a number from 0 to 60");
+    input.value = input.dataset.shown || "";
+    return;
+  }
+  const minutes = Number(value);
+  const seconds = Math.round(Number(value) * 60);
+  if (!Number.isFinite(minutes) || minutes < 0 || minutes > 60 || seconds < 0 || seconds > 3600) {
+    toast("Minutes must be a number from 0 to 60");
+    input.value = input.dataset.shown || "";
+    return;
+  }
+  if (String(seconds) === input.dataset.seconds) {
+    input.value = input.dataset.shown || input.value;
+    return;
+  }
+  try {
+    await api("/api/config-set", form({ key: "quick_check_secs", value: String(seconds) }));
+    await loadConfigFile();
+    toast("Full test suite limit saved");
+  } catch (error) {
+    toast(errorMessage(error));
+    await refreshQuickCheckSetting();
+  }
 }
 
 // Spec 111 Task 5: Settings › Commands. The list is every command rule in
@@ -5379,7 +5673,11 @@ function setSettingsPage(page) {
     void renderSettingsMemory();
   }
   if (target === "commands") void refreshCommandRules();
-  if (target === "general") void refreshLanguageServers().catch(() => {});
+  if (target === "general") {
+    void refreshLanguageServers().catch(() => {});
+    void refreshProjectSetup().catch(() => {});
+    void refreshQuickCheckSetting();
+  }
   document.querySelectorAll(".settings-nav-item").forEach((button) => {
     button.classList.toggle("active", button.dataset.settingsPage === target);
   });
@@ -8661,6 +8959,7 @@ async function loadConfigFile() {
   void refreshSemanticSearchEnabled();
   void refreshPauseForContextReview();
   void refreshTaskBudgetSettings();
+  void refreshQuickCheckSetting();
   void refreshModelKeyStatus().catch((error) => setModelKeyStatus(error.message, "error"));
   return payload;
 }
@@ -23506,6 +23805,10 @@ for (const input of taskBudgetInputs()) {
     void saveTaskBudgetSetting(input);
   });
 }
+
+$("quick-check-minutes-input").addEventListener("change", (event) => {
+  void saveQuickCheckSetting(event.target);
+});
 
 $("worker-sessions-input").addEventListener("change", async (event) => {
   const enabled = event.target.checked;

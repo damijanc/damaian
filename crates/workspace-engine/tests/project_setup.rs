@@ -1098,3 +1098,157 @@ fn the_card_of_a_target_says_that_it_runs_in_docker_and_where_it_is_from() {
         "Suggested by the model, not found in the project"
     );
 }
+
+/// Spec 122 Task 10: a command the user edited is theirs, and a later
+/// proposal that lists it again does not move it to the end.
+#[test]
+fn a_user_command_keeps_its_place_when_a_new_setup_is_saved() {
+    let workspace = Workspace::new("user-place", &[]);
+    let store = workspace.store();
+    let install = part(SetupPart::Install, "npm ci", &[]);
+    let mut mine = check("make mine", "", &["Makefile"]);
+    mine.origin = CommandOrigin::User;
+    let mut lint = check("npm run lint", "", &[]);
+    lint.kind = Some(CheckKind::Lint);
+    store
+        .save(
+            "repo_1",
+            &setup("", vec![install.clone(), mine.clone(), lint.clone()]),
+        )
+        .unwrap();
+
+    // A new proposal names the command the user wrote, but at the end.
+    let mut proposed = setup(
+        "",
+        vec![
+            check("npm test", "", &["package.json"]),
+            lint,
+            mine,
+            install,
+        ],
+    );
+    proposed.commands[2].origin = CommandOrigin::User;
+    store.save("repo_1", &proposed).unwrap();
+
+    let saved = store.saved("repo_1").unwrap().remove(0);
+    let listed: Vec<(&str, CommandOrigin)> = saved
+        .commands
+        .iter()
+        .map(|command| (command.command.as_str(), command.origin))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("npm test", CommandOrigin::Declared),
+            ("make mine", CommandOrigin::User),
+            ("npm run lint", CommandOrigin::Declared),
+            ("npm ci", CommandOrigin::Declared),
+        ]
+    );
+}
+
+/// The same place is kept for a setup in force in a session, before it is
+/// saved anywhere.
+#[test]
+fn a_user_command_keeps_its_place_in_a_session_setup() {
+    let workspace = Workspace::new("session-place", &[]);
+    let (store, sessions) = (workspace.store(), workspace.sessions());
+    let session = sessions.create_session("repo_1", "one").unwrap().id;
+    let install = part(SetupPart::Install, "npm ci", &[]);
+    let mut mine = check("make mine", "", &["Makefile"]);
+    mine.origin = CommandOrigin::User;
+    let mut lint = check("npm run lint", "", &[]);
+    lint.kind = Some(CheckKind::Lint);
+    sessions
+        .append_project_setup(
+            &session,
+            &setup("", vec![install.clone(), mine.clone(), lint.clone()]),
+        )
+        .unwrap();
+
+    let mut proposed = setup(
+        "",
+        vec![
+            check("npm test", "", &["package.json"]),
+            lint,
+            mine,
+            install,
+        ],
+    );
+    proposed.commands[2].origin = CommandOrigin::User;
+    sessions.append_project_setup(&session, &proposed).unwrap();
+
+    let in_force = sessions
+        .setup_in_force(&session, &store, "")
+        .unwrap()
+        .unwrap();
+    let listed: Vec<(&str, CommandOrigin)> = in_force
+        .commands
+        .iter()
+        .map(|command| (command.command.as_str(), command.origin))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("npm test", CommandOrigin::Declared),
+            ("make mine", CommandOrigin::User),
+            ("npm run lint", CommandOrigin::Declared),
+            ("npm ci", CommandOrigin::Declared),
+        ]
+    );
+}
+
+/// Spec 122 Task 10: what the user does in Settings counts in a conversation
+/// that is already open and has a setup of its own, until it gets a new one.
+#[test]
+fn an_edit_or_a_removal_in_settings_reaches_an_open_conversation() {
+    let workspace = Workspace::new("settings-session", &[]);
+    let (store, sessions) = (workspace.store(), workspace.sessions());
+    let session = sessions.create_session("repo_1", "one").unwrap().id;
+    let shown = setup("api", vec![check("npm test", "", &["package.json"])]);
+    let other = setup("web", vec![check("make web", "", &["Makefile"])]);
+    store.save("repo_1", &shown).unwrap();
+    sessions.append_project_setup(&session, &shown).unwrap();
+    sessions.append_project_setup(&session, &other).unwrap();
+    let in_force = |name: &str| sessions.setup_in_force(&session, &store, name).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(3));
+
+    let mut edited = setup("api", vec![check("npm run unit", "", &[])]);
+    edited.commands[0].origin = CommandOrigin::User;
+    assert!(
+        store
+            .replace_shown("repo_1", "api", Some(&shown), Some(&edited))
+            .unwrap()
+    );
+    assert_eq!(in_force("api"), Some(edited.clone()));
+    assert_eq!(in_force("web"), Some(other), "another part keeps its own");
+
+    assert!(
+        store
+            .replace_shown("repo_1", "api", Some(&edited), None)
+            .unwrap()
+    );
+    assert_eq!(in_force("api"), None, "it is worked out again");
+
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    sessions.append_project_setup(&session, &shown).unwrap();
+    assert_eq!(in_force("api"), Some(shown), "a newer one counts again");
+}
+
+#[test]
+fn a_setup_that_changed_since_it_was_shown_is_not_replaced_or_removed() {
+    let workspace = Workspace::new("settings-stale", &[]);
+    let store = workspace.store();
+    let shown = setup("", vec![check("npm test", "", &["package.json"])]);
+    let newer = setup("", vec![check("pnpm test", "", &["package.json"])]);
+    store.save("repo_1", &newer).unwrap();
+    for wanted in [Some(&shown), None] {
+        assert!(
+            !store
+                .replace_shown("repo_1", "", Some(&shown), wanted)
+                .unwrap()
+        );
+        assert!(!store.replace_shown("repo_1", "", None, wanted).unwrap());
+    }
+    assert_eq!(store.saved("repo_1").unwrap(), [newer]);
+}

@@ -1105,6 +1105,185 @@ fn project_checks_json(repo: &str) -> Result<String, String> {
     ))
 }
 
+/// `GET /api/project-setup?repo=`: Settings › General › Project setup (spec 122
+/// Task 10). Each saved setup of the selected project is listed with the
+/// history of each command: whether it has worked here, and how long its last
+/// full run took. Only the project named by `repo` is read.
+pub(crate) fn handle_project_setup(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let repo = required_param(request, "repo")?;
+    let root = validate_working_folder(&repo)?;
+    let body = project_setup_json(&root, None)?;
+    write_response(stream, request, 200, "application/json", &body)
+}
+
+/// `POST /api/project-setup`: saves one subproject's setup as the user edited
+/// it, or removes that setup. `shown` is the setup the page showed: when the
+/// stored one changed since, nothing is written. The route writes only to
+/// Damaian's own data and never runs a command or records an approval.
+pub(crate) fn handle_project_setup_set(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let repo = required_form(&form, "repo")?;
+    let root = validate_working_folder(&repo)?;
+    let engine = engine_for_repo(&root.to_string_lossy())?;
+    let repository_id = workspace_engine::repository_id_for_root(&root);
+    let store = workspace_engine::SetupStore::new(&engine.config.data_dir, engine.scanner.clone());
+    let saved = store
+        .saved(&repository_id)
+        .map_err(|error| error.to_string())?;
+    let shown_text = form
+        .get("shown")
+        .or_else(|| form.get("previous"))
+        .cloned()
+        .unwrap_or_default();
+    let shown: Option<workspace_engine::ProjectSetup> = if shown_text.trim().is_empty() {
+        None
+    } else {
+        Some(
+            serde_json::from_str(&shown_text)
+                .map_err(|_| "The setup shown by the page could not be read.".to_string())?,
+        )
+    };
+    let action = form
+        .get("action")
+        .map(String::as_str)
+        .filter(|action| !action.is_empty())
+        .unwrap_or("save");
+    match action {
+        "remove" | "delete" => {
+            let subproject = form
+                .get("subproject")
+                .cloned()
+                .or_else(|| shown.as_ref().map(|setup| setup.subproject.clone()))
+                .ok_or_else(|| "missing form field: subproject".to_string())?;
+            let is_removed = shown.is_some()
+                && store
+                    .replace_shown(&repository_id, &subproject, shown.as_ref(), None)
+                    .map_err(|error| error.to_string())?;
+            if !is_removed {
+                return write_project_setup_changed_since(stream, request);
+            }
+            let body = project_setup_json(&root, Some("done"))?;
+            write_response(stream, request, 200, "application/json", &body)
+        }
+        "save" | "set" => {
+            let submitted: workspace_engine::ProjectSetup =
+                serde_json::from_str(&required_form(&form, "setup")?)
+                    .map_err(|_| "The setup could not be read.".to_string())?;
+            if let Some(subproject) = form.get("subproject")
+                && *subproject != submitted.subproject
+            {
+                return Err("The subproject does not match the setup.".to_string());
+            }
+            let current = saved
+                .iter()
+                .find(|saved| saved.subproject == submitted.subproject);
+            if current != shown.as_ref() {
+                return write_project_setup_changed_since(stream, request);
+            }
+            let validated = match current {
+                Some(current) => workspace_engine::edit_setup(
+                    &root,
+                    current,
+                    submitted,
+                    &engine.scanner,
+                    &engine.path_policy,
+                ),
+                None => workspace_engine::user_setup(
+                    &root,
+                    submitted,
+                    &engine.scanner,
+                    &engine.path_policy,
+                ),
+            }
+            .map_err(|error| error.to_string())?;
+            // Compared again under the store's lock: the check above only saves
+            // refusing an edit of a setup that is gone.
+            if !store
+                .replace_shown(
+                    &repository_id,
+                    &validated.subproject,
+                    shown.as_ref(),
+                    Some(&validated),
+                )
+                .map_err(|error| error.to_string())?
+            {
+                return write_project_setup_changed_since(stream, request);
+            }
+            let body = project_setup_json(&root, Some("done"))?;
+            write_response(stream, request, 200, "application/json", &body)
+        }
+        other => Err(format!("Unknown project setup action: {other}")),
+    }
+}
+
+fn write_project_setup_changed_since(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    write_response(
+        stream,
+        request,
+        200,
+        "application/json",
+        "{\"outcome\":\"changed_since\"}",
+    )
+}
+
+fn project_setup_json(root: &Path, outcome: Option<&str>) -> Result<String, String> {
+    let engine = engine_for_repo(&root.to_string_lossy())?;
+    let repository_id = workspace_engine::repository_id_for_root(root);
+    let store = workspace_engine::SetupStore::new(&engine.config.data_dir, engine.scanner.clone());
+    let saved = store
+        .saved(&repository_id)
+        .map_err(|error| error.to_string())?;
+    let mut setups = Vec::new();
+    for setup in saved {
+        let mut value = serde_json::to_value(&setup).map_err(|error| error.to_string())?;
+        if let Some(commands) = value
+            .get_mut("commands")
+            .and_then(|value| value.as_array_mut())
+        {
+            for (index, command) in setup.commands.iter().enumerate() {
+                let check = workspace_engine::CheckId::new(
+                    command.directory.clone(),
+                    command.command.clone(),
+                );
+                let history = store
+                    .history(&repository_id, &check)
+                    .map_err(|error| error.to_string())?;
+                if let Some(entry) = commands
+                    .get_mut(index)
+                    .and_then(|value| value.as_object_mut())
+                {
+                    entry.insert(
+                        "workedHere".to_string(),
+                        serde_json::json!(history.passed_once),
+                    );
+                    entry.insert(
+                        "lastFullMs".to_string(),
+                        serde_json::json!(history.last_full_ms),
+                    );
+                }
+            }
+        }
+        setups.push(value);
+    }
+    let mut body = serde_json::json!({
+        "repositoryId": repository_id,
+        "setups": setups,
+    });
+    if let Some(outcome) = outcome {
+        body["outcome"] = serde_json::json!(outcome);
+    }
+    serde_json::to_string(&body).map_err(|error| error.to_string())
+}
+
 /// `GET /api/command-rules?repo=`: Settings › Commands (spec 111 Task 5).
 /// Damaian's built-in defaults, then every command rule in force for the
 /// repository in evaluation order (repository, profile, user, admin; D1),

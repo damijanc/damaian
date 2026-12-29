@@ -4689,7 +4689,21 @@ impl SessionStore {
     /// [`crate::project_setup::check_setup`] accepted: they remove credentials,
     /// and this writes what it is given.
     pub fn append_project_setup(&self, session_id: &str, setup: &ProjectSetup) -> Result<()> {
-        let payload = serde_json::json!({ "setup": setup });
+        let mut setup = setup.clone();
+        let store = SetupStore::new(
+            self.data_dir(),
+            crate::secret_scanner::SecretScanner::new(Vec::new()),
+        );
+        if let Some(previous) = self
+            .setups_in_force(session_id, &store)?
+            .into_iter()
+            .find(|known| known.subproject == setup.subproject)
+        {
+            crate::project_setup::keep_user_places(&previous, &mut setup);
+        }
+        // The time decides against a later change in Settings.
+        let at = u64::try_from(now_millis()).unwrap_or(u64::MAX);
+        let payload = serde_json::json!({ "setup": setup, "atMs": at });
         self.append_session_event(session_id, "project_setup_in_force", &payload.to_string())
     }
 
@@ -4707,7 +4721,8 @@ impl SessionStore {
             .any(|payload| payload["subproject"] == subproject))
     }
 
-    /// The session's own setup, else the saved one. Reads stored state only.
+    /// The session's own setup, else the saved one. Reads stored state only. One
+    /// from before the user's last change in Settings does not count.
     pub fn setup_in_force(
         &self,
         session_id: &str,
@@ -4759,13 +4774,18 @@ impl SessionStore {
         store: &SetupStore,
     ) -> Result<Vec<ProjectSetup>> {
         let mut setups: BTreeMap<String, ProjectSetup> = BTreeMap::new();
+        let mut changed = BTreeMap::new();
         if let Some(repository_id) = self.setup_repository_id(session_id)? {
+            changed = store.changed_in_settings(&repository_id)?;
             for setup in store.saved(&repository_id)? {
                 setups.insert(setup.subproject.clone(), setup);
             }
         }
         for mut payload in self.setup_events_for(session_id, "project_setup_in_force")? {
-            if let Ok(setup) = serde_json::from_value::<ProjectSetup>(payload["setup"].take()) {
+            let at = payload["atMs"].as_u64().unwrap_or(0);
+            if let Ok(setup) = serde_json::from_value::<ProjectSetup>(payload["setup"].take())
+                && changed.get(&setup.subproject).is_none_or(|last| at > *last)
+            {
                 setups.insert(setup.subproject.clone(), setup);
             }
         }

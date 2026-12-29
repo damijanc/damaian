@@ -148,6 +148,71 @@ pub fn verify_sources(
     Ok(setup)
 }
 
+/// The setup a user edited in Settings, against the one the page showed them
+/// (spec 122 Task 10). A command whose text or metadata changed is theirs; the
+/// rest keep their origin and sources. Then [`check_setup`] holds it to the
+/// limits and refusals of a proposal.
+pub fn edit_setup(
+    root: &Path,
+    shown: &ProjectSetup,
+    edited: ProjectSetup,
+    scanner: &SecretScanner,
+    policy: &PathPolicy,
+) -> Result<ProjectSetup> {
+    if edited.subproject != shown.subproject {
+        return Err(refused(
+            "That setup belongs to another part of the project.",
+        ));
+    }
+    let mut setup = edited;
+    for (index, command) in setup.commands.iter_mut().enumerate() {
+        let Some(before) = shown.commands.get(index) else {
+            command.origin = CommandOrigin::User;
+            command.sources.clear();
+            continue;
+        };
+        let unchanged = before.part == command.part
+            && before.kind == command.kind
+            && before.command == command.command
+            && before.directory == command.directory
+            && before.covers == command.covers
+            && before.runs_in == command.runs_in;
+        if unchanged {
+            command.origin = before.origin;
+            command.sources = before.sources.clone();
+        } else {
+            command.origin = CommandOrigin::User;
+            if before.part == command.part
+                && before.kind == command.kind
+                && before.directory == command.directory
+                && before.covers == command.covers
+            {
+                command.sources = before.sources.clone();
+            } else {
+                command.sources.clear();
+            }
+        }
+    }
+    setup.source_hashes = shown.source_hashes.clone();
+    check_setup(root, setup, scanner, policy)
+}
+
+/// A setup written into an empty subproject from Settings: every command is
+/// the user's. Validated like a proposal.
+pub fn user_setup(
+    root: &Path,
+    mut setup: ProjectSetup,
+    scanner: &SecretScanner,
+    policy: &PathPolicy,
+) -> Result<ProjectSetup> {
+    for command in &mut setup.commands {
+        command.origin = CommandOrigin::User;
+        command.sources.clear();
+    }
+    setup.source_hashes.clear();
+    check_setup(root, setup, scanner, policy)
+}
+
 /// The setup within its limits, without credentials and with every directory
 /// inside the opened folder. Origins and sources stay as they are.
 pub fn check_setup(
@@ -1552,6 +1617,10 @@ struct SetupFile {
     version: u32,
     setups: Vec<ProjectSetup>,
     history: Vec<StoredHistory>,
+    /// When the user last edited or removed a subproject's setup in Settings, by
+    /// subproject. What a conversation worked out before that no longer counts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    changed_in_settings: BTreeMap<String, u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1568,6 +1637,7 @@ impl SetupFile {
             version: FILE_VERSION,
             setups: Vec::new(),
             history: Vec::new(),
+            changed_in_settings: BTreeMap::new(),
         }
     }
 
@@ -1580,6 +1650,17 @@ impl SetupFile {
             .any(|command| {
                 command.command == check.command && command.directory == check.working_directory
             })
+    }
+
+    fn put(&mut self, setup: ProjectSetup) {
+        match self
+            .setups
+            .iter_mut()
+            .find(|saved| saved.subproject == setup.subproject)
+        {
+            Some(saved) => *saved = setup,
+            None => self.setups.push(setup),
+        }
     }
 
     fn forget_the_rest(&mut self) {
@@ -1622,22 +1703,66 @@ impl SetupStore {
     /// Saves a setup that [`verify_sources`] or [`check_setup`] accepted, in
     /// place of the one its subproject had.
     pub fn save(&self, repository_id: &str, setup: &ProjectSetup) -> Result<()> {
+        let mut setup = self.storable(setup)?;
+        self.change(repository_id, |file| {
+            if let Some(previous) = file
+                .setups
+                .iter()
+                .find(|saved| saved.subproject == setup.subproject)
+            {
+                keep_user_places(previous, &mut setup);
+            }
+            file.put(setup);
+        })
+    }
+
+    /// Puts `edited` in place of the setup Settings showed, or removes that one.
+    /// `false`, with nothing written, when it is no longer the saved one. The
+    /// comparison is made under the lock of the change.
+    pub fn replace_shown(
+        &self,
+        repository_id: &str,
+        subproject: &str,
+        shown: Option<&ProjectSetup>,
+        edited: Option<&ProjectSetup>,
+    ) -> Result<bool> {
+        let edited = edited.map(|setup| self.storable(setup)).transpose()?;
+        let mut is_current = false;
+        self.change(repository_id, |file| {
+            let current = file
+                .setups
+                .iter()
+                .find(|saved| saved.subproject == subproject);
+            is_current = current == shown;
+            if !is_current {
+                return;
+            }
+            match edited {
+                Some(edited) => file.put(edited),
+                None => file.setups.retain(|saved| saved.subproject != subproject),
+            }
+            let now = u64::try_from(crate::hash::now_millis()).unwrap_or(u64::MAX);
+            file.changed_in_settings.insert(subproject.to_string(), now);
+        })?;
+        Ok(is_current)
+    }
+
+    /// When the user last changed each subproject's setup in Settings.
+    pub(crate) fn changed_in_settings(&self, repository_id: &str) -> Result<BTreeMap<String, u64>> {
+        Ok(self
+            .read(repository_id)?
+            .map(|file| file.changed_in_settings)
+            .unwrap_or_default())
+    }
+
+    fn storable(&self, setup: &ProjectSetup) -> Result<ProjectSetup> {
         let mut setup = setup.clone();
         for note in &mut setup.notes {
             *note = self.scanner.redact(note).text;
         }
         check_shape(&setup)?;
         refuse_secrets(&setup, &self.scanner)?;
-        self.change(repository_id, |file| {
-            match file
-                .setups
-                .iter_mut()
-                .find(|saved| saved.subproject == setup.subproject)
-            {
-                Some(saved) => *saved = setup,
-                None => file.setups.push(setup),
-            }
-        })
+        Ok(setup)
     }
 
     pub fn remove(&self, repository_id: &str, subproject: &str) -> Result<()> {
@@ -1730,6 +1855,50 @@ impl SetupStore {
             .map_err(|error| ClientError::Io(format!("setup serialization: {error}")))?;
         write_replacing(&path, &content)
     }
+}
+
+/// A command the user wrote keeps the place it had, even when a new proposal
+/// names it again at the end (spec 122 Task 10).
+pub(crate) fn keep_user_places(previous: &ProjectSetup, setup: &mut ProjectSetup) {
+    let places: Vec<(usize, &SetupCommand)> = previous
+        .commands
+        .iter()
+        .enumerate()
+        .filter(|(_, command)| command.origin == CommandOrigin::User)
+        .collect();
+    if places.is_empty() {
+        return;
+    }
+    let same_slot = |old: &SetupCommand, new: &SetupCommand| {
+        old.part == new.part
+            && old.kind == new.kind
+            && old.directory == new.directory
+            && old.covers == new.covers
+    };
+    let mut ordered: Vec<Option<SetupCommand>> = vec![None; setup.commands.len()];
+    let mut rest = Vec::new();
+    for command in setup.commands.drain(..) {
+        let place = (command.origin == CommandOrigin::User)
+            .then(|| {
+                places
+                    .iter()
+                    .find(|(_, old)| same_slot(old, &command))
+                    .map(|(index, _)| *index)
+            })
+            .flatten()
+            .filter(|index| *index < ordered.len() && ordered[*index].is_none());
+        match place {
+            Some(index) => ordered[index] = Some(command),
+            None => rest.push(command),
+        }
+    }
+    let mut rest = rest.into_iter();
+    for slot in &mut ordered {
+        if slot.is_none() {
+            *slot = rest.next();
+        }
+    }
+    setup.commands = ordered.into_iter().flatten().chain(rest).collect();
 }
 
 enum Stored {
