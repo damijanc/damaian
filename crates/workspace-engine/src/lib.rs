@@ -105,6 +105,7 @@ pub use branch::{
     RebasePreparation, slugify_branch_title, suggest_branch_name, validate_branch_prefix,
 };
 pub use cancel::CancelToken;
+pub use chat::agent_command_proposal;
 pub use chat::{
     AgentCheckBatch, AgentCommandProposal, AgentContextReview, AgentFallbackProposal,
     AgentFetchProposal, AgentPatchProposal, AgentPlanProposal, AgentPullRequestProposal,

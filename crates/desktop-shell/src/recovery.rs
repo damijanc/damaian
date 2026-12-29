@@ -12,14 +12,13 @@ use std::sync::{Mutex, OnceLock};
 use workspace_engine::{
     AgentFetchProposal, CommandProposal, PausedTurns, PendingVerification, ProposedPatch,
     QUESTION_WAITING_HEADLINE, ReattachedApproval, RecoveredTask, TaskStatus, WorkspaceEngine,
-    allow_always_eligible, classify_session, command_approval_prompt, headline,
-    pending_verifications, read_pending_approval, reattach_pending_approvals, resume_allowed,
-    resume_blocked_reason,
+    classify_session, headline, pending_verifications, read_pending_approval,
+    reattach_pending_approvals, resume_allowed, resume_blocked_reason,
 };
 
 use crate::{
-    check_batch_card_json, escape_json, fetch_proposal_json, patch_payload_json, plan_json,
-    pull_request_proposal_json,
+    agent_command_json, check_batch_card_json, escape_json, fetch_proposal_json,
+    patch_payload_json, plan_json, pull_request_proposal_json,
 };
 
 /// What an interrupted commit can be inspected against: the expected old
@@ -1034,21 +1033,12 @@ fn describe_approval(
     }
 }
 
-/// Shaped exactly like `/api/propose-command`'s response, so the reattached
-/// card is the same component rather than a second one.
+/// The live card's own payload, so a restored card names the same folder and
+/// source. Running "for this session" stays an answer to a live card only.
 fn command_proposal_json(engine: &WorkspaceEngine, proposal: &CommandProposal) -> String {
-    format!(
-        "{{\"proposalId\":\"{}\",\"command\":\"{}\",\"prompt\":\"{}\",\"risk\":\"{}\",\"requiresApproval\":{},\"blocked\":{},\"cause\":\"{}\",\"reason\":\"{}\",\"allowAlways\":{},\"allowBrowserDiagnosticsForSession\":false}}",
-        escape_json(&proposal.id),
-        escape_json(&proposal.command),
-        escape_json(&command_approval_prompt(proposal)),
-        proposal.risk.as_str(),
-        proposal.requires_approval,
-        proposal.blocked,
-        escape_json(proposal.reasons.first().map(String::as_str).unwrap_or("")),
-        escape_json(&proposal.reason),
-        allow_always_eligible(&engine.config, &proposal.command, proposal.blocked)
-    )
+    let mut card = workspace_engine::agent_command_proposal(&engine.config, proposal);
+    card.session_approvable = false;
+    agent_command_json(&card)
 }
 
 /// The prompt the user typed, for a resume to re-send and for `Inspect` to
@@ -2582,6 +2572,31 @@ mod tests {
             assert_eq!(card["payload"][id_field], proposal_id, "{kind}: {card}");
             assert!(card.to_string().contains(shown), "{kind}: {card}");
         }
+    }
+
+    /// Found trying spec 122 on a real project: a restored card said "in
+    /// repository root" for every check and no longer named its source.
+    #[test]
+    fn a_redrawn_check_card_keeps_its_folder_and_source() {
+        let (engine, dir) = engine("pending-card-check-source");
+        let mut check = engine
+            .validation_orchestrator
+            .propose_command(&dir, "cargo test", "Desktop command proposal")
+            .unwrap();
+        let folder = Path::new(&check.repository_root).join("api");
+        check.working_directory = folder.to_string_lossy().to_string();
+        check.setup_source = Some("From api/Makefile".to_string());
+        engine.command_store.save_proposal(&check).unwrap();
+        let pending = format!(
+            r#"{{"proposal_id":"checks_s","check_batch":{{"checks":[{{"proposal_id":"{}"}}]}}}}"#,
+            check.id
+        );
+        let (session_id, task) = paused_on(&engine, &dir, "checks", "checks_s", Some(&pending));
+        let card = pending_card(&engine, &session_id, &task.id)["card"].clone();
+        let shown = &card["payload"]["checks"][0];
+        assert_eq!(shown["directory"], "api", "{card}");
+        assert_eq!(shown["setupSource"], "From api/Makefile", "{card}");
+        assert_eq!(shown["sessionApprovable"], false, "{card}");
     }
 
     /// Found closing out spec 114: a check card redrawn after a restart or a

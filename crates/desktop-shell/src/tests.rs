@@ -2230,8 +2230,9 @@ fn app_js_settles_a_decision_as_soon_as_it_is_answered() {
 /// The page itself never scrolls in the wide layout. `overflow: hidden` on
 /// the body still let `scrollIntoView` scroll it whenever anything poked
 /// past the window, which hid the header and the top of the sidebar
-/// (2026-11-12). `.app` is pinned to the window and clips, and only the
-/// narrow layout, which scrolls the page on purpose, undoes that.
+/// (2026-11-12). `.app` is pinned to the window and clips. Only the layout with
+/// one column undoes that, and the desktop window is never that narrow: at
+/// 1024 pixels a long approval card scrolled the header away (2026-12-29).
 #[test]
 fn the_wide_layout_pins_the_app_to_the_window() {
     let css = super::STYLE_CSS;
@@ -2243,7 +2244,15 @@ fn the_wide_layout_pins_the_app_to_the_window() {
             "`.app` lacks `{declaration}`: {rule}"
         );
     }
-    let narrow = &css[css.find("@media (max-width: 1100px)").unwrap()..];
+    let medium = css.find("@media (max-width: 1100px)").unwrap();
+    let narrow = medium + css[medium..].find("@media (max-width: 760px)").unwrap();
+    let (medium, narrow) = (&css[medium..narrow], &css[narrow..]);
+    assert!(!medium.contains("position: static;"), "{medium}");
+    assert!(!medium.contains("overflow: auto;"), "{medium}");
+    let window: serde_json::Value =
+        serde_json::from_str(include_str!("../../desktop-app/tauri.conf.json")).unwrap();
+    let least = window["app"]["windows"][0]["minWidth"].as_u64().unwrap();
+    assert!(least > 760, "{least}");
     let narrow_app = &narrow[narrow.find(".app {").unwrap()..];
     let narrow_app = &narrow_app[..narrow_app.find('}').unwrap()];
     assert!(narrow_app.contains("position: static;"), "{narrow_app}");

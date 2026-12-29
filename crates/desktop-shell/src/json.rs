@@ -398,7 +398,7 @@ pub(crate) fn command_proposal_json(result: &ChatTurnResult) -> String {
 /// One check or command proposal as the card renders it. Shared by the single
 /// command card and the check batch so a check cannot show a different risk,
 /// cause or `Allow Always` answer from the command it names.
-fn agent_command_json(proposal: &workspace_engine::AgentCommandProposal) -> String {
+pub(crate) fn agent_command_json(proposal: &workspace_engine::AgentCommandProposal) -> String {
     format!(
         "{{\"proposalId\":\"{}\",\"command\":\"{}\",\"prompt\":\"{}\",\"risk\":\"{}\",\"requiresApproval\":{},\"blocked\":{},\"cause\":\"{}\",\"reason\":\"{}\",\"allowAlways\":{},\"allowBrowserDiagnosticsForSession\":{},\"sessionApprovable\":{},\"sessionApprovalRefusal\":\"{}\",\"directory\":\"{}\",\"setupSource\":\"{}\",\"setupRunsIn\":\"{}\"}}",
         escape_json(&proposal.id),

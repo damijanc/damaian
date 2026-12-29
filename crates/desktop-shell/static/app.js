@@ -17052,6 +17052,8 @@ function createCheckBatchCard(
     cause.textContent = [check.cause || "", ...setupNotes].filter(Boolean).join(" · ");
 
     row.append(run, command, risk, cause);
+    const grants = document.createElement("div");
+    grants.className = "check-batch-grants";
 
     let always = null;
     if (check.allowAlways && !decide) {
@@ -17064,7 +17066,7 @@ function createCheckBatchCard(
         always.disabled = !run.checked;
       });
       grant.append(always, document.createTextNode(" Always allow"));
-      row.append(grant);
+      grants.append(grant);
     }
     // Spec 109 D5: per check, only where the engine says it qualifies.
     let forSession = null;
@@ -17079,8 +17081,9 @@ function createCheckBatchCard(
         forSession.disabled = !run.checked;
       });
       grant.append(forSession, document.createTextNode(" For this session"));
-      row.append(grant);
+      grants.append(grant);
     }
+    if (grants.childElementCount) row.append(grants);
     list.append(row);
     return { check, run, always, forSession };
   });

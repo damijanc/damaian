@@ -134,7 +134,7 @@ wrong, so its source and the proof that it ran matter most to them.
    | Part | Meaning | Example |
    |---|---|---|
    | Install | Fetch dependencies | `composer install` |
-   | Start | Bring up what the checks need | `make up` |
+   | Start | Bring up what the checks need, and end by itself; no development server or watcher | `make up` |
    | Checks | Tests, lint, type check, build | `make backend-test` |
    | Related tests | How to run only some of the tests | `vendor/bin/phpunit <files>` |
    | Where | On this Mac, or in Docker | Docker, service `backend` |

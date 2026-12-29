@@ -21,10 +21,8 @@ pub(super) fn command_proposal_response(proposal: &CommandProposal) -> String {
     }
 }
 
-pub(super) fn agent_command_proposal(
-    config: &Config,
-    proposal: &CommandProposal,
-) -> AgentCommandProposal {
+/// A stored proposal as its card shows it, live and after a restart.
+pub fn agent_command_proposal(config: &Config, proposal: &CommandProposal) -> AgentCommandProposal {
     let session_refusal = crate::command_policy::session_approval_refusal(
         config,
         &proposal.command,

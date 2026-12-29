@@ -146,6 +146,7 @@ mod fallback_budget;
 use fallback_budget::*;
 mod fetch;
 mod formatting;
+pub use formatting::agent_command_proposal;
 use formatting::*;
 mod memory_recall;
 mod pending;
