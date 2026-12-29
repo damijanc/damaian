@@ -577,9 +577,9 @@ Checks: `npm run lint:web`, `cargo nextest run -p desktop-shell project_setup`,
         its commands no width; under 1100 pixels the whole window scrolled; a
         card restored after a restart said "repository root" for every check and
         had lost its source.
-      - Open: the report says "Not verified" although each check passed, because a
-        changed `.ts` file always asks for a browser check, also in a library
-        that has no page.
+      - Also fixed, by the owner's decision: the report said "Not verified"
+        although each check passed, because a changed `.ts` file always asked for
+        a browser check. It now asks only once a page was opened (spec 23 §5.4).
 - [ ] The owner's own multi-repository workspace, by the owner or beside them.
       Record only what a reader needs, without names.
 - [ ] Repeat what `context.md` §3 found with the small made-up workspace. Each

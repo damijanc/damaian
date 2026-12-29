@@ -316,6 +316,12 @@ as verified, and not as failed. Saying "I could not check this because nothing w
 serving the page" is a useful report line; inferring success from an unreachable
 page is not.
 
+**Amended 2026-12-29 (owner decision, from spec 122's trial on a real library).**
+A changed JavaScript or TypeScript file selects the browser check only once the
+session has a target page. A script can belong to a library or a server without
+any page, and there the skip made every task end as "Not verified". Changed HTML
+and CSS still select it, and a missing target is still a named skip.
+
 ### 5.5 Repair, bounded
 
 On a failing check, its findings ([spec 22](../22_findings_model_and_panel/proposal.md)) are

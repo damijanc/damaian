@@ -1600,8 +1600,11 @@ only remove an entry, never add one.
 
 **Browser checks.** When a changed path is a web asset and the session already
 has a diagnostic target, the loop reruns an inspection at that page under the
-same session allowance. With no target, or a page that is not reachable, the
-check is skipped with `no running target`; it is never inferred as verified.
+same session allowance. If the page is not reachable, the check is skipped with
+`no running target`; it is never inferred as verified. With no target, a changed
+HTML or CSS file is reported the same way. A changed JavaScript or TypeScript
+file is not, because it may belong to a library or a server that has no page:
+open the page once in the conversation when you want it checked.
 
 Verification runs only in Code mode. Ask, Plan and Review have nothing applied
 to verify. From the command line, `damaian verify <repo> <session>` runs it and

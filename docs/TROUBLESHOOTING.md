@@ -1888,8 +1888,9 @@ card's boxes start unticked, so answering without ticking any skips every check
 2026-10-31 it read *Submit checks*, which did not say so. A skipped check is not
 run again by itself. Ask the agent to verify again, or run the checks yourself.
 
-**A browser check was skipped.** `no running target` means no stored diagnostic
-target existed, or the page could not be reached. Start the app and inspect the
+**A browser check was skipped.** `no running target` means the page could not
+be reached, or an HTML or CSS file changed and no page was opened in this
+conversation yet. Start the app and inspect the
 page once, then run verification again. Without a session grant for browser
 diagnostics the check is skipped with the policy reason instead of running
 unasked.

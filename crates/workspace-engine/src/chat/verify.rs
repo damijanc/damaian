@@ -681,9 +681,10 @@ impl ChatOrchestrator {
     /// Builds the browser check for a web-asset change (proposal §5.4).
     ///
     /// `None` when no changed path is a web asset: then there is no browser
-    /// check at all, not a skip. With a changed web asset the check is always
-    /// selected; only the target and the session's diagnostic approval decide
-    /// whether it runs.
+    /// check at all, not a skip. Markup and styles always select the check, and
+    /// a missing target is a skip the report names. A script may belong to a
+    /// library or a server that has no page, so it selects the check only once
+    /// this session has opened one.
     fn browser_check(
         &self,
         session_id: &str,
@@ -691,13 +692,13 @@ impl ChatOrchestrator {
         task: &Task,
         changed: &[String],
     ) -> Result<Option<BrowserCheck>> {
-        let web_changed = changed.iter().any(|path| {
-            matches!(
-                detect_language(path),
-                "html" | "css" | "javascript" | "typescript"
-            )
-        });
-        if !web_changed {
+        let changed_any = |languages: [&str; 2]| {
+            changed
+                .iter()
+                .any(|path| languages.contains(&detect_language(path)))
+        };
+        let page_changed = changed_any(["html", "css"]);
+        if !page_changed && !changed_any(["javascript", "typescript"]) {
             return Ok(None);
         }
         let Some(record) = self
@@ -707,7 +708,7 @@ impl ChatOrchestrator {
             .flatten()
             .max_by_key(|record| record.recorded_at_ms)
         else {
-            return Ok(Some(BrowserCheck::Skipped {
+            return Ok(page_changed.then(|| BrowserCheck::Skipped {
                 check: CheckId::browser("the changed page"),
                 reason: SkipReason::NoRunningTarget,
             }));

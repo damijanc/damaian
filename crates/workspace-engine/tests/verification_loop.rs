@@ -4668,11 +4668,15 @@ fn seed_browser_target(engine: &WorkspaceEngine, session_id: &str) {
 }
 
 fn web_change(engine: &WorkspaceEngine, root: &std::path::Path) -> String {
+    web_change_of(engine, root, "src/app.js")
+}
+
+fn web_change_of(engine: &WorkspaceEngine, root: &std::path::Path, file: &str) -> String {
     let (session, _task) = applied_change(
         engine,
         root,
         &[(
-            "src/app.js",
+            file,
             "export const answer = 1;\n",
             "export const answer = 2;\n",
         )],
@@ -4781,14 +4785,14 @@ fn an_unreachable_page_is_skipped_with_no_running_target() {
 }
 
 #[test]
-fn a_web_change_with_no_stored_target_is_skipped_with_no_running_target() {
+fn a_style_change_with_no_stored_target_is_skipped_with_no_running_target() {
     let root = temp_dir("browser-no-target");
     let data_dir = temp_dir("browser-no-target-data");
     let mut engine = verify_engine(&root, &data_dir, "/usr/bin/true", &[], &[]);
     engine
         .chat_orchestrator
         .set_web_diagnostics_runner(WebDiagnosticsRunnerHandle::new(StubBrowserRunner::clean()));
-    let session = web_change(&engine, &root);
+    let session = web_change_of(&engine, &root, "src/app.css");
     engine
         .session_store
         .allow_browser_diagnostics_for_session(&session, "tester")
@@ -4805,6 +4809,26 @@ fn a_web_change_with_no_stored_target_is_skipped_with_no_running_target() {
         .find(|item| item.check.is_browser())
         .expect("the browser check is skipped");
     assert_eq!(skipped.reason, SkipReason::NoRunningTarget);
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&data_dir);
+}
+
+/// Found on a real library: each of its checks passed, and the report still
+/// said "Not verified" because no page was running (2026-12-29).
+#[test]
+fn a_script_change_with_no_stored_target_has_no_browser_check() {
+    let root = temp_dir("browser-script");
+    let data_dir = temp_dir("browser-script-data");
+    let engine = verify_engine(&root, &data_dir, "/usr/bin/true", &[], &[]);
+    let session = web_change(&engine, &root);
+    let mut adapter = MockModelAdapter::new("");
+
+    let result = run_verification(&engine, &root, &session, &mut adapter);
+
+    let report = result.verification_report.as_ref().unwrap();
+    assert!(!report.skipped.iter().any(|item| item.check.is_browser()));
+    assert!(report.behaviour_verified.is_empty());
 
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&data_dir);
