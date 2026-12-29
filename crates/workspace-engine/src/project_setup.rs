@@ -900,6 +900,17 @@ fn texts_to_find(command: &str) -> Vec<String> {
         }
     }
     texts.retain(|text| !text.is_empty());
+    // One tool with two names: many projects still write the old one.
+    let renamed: Vec<String> = texts
+        .iter()
+        .filter_map(|text| {
+            let old = text.strip_prefix("docker-compose ");
+            let new = text.strip_prefix("docker compose ");
+            old.map(|rest| format!("docker compose {rest}"))
+                .or_else(|| new.map(|rest| format!("docker-compose {rest}")))
+        })
+        .collect();
+    texts.extend(renamed);
     texts
 }
 
@@ -1227,6 +1238,12 @@ impl<'a> ComposeCall<'a> {
             }
         }
     }
+}
+
+/// Whether `command` runs something inside a container of Compose, which is
+/// more than bringing the container up.
+pub(crate) fn runs_inside_a_container(command: &str) -> bool {
+    matches!(container_service(command), Some(Some(_)))
 }
 
 /// The service a command runs in, `Some(None)` for a container without one, and

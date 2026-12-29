@@ -1538,7 +1538,7 @@ impl ChatOrchestrator {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn close_check_that_could_not_run(
+    pub(super) fn close_check_that_could_not_run(
         &self,
         session: &Session,
         task: &Task,

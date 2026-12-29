@@ -885,14 +885,29 @@ fn whole(request: &ModelRequest) -> String {
 // What the step may do
 // ---------------------------------------------------------------------------
 
+/// Found on a real PHP project: the model read good files in all of its rounds
+/// and never answered, so npm checks ran for a changed PHP file.
 #[test]
-fn the_step_makes_at_most_six_requests() {
+fn the_step_keeps_two_rounds_for_the_answer() {
     let project = Project::shop("rounds");
     let session = project.patch(None, &[("src/price.js", "let price = 2;\n")]);
     let list = || vec![("list_directory", json!({}))];
-    let turn = project.verify(&session, (0..9).map(|_| list()).collect());
-    assert_eq!(turn.requests.len(), 6);
+    let turn = project.verify(&session, (0..12).map(|_| list()).collect());
+    assert_eq!(turn.requests.len(), 8);
     assert!(came_to_the_checks(&turn.result));
+
+    let (reading, answering) = turn.requests.split_at(6);
+    for request in reading {
+        assert!(tool_names(request).contains(&"list_directory"));
+        assert!(!whole(request).contains("You can read no more files"));
+    }
+    for request in answering {
+        assert_eq!(tool_names(request), ["propose_setup", "select_tests"]);
+        assert_eq!(
+            whole(request).matches("You can read no more files").count(),
+            1
+        );
+    }
 }
 
 #[test]

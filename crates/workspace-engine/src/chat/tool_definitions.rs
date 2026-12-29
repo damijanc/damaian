@@ -278,7 +278,7 @@ pub(super) fn propose_setup_tool_definition() -> ToolDefinition {
             "sources": {
                 "type": "array",
                 "items": { "type": "string" },
-                "description": "The files that show the command, by their paths in the opened folder. For an install, the lock file and the manifest. For a command in a container, the file with the service and the file with the command",
+                "description": "The files that show the command, by their paths in the opened folder. For an install, the lock file and the manifest. For a command in a container, the file with the service and the file with the command: `docker compose run app composer lint` needs docker-compose.yml and composer.json. Without them the user is told that the command was not found in the project",
             },
         },
         "required": ["part", "command", "directory", "sources"],

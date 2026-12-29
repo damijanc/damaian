@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::project_setup::{CommandHistory, RunsIn, SetupCommand, SetupPart};
 use crate::repository_map::VENDOR_DIRECTORIES;
 use crate::verification::{CheckId, CheckTermination};
+use crate::visible_text::visible_line;
 
 /// What comes after a run of a setup's check.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +56,11 @@ pub enum CheckTrouble {
     ServiceNotRunning {
         service: Option<String>,
     },
+    /// The setup's Install command ran for it and failed. What it left behind
+    /// can still end well without checking anything.
+    InstallFailed {
+        command: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +89,10 @@ impl CheckTrouble {
                 Some(service) => format!("the service `{service}` is not running"),
                 None => "its container is not running".to_string(),
             },
+            Self::InstallFailed { command } => format!(
+                "`{}`, which installs what it needs, failed",
+                visible_line(command)
+            ),
         }
     }
 
@@ -90,9 +100,9 @@ impl CheckTrouble {
     pub(crate) fn termination(&self) -> CheckTermination {
         match self {
             Self::MissingTool(_) => CheckTermination::MissingExecutable,
-            Self::DockerNotRunning | Self::ServiceNotRunning { .. } => {
-                CheckTermination::UnavailableInfrastructure
-            }
+            Self::DockerNotRunning
+            | Self::ServiceNotRunning { .. }
+            | Self::InstallFailed { .. } => CheckTermination::UnavailableInfrastructure,
         }
     }
 }
@@ -176,7 +186,7 @@ fn may_help(command: &SetupCommand, trouble: Option<&CheckTrouble>, passed_once:
                 && !is_docker(&tool.program)
                 && command.command.split_whitespace().next() != Some(tool.program.as_str())
         }
-        None => !passed_once,
+        Some(CheckTrouble::InstallFailed { .. }) | None => !passed_once,
     }
 }
 
@@ -291,17 +301,45 @@ pub(crate) fn docker_trouble(output: &str) -> Option<CheckTrouble> {
     })
 }
 
-/// Why a run of `command` that did not end well could not check anything, from
-/// what it printed.
+/// The program that Composer's `vendor/bin/<program>` could not load. PHP only
+/// warns about it and ends with 0, so the run looks like one that passed.
+fn unloaded_php_program(output: &str) -> Option<&str> {
+    output.lines().find_map(|line| {
+        let line = line.trim();
+        let warning = line.strip_prefix("PHP ").unwrap_or(line);
+        let (target, rest) = warning
+            .strip_prefix("Warning:")?
+            .trim_start()
+            .strip_prefix("include(")?
+            .split_once(')')?;
+        let place = rest
+            .trim_start_matches(": ")
+            .strip_prefix("Failed to open stream: No such file or directory in ")?;
+        let (_, program) = place
+            .split_once(" on line ")?
+            .0
+            .rsplit_once("vendor/bin/")?;
+        (target.contains("vendor/bin/../") && !program.is_empty()).then_some(program)
+    })
+}
+
+/// Why a run of `command` could not check anything, from what it printed.
 pub(crate) fn trouble_of(
     command: &SetupCommand,
     exit_code: Option<i32>,
     output: &str,
 ) -> Option<CheckTrouble> {
-    if matches!(exit_code, None | Some(0)) {
+    let exit_code = exit_code?;
+    let output = without_colors(output);
+    if let Some(program) = unloaded_php_program(&output) {
+        return Some(CheckTrouble::MissingTool(MissingTool {
+            program: format!("vendor/bin/{program}"),
+            hint: None,
+        }));
+    }
+    if exit_code == 0 {
         return None;
     }
-    let output = without_colors(output);
     if let RunsIn::Docker { service: known } = &command.runs_in
         && let Some(trouble) = docker_trouble(&output)
     {
@@ -315,7 +353,7 @@ pub(crate) fn trouble_of(
     let through_make = output
         .lines()
         .any(|line| line.contains("make") && line.trim_end().ends_with("Error 127"));
-    if exit_code != Some(127) && !through_make {
+    if exit_code != 127 && !through_make {
         return None;
     }
     let program = output.lines().find_map(missing_program)?;

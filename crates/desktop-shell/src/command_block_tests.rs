@@ -87,7 +87,7 @@ fn an_answer_after_a_decision_takes_the_same_final_step() {
 
     let finish = app_js_function("finishResumedAnswer");
     let task = finish.find("target.message.dataset.taskId = payload.taskId");
-    let last = finish.find("return finalizeChatMessage(target, content, {");
+    let last = finish.find("return finalizeChatMessage(target, text, {");
     assert!(task.is_some() && task < last, "{finish}");
     // The user may have moved on: the answer keeps its own session and project.
     assert!(
@@ -95,6 +95,23 @@ fn an_answer_after_a_decision_takes_the_same_final_step() {
             && finish.contains("chatRepo: answerRepo"),
         "{finish}"
     );
+}
+
+/// Found on a real project: the whole report stood as one run of text above its
+/// own card. The user's command (spec 122 requirement 14) stays.
+#[test]
+fn a_report_is_not_shown_twice() {
+    let finish = app_js_function("finishResumedAnswer");
+    assert!(
+        finish.contains("withoutReportCopy(content, payload.verificationReport)"),
+        "{finish}"
+    );
+    let shorten = app_js_function("withoutReportCopy");
+    assert!(
+        shorten.contains("${verdict.headline}\\n${verdict.detail}\\n"),
+        "it finds the copy by the engine's own words: {shorten}"
+    );
+    assert!(shorten.contains("```run-command"), "{shorten}");
 }
 
 /// The final step asks the server to render. A stream that ended before it

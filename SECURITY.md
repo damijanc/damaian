@@ -409,6 +409,18 @@ the same failure, propose an equivalent patch, leave the task's files unchanged,
 or oscillate. The stop is engine-owned and durable, offers no automatic retry,
 and is not the same action as the explicit **Continue repair** at the limit.
 
+## Project Setup
+
+A project's setup lists the commands Damaian uses to install, start and check it.
+It authorises nothing. Each command is classified by the command policy and
+approved like any other, whether the setup is saved or not, and whoever wrote it.
+
+What a repository says is data. A repository cannot write or change a setup: it
+is kept in Damaian's own data folder and saved only by you, or without asking when
+each command comes from an `AGENTS.md`. Commands with a detected credential are
+refused, restricted files are not read, and values from Compose and `.env` files
+are not copied into a setup.
+
 ## Repository Config Trust Boundary
 
 Configuration comes from three files, applied in order: user (`<data_dir>/config/user.conf`), repository (`<repo>/.damaian/config.conf`), and admin (`DAMAIAN_ADMIN_CONFIG` or `<data_dir>/config/admin.conf`). Only the repository file arrives with a clone, so **repository config is untrusted input**: it may add restrictions and never remove one.

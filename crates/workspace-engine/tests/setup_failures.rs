@@ -465,6 +465,79 @@ fn missing_dependencies_are_offered_before_the_failure_counts() {
     assert_eq!(*project.asked.borrow(), 0);
 }
 
+/// Found on a real PHP project: the install broke off half-way, PHPUnit could
+/// not load, PHP ended with 0 and the report said that the tests passed.
+#[test]
+fn after_a_failed_install_nothing_counts_as_checked() {
+    const INSTALL: &str = "docker compose run --rm app composer install";
+    let project = Project::repository("broken-install", &PHP);
+    project.program(
+        "docker",
+        "case \"$*\" in *'composer install') touch \"$STATE/half\"; exit 1;; esac\n\
+         [ -f \"$STATE/half\" ] || { echo 'sh: 1: phpunit: not found' >&2; exit 127; }",
+    );
+    project.save("", vec![docker(install(INSTALL)), docker(related(RELATED))]);
+    let session = project.edit("tests/InvoiceTest.php", "<?php 2;");
+    let result = project.approve_all(project.verify(&session));
+
+    assert_eq!(project.ran(), [RUN, INSTALL], "the tests do not run again");
+    let report = report(&result);
+    assert!(report.passed.is_empty(), "{report:?}");
+    assert_eq!(report.could_not_run, [CheckId::new("", RUN)]);
+    assert!(
+        result.response.contains(&format!(
+            "`{INSTALL}`, which installs what it needs, failed"
+        )),
+        "{}",
+        result.response
+    );
+    assert_ne!(result.task.status, TaskStatus::Complete);
+    assert_eq!(*project.asked.borrow(), 0, "nothing was repaired");
+}
+
+/// The same with an install the user ran: Composer's program loads nothing.
+#[test]
+fn a_php_tool_that_did_not_load_has_not_passed() {
+    let project = Project::repository("not-loaded", &PHP);
+    project.program(
+        "docker",
+        "echo 'PHP Warning:  include(/app/vendor/bin/../phpunit/phpunit/phpunit): Failed to open stream: No such file or directory in /app/vendor/bin/phpunit on line 122' >&2",
+    );
+    project.save("", vec![docker(related(RELATED))]);
+    let session = project.edit("tests/InvoiceTest.php", "<?php 2;");
+    let result = project.approve_all(project.verify(&session));
+    assert!(report(&result).passed.is_empty());
+    assert_eq!(report(&result).could_not_run, [CheckId::new("", RUN)]);
+    assert!(
+        result
+            .response
+            .contains("`vendor/bin/phpunit` was not found in the container"),
+        "{}",
+        result.response
+    );
+}
+
+/// Containers first, then the install in them, then what needs both.
+#[test]
+fn the_commands_that_prepare_come_in_the_order_they_need() {
+    const INSTALL: &str = "docker compose exec -T app composer install";
+    const SEED: &str = "docker compose exec -T app php artisan migrate";
+    let project = Project::repository("order", &PHP);
+    project.program("docker", &compose("echo OK"));
+    project.save(
+        "",
+        vec![
+            docker(start(SEED)),
+            docker(install(INSTALL)),
+            docker(start(UP)),
+            docker(related(RELATED)),
+        ],
+    );
+    let session = project.edit("tests/InvoiceTest.php", "<?php 2;");
+    project.approve_all(project.verify(&session));
+    assert_eq!(project.prepared(), [[UP, INSTALL, SEED, RUN]]);
+}
+
 #[test]
 fn declining_what_is_offered_goes_on_without_the_check_and_is_not_asked_twice() {
     let project = Project::repository("declined", &PHP);

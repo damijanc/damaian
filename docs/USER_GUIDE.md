@@ -1534,8 +1534,7 @@ reloaded from history is plain text that starts with the same verdict.
 - **Subprojects** — only when the opened folder holds several repositories and is
   not in Git itself: each one the task changed, with passed, failed, not
   checked, not finished or declined. "Not checked" does not stop the task from
-  completing. The parent folder's own files are listed under its name. For now
-  this line is in the text of the report, not in the card's details.
+  completing. The parent folder's own files are listed under its name.
 - **Build** — the build check: builds, or does not build with its error count.
   Never counted as a passed check.
 - **Checks passed** — only checks that ran and exited zero. A killed or
@@ -1597,6 +1596,79 @@ documentation change does not count); it is not run after every patch. The
 list is saved in your user configuration as `project_checks.<repository_id>`
 (see [CONFIGURATION.md](CONFIGURATION.md)); the repository's own config can
 only remove an entry, never add one.
+
+### How Damaian finds a project's checks
+
+The first time a task changes a project, Damaian works out how that project is
+installed, started and checked. It reads what the project declares, such as its
+`AGENTS.md`, the scripts in `package.json` or `composer.json`, `Makefile`
+targets, Compose files and CI workflows. The assistant puts this together, and
+Damaian checks each command against the file it is said to come from. The result
+is the project's **setup**. Opening a project or asking a question never starts
+this. It costs a few extra model calls, once per conversation until you save it.
+
+You are not asked anything first. Each command appears on the ordinary approval
+card with its source, for example "From package.json", or "Suggested by the
+model, not found in the project". "Runs in Docker" is added when it does. A setup
+allows nothing by itself: every command still goes through your command policy.
+
+**Which tests run.** Nothing is tested before the first change. After it, only
+the tests that belong to the changed code run, together with lint, type checks
+and builds. The full test suite runs by itself only when its last full run here
+was quick: two minutes or less, unless you change **Settings › General › Run the
+full test suite by itself when it takes at most**. Otherwise the report says that
+it was not run and shows the command, with how long it took last time. Press the
+play button to run it in the terminal panel, where Damaian's time limit does not
+apply, or copy it and run it wherever you like. Leaving it out does not hold the
+task back.
+
+**When a check cannot run yet.** The first failure of a check that has never
+passed here is often not about your code: packages are missing, or containers
+are stopped. Damaian then shows **The checks may need something first** with the
+project's install and start commands, runs what you approve, and runs the check
+again. If the install itself fails, the checks that need it are reported as "could
+not run", never as passed. When a tool is missing, Damaian names it and how it is
+usually installed on a Mac. It does not install it.
+
+**When a check fails.** Damaian runs it a second time.
+
+| Second run | What happens |
+|---|---|
+| It passes | The report calls the check unreliable. Nothing is repaired |
+| It fails and names a file the task changed | Damaian proposes a repair, which you review like any other change |
+| It fails and names no changed file | It may have failed before. You choose **Try to fix** or **Leave them** |
+
+**After the task,** Damaian may offer some of these below the answer. You can
+ignore them and type your next message.
+
+- **Save** remembers the setup on this Mac, once one of its checks has passed.
+  Nothing is written to your project. **Not now** does not ask again in this
+  conversation. A setup that comes entirely from an `AGENTS.md` is remembered
+  without asking, and one line says so.
+- **Draft AGENTS.md**, after saving, when the project has none. You review it as
+  an ordinary change.
+- **Write a test**, when no test covers the change.
+
+**Seeing and changing it.** **Settings › General › Project setup** lists each
+saved setup, the source of each command and whether it has worked here. You can
+edit or remove it. Damaian never replaces a command you wrote. When a file a
+command came from changes so that it no longer supports the command, Damaian works
+that part out again. `damaian project-setup <repo>` prints the saved setups.
+
+**Several repositories in one folder.** Each repository has a setup of its own.
+Plan steps, files, checks and offers name the repository they belong to, and the
+report gives each one the task changed its own line. A repository without any
+check reads "not checked", and then the report does not call the whole task
+verified. See [A folder with several repositories](#a-folder-with-several-repositories).
+
+A worker uses only the checks that run on this Mac, because the containers use
+your main checkout and not the worker's.
+
+**Languages.** This has been tried with a model on a real TypeScript project
+(pnpm, on the Mac) and a real PHP project (Composer and PHPUnit in Docker
+Compose). Damaian also reads the project files of JavaScript, Python, Java,
+Kotlin, C#, Rust and Go, but working out a setup has not been tried on a real
+project in those languages yet. Read the proposed commands with more care there.
 
 **Browser checks.** When a changed path is a web asset and the session already
 has a diagnostic target, the loop reruns an inspection at that page under the

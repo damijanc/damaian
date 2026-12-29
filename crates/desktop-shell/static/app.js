@@ -12097,11 +12097,25 @@ function attachCommandBlocks(target, sessionId, chatRepo, content) {
   if (marked.length) void offerCommandRuns(marked, runRepo);
 }
 
+// A report's message holds the whole report as text for a reload, which folds
+// it away. The live message has the report's card below it, so it keeps the
+// line above the copy and the command the user can run. The copy starts with
+// the engine's verdict (spec 114 D1); a text without it stays as it is.
+function withoutReportCopy(content, report) {
+  const verdict = report?.verdict;
+  if (!verdict) return content;
+  const start = content.indexOf(`\n\n${verdict.headline}\n${verdict.detail}\n`);
+  if (start < 0) return content;
+  const commands = content.slice(start).match(/^```run-command\n[\s\S]*?\n```$/gm) || [];
+  return [content.slice(0, start), ...commands].join("\n\n");
+}
+
 // An answer that followed a decision or a check. Awaited like any other final
 // render: what is added to the body before it ends is lost.
 function finishResumedAnswer(target, payload, answerRepo, content) {
   if (payload.taskId) target.message.dataset.taskId = payload.taskId;
-  return finalizeChatMessage(target, content, {
+  const text = withoutReportCopy(content, payload.verificationReport);
+  return finalizeChatMessage(target, text, {
     sessionId: payload.sessionId || currentSessionId,
     chatRepo: answerRepo,
   });
@@ -23754,7 +23768,8 @@ async function sendChatPrompt(options = {}) {
           }
           // Awaited so the command-approval preview appended below survives
           // finalize's innerHTML replacement instead of being wiped by it.
-          await finalizeChatMessage(assistantMessage, assistantText);
+          const shownText = withoutReportCopy(assistantText, payload.verificationReport);
+          await finalizeChatMessage(assistantMessage, shownText);
           // The answer's Thinking row, live (spec 116 req. 5).
           prependThinkingRow(assistantMessage.body, payload.thinking);
           appendProposals(assistantMessage, payload, chatRepo);
@@ -23888,7 +23903,8 @@ async function askAgainFromExhausted(sessionId, taskId) {
             assistantText = payload.response;
           }
           if (payload.taskId) assistantMessage.message.dataset.taskId = payload.taskId;
-          await finalizeChatMessage(assistantMessage, assistantText);
+          const shownText = withoutReportCopy(assistantText, payload.verificationReport);
+          await finalizeChatMessage(assistantMessage, shownText);
           // The answer's Thinking row, live (spec 116 req. 5).
           prependThinkingRow(assistantMessage.body, payload.thinking);
           appendProposals(assistantMessage, payload, askRepo);

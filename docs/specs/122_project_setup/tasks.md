@@ -352,7 +352,7 @@ pub fn fill_related(command: &str, tests: &[String]) -> Option<String>;
       or a subproject that has a setup and tests; not in Ask, Plan or Review mode; not
       again in the session after the model proposed nothing.
 - [x] Implement it with the ordinary turn loop and a `ToolOffer` limited to reading,
-      searching and the two tools, at most six rounds, inside the task's token
+      searching and the two tools, at most six rounds of reading and two to answer, inside the task's token
       budget and stoppable. A call that would ask the user is refused with "Not
       available while working out the setup". The step adds one activity row,
       "Working out how `api` is checked", and no message.
@@ -580,6 +580,31 @@ Checks: `npm run lint:web`, `cargo nextest run -p desktop-shell project_setup`,
       - Also fixed, by the owner's decision: the report said "Not verified"
         although each check passed, because a changed `.ts` file always asked for
         a browser check. It now asks only once a page was opened (spec 23 §5.4).
+      **PHP, 2026-12-29:** `BookStackApp/BookStack` (Laravel, Docker Compose), the
+      same model, a fix of one function and its test. Tried four times, each from
+      a fresh copy without packages; the last run is the one that counts. A local
+      Compose override left out its Node and mail services.
+      - Setup: `docker compose up -d db`, `composer install`, migrating and seeding
+        the test database, PHPUnit with a form for related tests, `composer lint`
+        and `composer check-static`, all but the first inside the `app` service.
+        The sources named were right. PHPUnit and the database commands were
+        marked as the model's suggestion, because it named too few files.
+      - Ran: the checks could not run at first, Damaian offered the four commands
+        in the right order, and then PHPUnit (2 tests, 16 assertions), the lint
+        and the static check passed. The project prints its environment on every
+        run, and the database password was removed from everything stored.
+      - The setup step and the answer after it took about 125,000 tokens in ten
+        calls.
+      - Wrong, and fixed: the model read files until its rounds were gone and
+        proposed nothing, so npm checks were offered for a PHP change (two rounds
+        are now kept for the answer); **after an install that failed, PHPUnit
+        loaded nothing, PHP ended with 0, and the report said that the tests had
+        passed** (a failed install now leaves its checks as "could not run", and
+        so does a PHP tool that did not load); a database command came before the
+        install it needs; starting every service also started a web container that
+        installed the packages at the same time; `docker-compose` in a guide did not
+        count as the source of `docker compose`; and the live report stood twice,
+        as text and as its card.
 - [ ] The owner's own multi-repository workspace, by the owner or beside them.
       Record only what a reader needs, without names.
 - [ ] Repeat what `context.md` §3 found with the small made-up workspace. Each

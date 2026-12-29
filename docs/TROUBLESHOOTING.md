@@ -1888,6 +1888,38 @@ card's boxes start unticked, so answering without ticking any skips every check
 2026-10-31 it read *Submit checks*, which did not say so. A skipped check is not
 run again by itself. Ask the agent to verify again, or run the checks yourself.
 
+**"The checks may need something first".** A check that has never passed here
+failed, so Damaian offers the install and start commands of the project's setup
+before it blames the change. Approve what is missing and it runs the check again.
+Decline, and the task goes on without that check. The offer comes once per
+conversation for each command.
+
+**A check in Docker says that Docker or a service is not running.** Start Docker
+Desktop, then approve the start command Damaian offers, or start the containers
+yourself and ask it to verify again. If the project has no start command, the
+report only names the service.
+
+**"…, which installs what it needs, failed".** You approved the install command
+and it did not end well, so Damaian did not run the checks that need it. The
+command's output is in the terminal output of the conversation. Run the install
+yourself, then ask Damaian to verify again.
+
+**"… is not installed".** The tool is missing, or not on the `PATH` that commands
+get (see [Which programs a command finds](USER_GUIDE.md#which-programs-a-command-finds)).
+The check counts as not run, not as failed. Damaian does not install tools.
+
+**A repository reads "not checked".** Damaian found no check that covers the files
+changed there. Look at **Settings › General › Project setup**, or name the command
+in that repository's `AGENTS.md`. You can also add it under **Project checks**.
+
+**"It is unreliable".** The check failed and then passed on the same code. Damaian
+repairs nothing. The cause is in the test or in what it depends on.
+
+**The setup is wrong.** Edit or remove it under **Settings › General › Project
+setup**. After you remove it, the next task that changes the project works it out
+again. A setup that was not saved lasts only for its conversation; the log has it
+as `project_setup_in_force`.
+
 **A browser check was skipped.** `no running target` means the page could not
 be reached, or an HTML or CSS file changed and no page was opened in this
 conversation yet. Start the app and inspect the

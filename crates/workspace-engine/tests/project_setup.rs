@@ -347,6 +347,30 @@ fn a_command_in_a_container_combines_the_service_and_the_script() {
     }
 }
 
+/// Found on a real PHP project, whose guide still writes `docker-compose`.
+#[test]
+fn both_names_of_docker_compose_are_the_same_command() {
+    let workspace = Workspace::new(
+        "compose-names",
+        &[
+            ("old.md", "```\ndocker-compose run app phpunit\n```\n"),
+            ("new.md", "```\ndocker compose run app phpunit\n```\n"),
+        ],
+    );
+    for source in ["old.md", "new.md"] {
+        for name in ["docker-compose", "docker compose"] {
+            let command = format!("{name} run app phpunit");
+            let verified = workspace.verify_one(check(&command, "", &[source]));
+            assert_eq!(verified.origin, CommandOrigin::Declared, "{command}");
+            let related = format!("{command} <tests>");
+            let verified = workspace.verify_one(part(SetupPart::RelatedTests, &related, &[source]));
+            assert_eq!(verified.origin, CommandOrigin::Declared, "{related}");
+        }
+        let other = workspace.verify_one(check("docker compose run app rm", "", &[source]));
+        assert_eq!(other.origin, CommandOrigin::Suggested);
+    }
+}
+
 #[test]
 fn an_install_combines_the_manifest_and_its_lock_file() {
     let workspace = Workspace::new(

@@ -8,9 +8,9 @@
 
 use super::*;
 use crate::check_failure::{
-    FailedRun, FailureStep, SetupRun, named_changed_files, next_step, trouble_of,
+    CheckTrouble, FailedRun, FailureStep, SetupRun, named_changed_files, next_step, trouble_of,
 };
-use crate::project_setup::{RunsIn, SetupCommand, SetupPart};
+use crate::project_setup::{RunsIn, SetupCommand, SetupPart, runs_inside_a_container};
 use crate::setup_checks::SetupCheck;
 use crate::verification::{CheckBaseline, VerificationDue, VerificationState};
 
@@ -98,11 +98,8 @@ impl ChatOrchestrator {
         execution: &CommandExecution,
         kind: RunKind,
     ) -> Result<Option<SetupRun>> {
-        let has_passed =
-            execution.termination == CommandTermination::Exited && execution.exit_code == Some(0);
-        if has_passed && !kind.ran_again {
-            return Ok(None);
-        }
+        let has_ended = execution.termination == CommandTermination::Exited;
+        let ended_well = has_ended && execution.exit_code == Some(0);
         let state = self.session_verification(&session.id)?;
         let Some(setup) = &state.setup else {
             return Ok(None);
@@ -117,9 +114,15 @@ impl ChatOrchestrator {
             prepared: kind.prepared,
             ran_again: kind.ran_again,
         };
-        if !has_passed && execution.termination == CommandTermination::Exited {
-            let output = format!("{}\n{}", execution.stderr, execution.stdout);
+        let output = format!("{}\n{}", execution.stderr, execution.stdout);
+        if has_ended {
             run.trouble = trouble_of(&known.command, execution.exit_code, &output);
+        }
+        let has_passed = ended_well && run.trouble.is_none();
+        if has_passed && !kind.ran_again {
+            return Ok(None);
+        }
+        if has_ended && !has_passed {
             let inside = setup
                 .subproject_of(check)
                 .filter(|subproject| !subproject.is_empty())
@@ -399,9 +402,11 @@ impl ChatOrchestrator {
                 command_hash(&command.command).to_string(),
             ))
         });
-        // An install inside a container needs the container.
+        // An install inside a container needs the container, and a command that
+        // prepares something inside one, such as a database, needs the install.
         commands.sort_by_key(|command| match command.part {
             SetupPart::Install if in_docker(command) => 2,
+            SetupPart::Start if runs_inside_a_container(&command.command) => 3,
             SetupPart::Start => 1,
             _ => 0,
         });
@@ -534,12 +539,17 @@ impl ChatOrchestrator {
                 .iter()
                 .any(|again| again.proposal_id == proposal_id)
         };
+        let mut failed_installs: Vec<&PendingCheckDecision> = Vec::new();
         for item in &batch.checks {
             if answer(&item.proposal_id) != Some(true) {
                 self.validation_orchestrator
                     .reject_proposal(&item.proposal_id, approved_by)?;
             } else if !is_check(&item.proposal_id) {
-                self.run_preparation(&item.proposal_id, task, approved_by, sink)?;
+                let ended_well =
+                    self.run_preparation(&item.proposal_id, task, approved_by, sink)?;
+                if !ended_well && self.is_install(session, &state, stage, item)? {
+                    failed_installs.push(item);
+                }
             }
         }
         for one in &stage.again {
@@ -547,6 +557,53 @@ impl ChatOrchestrator {
             let has_what_it_needs =
                 one.needs.is_empty() || one.needs.iter().any(|id| answer(id) == Some(true));
             let decided = answer(&one.proposal_id);
+            if let Some(install) = failed_installs
+                .iter()
+                .find(|item| one.needs.contains(&item.proposal_id))
+                && decided != Some(false)
+            {
+                if decided == Some(true) {
+                    self.validation_orchestrator
+                        .reject_proposal(&one.proposal_id, "policy")?;
+                }
+                let trouble = CheckTrouble::InstallFailed {
+                    command: install.command.clone(),
+                };
+                let step_id = verify_step_of(plan, &one.check);
+                let generation = plan.mutation_generation();
+                let outcome = self.close_check_that_could_not_run(
+                    session,
+                    task,
+                    &one.check,
+                    &step_id,
+                    plan,
+                    trouble.termination(),
+                    sink,
+                )?;
+                for event in [
+                    VerificationEvent::Check {
+                        task_id: task.id.clone(),
+                        check: one.check.clone(),
+                        outcome,
+                        file_hashes: batch.file_hashes.clone(),
+                        generation,
+                    },
+                    VerificationEvent::SetupRun {
+                        task_id: task.id.clone(),
+                        run: SetupRun {
+                            check: one.check.clone(),
+                            trouble: Some(trouble),
+                            files: Vec::new(),
+                            prepared: true,
+                            ran_again: false,
+                        },
+                    },
+                ] {
+                    self.session_store
+                        .append_verification_event(&session.id, &event)?;
+                }
+                continue;
+            }
             if has_what_it_needs && decided != Some(false) {
                 let kind = RunKind {
                     prepared: stage.stage == FailureStage::Prepare
@@ -601,15 +658,51 @@ impl ChatOrchestrator {
         Ok(())
     }
 
-    /// Runs an approved Install or Start command. How it ends is not judged: the
-    /// check that runs next shows whether it helped.
+    /// Whether `item` is the Install command of a setup one of the checks that
+    /// wait belongs to.
+    fn is_install(
+        &self,
+        session: &Session,
+        state: &VerificationState,
+        stage: &PendingFailureStage,
+        item: &PendingCheckDecision,
+    ) -> Result<bool> {
+        let Some(setup) = &state.setup else {
+            return Ok(false);
+        };
+        for one in &stage.again {
+            let Some(subproject) = setup
+                .subproject_of(&one.check)
+                .filter(|_| one.needs.contains(&item.proposal_id))
+            else {
+                continue;
+            };
+            let known =
+                self.session_store
+                    .setup_in_force(&session.id, &self.setup_store(), subproject)?;
+            if known.is_some_and(|setup| {
+                setup.commands.iter().any(|command| {
+                    command.part == SetupPart::Install
+                        && command.command == item.command
+                        && command.directory == item.working_directory
+                })
+            }) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Runs an approved Install or Start command and says whether it ended
+    /// well. After a failed Start the check itself shows whether it can run. A
+    /// failed Install can leave half a tool behind, which proves nothing.
     fn run_preparation(
         &self,
         proposal_id: &str,
         task: &Task,
         approved_by: &str,
         sink: &mut TurnSink<'_>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let proposal = self.command_store.load_proposal(proposal_id)?;
         let label = running_command_label(&proposal.command);
         sink.phase(PhaseKind::Tool, label, 0, 0, 0, 0, 0);
@@ -630,7 +723,9 @@ impl ChatOrchestrator {
             Err(error) if crate::verification::environment_termination(&error).is_none() => {
                 Err(error)
             }
-            _ => Ok(()),
+            Err(_) => Ok(false),
+            Ok(record) => Ok(record.execution.termination == CommandTermination::Exited
+                && record.execution.exit_code == Some(0)),
         }
     }
 

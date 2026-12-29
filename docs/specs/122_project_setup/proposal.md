@@ -235,7 +235,10 @@ wrong, so its source and the proof that it ran matter most to them.
     one directory of this project on this Mac, and starts again when the command
     changes. For a setup that is not saved, it lasts for the session. Install
     and Start are ordinary command approvals. Declining them continues the task
-    without that check, as declining the check itself does.
+    without that check, as declining the check itself does. When an approved
+    Install fails, the checks that waited for it do not run and are reported as
+    "could not run": a half-installed tool can end well without checking
+    anything (found on a real PHP project, 2026-12-29).
 16. **Stopped containers are recognised later too.** When a check that runs in
     Docker fails because Docker or its service is not running, the report says
     so, Damaian offers the Start command, and the check runs again.
