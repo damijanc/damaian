@@ -400,6 +400,11 @@ pub struct AgentCommandProposal {
     /// root and for a call that is not a local command. A check card shows it,
     /// since two checks can share a command and differ only here (spec 90).
     pub directory: String,
+    /// The setup source for a setup command, in the engine's words (spec 122
+    /// Task 9). Empty for any other command.
+    pub setup_source: String,
+    /// "Runs in Docker" when the setup says the command runs in a container.
+    pub setup_runs_in: String,
 }
 
 /// Every check the verification loop wants to run that needs approval, as one

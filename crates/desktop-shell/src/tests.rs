@@ -1218,6 +1218,7 @@ fn status_rows_are_chosen_by_the_engines_kinds_and_never_by_text() {
             message_kind::PULL_REQUEST_OUTCOME,
             message_kind::SKILL_SELECTED,
             message_kind::SKILL_REFUSED,
+            message_kind::PROJECT_SETUP,
         ]
     );
     let row = app
@@ -4534,7 +4535,7 @@ fn session_payload_offers_continue_repair_only_at_the_latest_limit() {
         )
         .unwrap();
 
-    let offered = session_verification_json(&engine, &session.id);
+    let offered = session_verification_json(&engine, &repo, &session.id);
     assert!(offered.contains(&task.id), "{offered}");
     assert!(offered.contains("\"canContinueRepair\":true"), "{offered}");
 
@@ -4542,7 +4543,7 @@ fn session_payload_offers_continue_repair_only_at_the_latest_limit() {
         .session_store
         .create_task(&session.id, "repair", "provider", "model")
         .unwrap();
-    let not_offered = session_verification_json(&engine, &session.id);
+    let not_offered = session_verification_json(&engine, &repo, &session.id);
     assert!(
         not_offered.contains("\"canContinueRepair\":false"),
         "a newer repair task is in progress: {not_offered}"
@@ -4604,7 +4605,7 @@ fn session_payload_renders_a_durable_repair_stall_without_offering_continue() {
             .unwrap();
     }
 
-    let offered = session_verification_json(&engine, &session.id);
+    let offered = session_verification_json(&engine, &repo, &session.id);
     let value: serde_json::Value = serde_json::from_str(&offered).expect("valid payload");
     assert_eq!(value["taskId"], task.id);
     assert_eq!(value["outcome"], "repair_stalled");
@@ -4622,7 +4623,7 @@ fn session_payload_renders_a_durable_repair_stall_without_offering_continue() {
     // A fresh store over the same log renders exactly the same stop.
     drop(engine);
     let reopened = engine_for_repo(&repo_arg).expect("engine for the same repo");
-    let reloaded = session_verification_json(&reopened, &session.id);
+    let reloaded = session_verification_json(&reopened, &repo, &session.id);
     assert_eq!(reloaded, offered);
 
     fs::remove_dir_all(&repo).ok();

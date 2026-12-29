@@ -1,6 +1,6 @@
 # Feature Spec: A Memory for How the Code Works
 
-Status: Done 2026-12-29 (specified and approved by the owner 2026-12-27, started 2026-12-28; all eight tasks in [tasks.md](tasks.md) are done, with the evidence for each acceptance criterion under Task 8; the full seven-check gate passed on 2026-12-29 with Tasks 1 to 7, CI pending for Task 8)
+Status: Done 2026-12-29 (specified and approved by the owner 2026-12-27, started 2026-12-28; all eight tasks in [tasks.md](tasks.md) are done, with the evidence for each acceptance criterion under Task 8; the full seven-check gate passed in CI on 2026-12-29)
 Order: 124 of 124
 Plan: none yet. It came from the owner's need to follow a feature through several
 projects ([#122 context §4](../122_project_setup/context.md)).

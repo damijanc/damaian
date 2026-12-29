@@ -30,6 +30,8 @@ fn proposal_saying(
         reasons: causes.iter().map(ApprovalCause::plain_words).collect(),
         causes,
         rule: None,
+        setup_source: None,
+        setup_runs_in: None,
         created_at_ms: 0,
         status: "pending".to_string(),
         purpose: CommandPurpose::Other,

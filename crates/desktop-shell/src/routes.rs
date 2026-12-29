@@ -107,6 +107,8 @@ pub(crate) enum Route {
     FetchDecision,
     VerifyStream,
     ContinueRepairStream,
+    TryToFixStream,
+    LeaveFailingStream,
     ContinueTaskStream,
     ContinueWorkerResultStream,
     ResumeChecksStream,
@@ -133,6 +135,10 @@ pub(crate) enum Route {
     ProjectChecksSet,
     ProjectSetup,
     ProjectSetupSet,
+    ProjectSetupOffers,
+    ProjectSetupSave,
+    ProjectSetupDismiss,
+    ProjectSetupDraftInstructions,
     CommandRules,
     CommandRulesSet,
     Symbols,
@@ -344,6 +350,12 @@ pub(crate) const ROUTES: &[(&str, &str, Route)] = &[
         "/api/continue-repair-stream",
         Route::ContinueRepairStream,
     ),
+    ("POST", "/api/try-to-fix-stream", Route::TryToFixStream),
+    (
+        "POST",
+        "/api/leave-failing-stream",
+        Route::LeaveFailingStream,
+    ),
     (
         "POST",
         "/api/continue-task-stream",
@@ -394,6 +406,22 @@ pub(crate) const ROUTES: &[(&str, &str, Route)] = &[
     ("POST", "/api/project-checks", Route::ProjectChecksSet),
     ("GET", "/api/project-setup", Route::ProjectSetup),
     ("POST", "/api/project-setup", Route::ProjectSetupSet),
+    (
+        "GET",
+        "/api/project-setup/offers",
+        Route::ProjectSetupOffers,
+    ),
+    ("POST", "/api/project-setup/save", Route::ProjectSetupSave),
+    (
+        "POST",
+        "/api/project-setup/dismiss",
+        Route::ProjectSetupDismiss,
+    ),
+    (
+        "POST",
+        "/api/project-setup/draft-instructions",
+        Route::ProjectSetupDraftInstructions,
+    ),
     ("GET", "/api/command-rules", Route::CommandRules),
     ("POST", "/api/command-rules", Route::CommandRulesSet),
     ("GET", "/api/symbols", Route::Symbols),
@@ -487,6 +515,8 @@ impl Route {
             | Route::FetchDecision
             | Route::VerifyStream
             | Route::ContinueRepairStream
+            | Route::TryToFixStream
+            | Route::LeaveFailingStream
             | Route::ContinueTaskStream
             | Route::ContinueWorkerResultStream
             | Route::ResumeChecksStream
@@ -634,6 +664,10 @@ impl Route {
             // Spec 122 Task 10: the user's own saved setups, in the data folder.
             | Route::ProjectSetup
             | Route::ProjectSetupSet
+            | Route::ProjectSetupOffers
+            | Route::ProjectSetupSave
+            | Route::ProjectSetupDismiss
+            | Route::ProjectSetupDraftInstructions
             // Spec 111 Task 5: the user's own command rules, in user config.
             | Route::CommandRules
             | Route::CommandRulesSet
@@ -699,6 +733,8 @@ impl Route {
             Route::AskStream | Route::Ask => "Answering a message",
             Route::VerifyStream | Route::ResumeChecksStream => "Running checks",
             Route::ContinueRepairStream => "Repairing after verification",
+            Route::TryToFixStream => "Repairing after verification",
+            Route::LeaveFailingStream => "Continuing the task",
             Route::ContinueTaskStream | Route::ContinueWorkerResultStream => "Continuing the task",
             Route::RunCommand | Route::ResumeCommandStream => "Running a command",
             Route::ApplyPatch | Route::RollbackPatch => "Applying a patch",
@@ -757,6 +793,8 @@ mod tests {
             "/api/fetch-decision",
             "/api/verify-stream",
             "/api/continue-repair-stream",
+            "/api/try-to-fix-stream",
+            "/api/leave-failing-stream",
             "/api/continue-task-stream",
             "/api/continue-worker-result-stream",
             "/api/resume-checks-stream",

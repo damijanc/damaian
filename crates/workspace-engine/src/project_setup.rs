@@ -362,6 +362,16 @@ fn is_name(text: &str) -> bool {
     !text.trim().is_empty() && is_plain(text) && text.chars().count() <= MAX_NAME_CHARS
 }
 
+/// How a setup's command is shown to run from the opened folder: the command
+/// itself at the root, or after a single quoted `cd` into its directory.
+pub fn runnable_command(directory: &str, command: &str) -> String {
+    if directory.is_empty() {
+        return command.to_string();
+    }
+    let quoted = directory.replace('\'', "'\\''");
+    format!("cd '{quoted}' && {command}")
+}
+
 /// Runs of `*`, so `**` is one.
 fn wildcards(glob: &str) -> usize {
     glob.replace("**", "*").matches('*').count()
@@ -1899,6 +1909,276 @@ pub(crate) fn keep_user_places(previous: &ProjectSetup, setup: &mut ProjectSetup
         }
     }
     setup.commands = ordered.into_iter().flatten().chain(rest).collect();
+}
+
+// ---------------------------------------------------------------------------
+// Offers after a task (spec 122 Task 9)
+// ---------------------------------------------------------------------------
+
+/// One offer in the conversation after a task. The page shows it without
+/// blocking typing; the server checks it again at the click.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskOffer {
+    pub kind: TaskOfferKind,
+    pub subproject: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskOfferKind {
+    SaveSetup,
+    DraftInstructions,
+    WriteTest,
+}
+
+impl TaskOfferKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SaveSetup => "saveSetup",
+            Self::DraftInstructions => "draftInstructions",
+            Self::WriteTest => "writeTest",
+        }
+    }
+}
+
+/// The offers a conversation may show now: **Save** after a setup check
+/// passed, the `AGENTS.md` draft after **Save**, and **Write a test** when no
+/// test covered the change. Reads stored state only and never runs a command.
+pub fn task_offers(
+    root: &Path,
+    store: &SetupStore,
+    sessions: &SessionStore,
+    session_id: &str,
+    policy: &PathPolicy,
+) -> Result<Vec<TaskOffer>> {
+    // A worker's files may be ones the project never takes over.
+    if sessions.worker_record(session_id)?.is_some() {
+        return Ok(Vec::new());
+    }
+    let Some(repository_id) = sessions.setup_repository_id(session_id)? else {
+        return Ok(Vec::new());
+    };
+    let setups = sessions.setups_in_force(session_id, store)?;
+    if setups.is_empty() {
+        return Ok(Vec::new());
+    }
+    let events = sessions.read_verification_events(session_id, &[])?;
+    let state = crate::verification::fold_verification(events.iter());
+    let Some(selection) = state.setup.as_ref() else {
+        return Ok(Vec::new());
+    };
+    let saved = store.saved(&repository_id)?;
+    let mut offers = Vec::new();
+    let passed = |subproject: &str| {
+        selection.checks().any(|known| {
+            selection.subproject_of(&known.check) == Some(subproject)
+                && state
+                    .checks
+                    .get(&known.check)
+                    .is_some_and(|run| run.outcome.is_passed())
+        })
+    };
+    for setup in &setups {
+        let subproject = setup.subproject.as_str();
+        let already_saved = saved.iter().any(|saved| saved == setup);
+        if passed(subproject)
+            && !already_saved
+            && !sessions.setup_declined(session_id, subproject)?
+        {
+            offers.push(TaskOffer {
+                kind: TaskOfferKind::SaveSetup,
+                subproject: setup.subproject.clone(),
+            });
+        }
+        if sessions.setup_saved(session_id, subproject)?
+            && !sessions.setup_draft_requested(session_id, subproject)?
+            && needs_agents_draft(root, subproject, policy)?
+        {
+            offers.push(TaskOffer {
+                kind: TaskOfferKind::DraftInstructions,
+                subproject: setup.subproject.clone(),
+            });
+        }
+    }
+    let mut tested: BTreeSet<String> = BTreeSet::new();
+    for part in &selection.parts {
+        if part.without_tests && tested.insert(part.subproject.clone()) {
+            offers.push(TaskOffer {
+                kind: TaskOfferKind::WriteTest,
+                subproject: part.subproject.clone(),
+            });
+        }
+    }
+    Ok(offers)
+}
+
+/// Whether to offer to draft an `AGENTS.md` for `subproject`: it has none, and
+/// the parent's does not already name its path or directory name.
+fn needs_agents_draft(root: &Path, subproject: &str, policy: &PathPolicy) -> Result<bool> {
+    let relative = if subproject.is_empty() {
+        "AGENTS.md".to_string()
+    } else {
+        format!("{subproject}/AGENTS.md")
+    };
+    if instructions_file_present(root, &relative, policy) {
+        return Ok(false);
+    }
+    if subproject.is_empty() {
+        return Ok(true);
+    }
+    let Some(parent) = read_instructions(root, "AGENTS.md", policy) else {
+        return Ok(true);
+    };
+    let lower = parent.to_lowercase();
+    let name = subproject.rsplit('/').next().unwrap_or(subproject);
+    Ok(!(lower.contains(&subproject.to_lowercase()) || lower.contains(&name.to_lowercase())))
+}
+
+/// A restricted or unreadable AGENTS.md counts as present: Damaian does not
+/// read it, and does not offer another next to it.
+fn instructions_file_present(root: &Path, relative: &str, policy: &PathPolicy) -> bool {
+    let Ok(target) = policy.resolve_existing(root, relative, false) else {
+        return false;
+    };
+    if policy
+        .assert_not_restricted(&target.relative_path, false)
+        .is_err()
+    {
+        return true;
+    }
+    target.absolute_path.is_file()
+}
+
+/// The allowed text of an instructions file, or `None` when there is none or
+/// it is restricted or unreadable.
+fn read_instructions(root: &Path, relative: &str, policy: &PathPolicy) -> Option<String> {
+    let target = policy.resolve_existing(root, relative, false).ok()?;
+    if policy
+        .assert_not_restricted(&target.relative_path, false)
+        .is_err()
+    {
+        return None;
+    }
+    fs::read_to_string(target.absolute_path).ok()
+}
+
+/// Saves the setup in force for the conversation's subproject, keeping a
+/// command the user wrote in Settings (spec 122 Task 9). It never replaces
+/// what Settings changed later: `setups_in_force` already ignores a session
+/// setup older than the last Settings change.
+pub fn save_offered_setup(
+    store: &SetupStore,
+    sessions: &SessionStore,
+    session_id: &str,
+    subproject: &str,
+) -> Result<ProjectSetup> {
+    if sessions.worker_record(session_id)?.is_some() {
+        return Err(refused(
+            "A worker's setup is saved from the conversation that started it.",
+        ));
+    }
+    let repository_id = repository_of(sessions, session_id)?;
+    let in_force = sessions
+        .setup_in_force(session_id, store, subproject)?
+        .ok_or_else(|| {
+            refused("There is no setup in force to save for this part of the project.")
+        })?;
+    let saved = store
+        .saved(&repository_id)?
+        .into_iter()
+        .find(|saved| saved.subproject == subproject);
+    let mut setup = in_force;
+    if let Some(saved) = &saved {
+        keep_saved_user_commands(saved, &mut setup);
+    }
+    save_setup(store, sessions, session_id, &setup)?;
+    sessions.append_setup_saved(session_id, subproject)?;
+    Ok(setup)
+}
+
+/// A command the user wrote stays exactly as Settings saved it, whatever a
+/// newer conversation proposal says about the same place.
+fn keep_saved_user_commands(saved: &ProjectSetup, setup: &mut ProjectSetup) {
+    let user: Vec<SetupCommand> = saved
+        .commands
+        .iter()
+        .filter(|command| command.origin == CommandOrigin::User)
+        .cloned()
+        .collect();
+    if user.is_empty() {
+        return;
+    }
+    let same_slot = |a: &SetupCommand, b: &SetupCommand| {
+        a.part == b.part && a.kind == b.kind && a.directory == b.directory && a.covers == b.covers
+    };
+    setup
+        .commands
+        .retain(|command| !user.iter().any(|mine| same_slot(mine, command)));
+    setup.commands.extend(user);
+    keep_user_places(saved, setup);
+}
+
+/// The prompt for the ordinary task that drafts an `AGENTS.md` from a saved
+/// setup. It only asks for a patch; every change still goes through review.
+pub fn draft_instructions_prompt(setup: &ProjectSetup) -> String {
+    let whose = if setup.subproject.is_empty() {
+        "this project".to_string()
+    } else {
+        format!("`{}`", visible_line(&setup.subproject))
+    };
+    let at = if setup.subproject.is_empty() {
+        "AGENTS.md".to_string()
+    } else {
+        format!("{}/AGENTS.md", setup.subproject)
+    };
+    let mut lines = vec![format!(
+        "Draft an `AGENTS.md` for {whose} that tells a newcomer how it is installed, started and checked. Propose it as an ordinary patch for `{at}`; do not write the file another way.",
+    )];
+    if !setup.notes.is_empty() {
+        lines.push("Notes from the project's setup:".to_string());
+        for note in &setup.notes {
+            lines.push(format!("- {}", visible_line(note)));
+        }
+    }
+    if !setup.commands.is_empty() {
+        lines.push("Commands Damaian uses for this part of the project:".to_string());
+        for command in &setup.commands {
+            let where_ = if command.directory.is_empty() {
+                String::new()
+            } else {
+                format!(" in `{}`", visible_line(&command.directory))
+            };
+            let source = if command.sources.is_empty() {
+                String::new()
+            } else {
+                format!(" (from {})", command.sources.join(", "))
+            };
+            lines.push(format!(
+                "- `{}`{} — {}{}",
+                visible_line(&command.command),
+                where_,
+                command.part.label(),
+                source
+            ));
+        }
+    }
+    lines.push(
+        "Describe only what those commands and notes support. A setup command still needs approval when it runs, and this file changes nothing about that."
+            .to_string(),
+    );
+    lines.join("\n")
+}
+
+impl SetupPart {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Install => "install",
+            Self::Start => "start",
+            Self::Check => "check",
+            Self::RelatedTests => "related tests",
+        }
+    }
 }
 
 enum Stored {

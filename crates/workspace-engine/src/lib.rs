@@ -301,9 +301,10 @@ pub use project_facts::{FactKind, ProjectFact, ProjectFacts, collect_facts};
 pub use project_setup::{
     CheckKind, CommandHistory, CommandOrigin, ProjectSetup, RunsIn, SETUP_COMMAND_MAX_CHARS,
     SETUP_MAX_COMMANDS, SETUP_MAX_NOTES, SETUP_NOTE_MAX_CHARS, SetupChange, SetupCommand,
-    SetupPart, SetupStore, TESTS_PLACEHOLDER, changed_sources, changed_tests, check_setup,
-    edit_setup, fill_related, recheck_sources, record_setup_run, remember_declared_setup,
-    save_setup, user_setup, verify_sources,
+    SetupPart, SetupStore, TESTS_PLACEHOLDER, TaskOffer, TaskOfferKind, changed_sources,
+    changed_tests, check_setup, draft_instructions_prompt, edit_setup, fill_related,
+    recheck_sources, record_setup_run, remember_declared_setup, runnable_command,
+    save_offered_setup, save_setup, task_offers, user_setup, verify_sources,
 };
 pub use protected_paths::{
     PROTECTED_PATH_PROMPT_PHRASES, ProtectedPath, ProtectedPathAction, ProtectedPathError,
@@ -438,12 +439,12 @@ pub use verification::{
     FailedCheck, FailureFingerprint, FailureProvenance, FindingEvidence,
     GENERIC_IDENTITY_TAIL_TRUNCATED, IsolatedRerun, IsolatedRerunOutcome,
     MAX_GENERIC_IDENTITY_TAIL_BYTES, MAX_REPAIR_STATE_ENTRIES, RepairStateEntry, ReportBaseline,
-    ScopedSelection, Selection, SkipReason, SkippedCheck, SubprojectResult, SubprojectState,
-    Verdict, VerdictKind, VerificationDue, VerificationEvent, VerificationOutcome,
+    ReportDisplay, ScopedSelection, Selection, SkipReason, SkippedCheck, SubprojectResult,
+    SubprojectState, Verdict, VerdictKind, VerificationDue, VerificationEvent, VerificationOutcome,
     VerificationReport, VerificationState, baseline_finished_label, baseline_result_word,
     build_checks_for_change, detected_checks_of_roots, floor_checks_with_declared,
     fold_verification, is_documentation, plan_floor_of_roots, propose_checks,
-    propose_scoped_checks, scoped_selection, select_roots,
+    propose_scoped_checks, scoped_selection, select_roots, undecided_actions,
 };
 pub use visible_text::{visible_line, visible_text};
 pub use web_diagnostics::{

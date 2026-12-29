@@ -3,6 +3,165 @@
 
 use super::*;
 
+/// The offers a conversation may show now (spec 122 Task 9), computed from
+/// stored state for the selected project and session. Never runs or approves
+/// a command.
+pub(crate) fn task_offers_json(engine: &WorkspaceEngine, repo: &str, session_id: &str) -> String {
+    let Ok(root) = validate_working_folder(repo) else {
+        return "[]".to_string();
+    };
+    let store = workspace_engine::SetupStore::new(&engine.config.data_dir, engine.scanner.clone());
+    workspace_engine::task_offers(
+        &root,
+        &store,
+        &engine.session_store,
+        session_id,
+        &engine.path_policy,
+    )
+    .map(|offers| serde_json::to_string(&offers).unwrap_or_else(|_| "[]".to_string()))
+    .unwrap_or_else(|_| "[]".to_string())
+}
+
+fn project_setup_session(
+    form: &HashMap<String, String>,
+    field: &str,
+) -> Result<(PathBuf, workspace_engine::WorkspaceEngine, String, String), String> {
+    let repo = required_form(form, field)?;
+    let root = validate_working_folder(&repo)?;
+    let session_id = form
+        .get("session")
+        .filter(|value| !value.is_empty())
+        .or_else(|| form.get("session_id").filter(|value| !value.is_empty()))
+        .cloned()
+        .ok_or_else(|| "missing form field: session".to_string())?;
+    let subproject = form.get("subproject").cloned().unwrap_or_default();
+    let engine = engine_for_repo(&root.to_string_lossy())?;
+    session_in_repository(&engine, &root.to_string_lossy(), &session_id)?;
+    Ok((root, engine, session_id, subproject))
+}
+
+fn project_setup_answer(
+    engine: &WorkspaceEngine,
+    root: &Path,
+    session_id: &str,
+    extra: serde_json::Value,
+) -> String {
+    let mut body = serde_json::Map::new();
+    body.insert("outcome".to_string(), serde_json::json!("done"));
+    if let Some(extra) = extra.as_object() {
+        for (key, value) in extra {
+            body.insert(key.clone(), value.clone());
+        }
+    }
+    let offers: serde_json::Value = serde_json::from_str(&task_offers_json(
+        engine,
+        &root.to_string_lossy(),
+        session_id,
+    ))
+    .unwrap_or_else(|_| serde_json::json!([]));
+    body.insert("taskOffers".to_string(), offers);
+    serde_json::Value::Object(body).to_string()
+}
+
+/// `GET /api/project-setup/offers`: what `/api/session` says as `taskOffers`, for
+/// a turn that ended while its conversation is open.
+pub(crate) fn handle_project_setup_offers(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let repo = required_param(request, "repo")?;
+    let session_id = required_param(request, "session")?;
+    let engine = engine_for_repo(&repo)?;
+    session_in_repository(&engine, &repo, &session_id)?;
+    let offers = task_offers_json(&engine, &repo, &session_id);
+    let body = format!("{{\"taskOffers\":{offers}}}");
+    write_response(stream, request, 200, "application/json", &body)
+}
+
+/// `POST /api/project-setup/save`: saves the setup in force for this
+/// conversation at the click. It never replaces what Settings changed later,
+/// nor a command the user wrote.
+pub(crate) fn handle_project_setup_save(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let (root, engine, session_id, subproject) = project_setup_session(&form, "repo")?;
+    let store = workspace_engine::SetupStore::new(&engine.config.data_dir, engine.scanner.clone());
+    workspace_engine::save_offered_setup(&store, &engine.session_store, &session_id, &subproject)
+        .map_err(|error| error.to_string())?;
+    let body = project_setup_answer(&engine, &root, &session_id, serde_json::json!({}));
+    write_response(stream, request, 200, "application/json", &body)
+}
+
+/// `POST /api/project-setup/dismiss`: **Not now** for this subproject's offer,
+/// kept for the session and never asked again in it.
+pub(crate) fn handle_project_setup_dismiss(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let (root, engine, session_id, subproject) = project_setup_session(&form, "repo")?;
+    let offers: Vec<workspace_engine::TaskOffer> = serde_json::from_str(&task_offers_json(
+        &engine,
+        &root.to_string_lossy(),
+        &session_id,
+    ))
+    .unwrap_or_default();
+    if !offers.iter().any(|offer| {
+        offer.subproject == subproject && offer.kind == workspace_engine::TaskOfferKind::SaveSetup
+    }) {
+        return Err("That offer is no longer open.".to_string());
+    }
+    engine
+        .session_store
+        .append_setup_declined(&session_id, &subproject)
+        .map_err(|error| error.to_string())?;
+    let body = project_setup_answer(&engine, &root, &session_id, serde_json::json!({}));
+    write_response(stream, request, 200, "application/json", &body)
+}
+
+/// `POST /api/project-setup/draft-instructions`: the prompt for an ordinary
+/// task that drafts an `AGENTS.md` through patch review. The server checks the
+/// offer still applies and records that it was taken.
+pub(crate) fn handle_project_setup_draft_instructions(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let (root, engine, session_id, subproject) = project_setup_session(&form, "repo")?;
+    let offers: Vec<workspace_engine::TaskOffer> = serde_json::from_str(&task_offers_json(
+        &engine,
+        &root.to_string_lossy(),
+        &session_id,
+    ))
+    .unwrap_or_default();
+    if !offers.iter().any(|offer| {
+        offer.subproject == subproject
+            && offer.kind == workspace_engine::TaskOfferKind::DraftInstructions
+    }) {
+        return Err("That offer is no longer open.".to_string());
+    }
+    let store = workspace_engine::SetupStore::new(&engine.config.data_dir, engine.scanner.clone());
+    let setup = engine
+        .session_store
+        .setup_in_force(&session_id, &store, &subproject)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "There is no setup in force for this part of the project.".to_string())?;
+    let prompt = workspace_engine::draft_instructions_prompt(&setup);
+    engine
+        .session_store
+        .append_setup_draft_requested(&session_id, &subproject)
+        .map_err(|error| error.to_string())?;
+    let body = project_setup_answer(
+        &engine,
+        &root,
+        &session_id,
+        serde_json::json!({ "prompt": prompt }),
+    );
+    write_response(stream, request, 200, "application/json", &body)
+}
+
 pub(crate) fn handle_session_export(
     stream: &mut dyn Write,
     request: &Request,
@@ -171,7 +330,11 @@ pub(crate) fn handle_session(stream: &mut dyn Write, request: &Request) -> Resul
     // The last verification's outcome survives a reload only as its text; this
     // is what lets the report's explicit *Continue repair* action (spec 96)
     // be offered again.
-    let verification = session_verification_json(&engine, &session_id);
+    let verification = session_verification_json(
+        &engine,
+        Path::new(&request.param("repo").unwrap_or_default()),
+        &session_id,
+    );
     // Pending worker results (spec 100 §4). A return is durable control state
     // in this session's log; only the ones not yet consumed are shown.
     let worker_returns = engine
@@ -228,7 +391,7 @@ pub(crate) fn handle_session(stream: &mut dyn Write, request: &Request) -> Resul
         200,
         "application/json",
         &format!(
-            "{{\"session\":{},\"messages\":[{}],\"tasks\":[{}],\"conversationView\":{},\"contextState\":{{\"pins\":{},\"restrictedPaths\":{}}},\"verification\":{},\"taskControl\":{},\"workerReturns\":{},\"patches\":{},\"turnNotices\":{},\"chatCommandRuns\":{},\"codeNotes\":{},\"activeSkill\":{}}}",
+            "{{\"session\":{},\"messages\":[{}],\"tasks\":[{}],\"conversationView\":{},\"contextState\":{{\"pins\":{},\"restrictedPaths\":{}}},\"verification\":{},\"taskControl\":{},\"workerReturns\":{},\"patches\":{},\"turnNotices\":{},\"chatCommandRuns\":{},\"codeNotes\":{},\"taskOffers\":{},\"activeSkill\":{}}}",
             session_json(&session, engine.session_store.session_mode(&session.id)),
             messages_json(&messages, &question_states),
             task_states_json_with_outcomes(
@@ -253,6 +416,11 @@ pub(crate) fn handle_session(stream: &mut dyn Write, request: &Request) -> Resul
             serde_json::to_string(&turn_notices).unwrap_or_else(|_| "[]".to_string()),
             serde_json::to_string(&chat_command_runs).unwrap_or_else(|_| "[]".to_string()),
             serde_json::to_string(&code_notes).unwrap_or_else(|_| "[]".to_string()),
+            task_offers_json(
+                &engine,
+                &request.param("repo").unwrap_or_default(),
+                &session_id,
+            ),
             serde_json::json!(active_skill)
         ),
     )

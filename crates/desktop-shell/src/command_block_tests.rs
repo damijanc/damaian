@@ -31,8 +31,8 @@ fn count(needle: &str) -> usize {
 fn only_an_answers_own_code_blocks_get_buttons() {
     assert_eq!(
         count("attachCommandBlocks("),
-        2,
-        "the function and the final step of every answer"
+        3,
+        "the function, the final step of every answer and a reloaded verification report"
     );
     let attach = app_js_function("attachCommandBlocks");
     assert!(

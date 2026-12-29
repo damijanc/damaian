@@ -1279,7 +1279,11 @@ impl TurnDriver {
                     && message.task_id.as_deref() == Some(task.id.as_str())
                     && !matches!(
                         message.kind.as_deref(),
-                        Some(message_kind::SKILL_SELECTED | message_kind::SKILL_REFUSED)
+                        Some(
+                            message_kind::SKILL_SELECTED
+                                | message_kind::SKILL_REFUSED
+                                | message_kind::PROJECT_SETUP
+                        )
                     )
             })
             .map(|message| message.content)

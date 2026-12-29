@@ -16,7 +16,10 @@ use std::time::{Duration, Instant};
 use workspace_engine::hash::{create_id, now_millis};
 use workspace_engine::session_approval::RepositoryState;
 pub use workspace_engine::{ChatCommandRun, ChatCommandState};
-use workspace_engine::{Playable, SecretScanner, WorkspaceEngine, playable, stored_run};
+use workspace_engine::{
+    Playable, SecretScanner, SetupStore, WorkspaceEngine, playable, record_setup_run,
+    runnable_command, stored_run,
+};
 
 use crate::config_api::engine_for_repo;
 use crate::desktop_api::validate_working_folder;
@@ -426,6 +429,7 @@ impl TerminalRuns {
             if typed {
                 record_in_audit_log(&engine, &session_id, &run);
             }
+            record_setup_terminal_run(&engine, &session_id, &run);
             (runs.events)(RunEvent::Ended { run });
             drop(reservation);
         });
@@ -802,6 +806,57 @@ fn capture(engine: &WorkspaceEngine, folder: &Path) -> Option<RepositoryState> {
     RepositoryState::capture(folder, Some(&engine.config.data_dir))
 }
 
+/// Spec 122 requirement 28: an offered setup check run from the conversation
+/// keeps its duration and result for later checks. A run during which files
+/// changed says nothing about the new code, so it records nothing.
+fn record_setup_terminal_run(engine: &WorkspaceEngine, session_id: &str, run: &ChatCommandRun) {
+    use workspace_engine::{ChatCommandState, SetupPart};
+    if run.files_changed
+        || !matches!(
+            run.state,
+            ChatCommandState::Passed | ChatCommandState::Failed
+        )
+    {
+        return;
+    }
+    let Some(ended) = run.ended_at_ms else {
+        return;
+    };
+    let store = SetupStore::new(&engine.config.data_dir, engine.scanner.clone());
+    let Ok(setups) = engine.session_store.setups_in_force(session_id, &store) else {
+        return;
+    };
+    let known = setups.iter().find_map(|setup| {
+        setup.commands.iter().find(|command| {
+            command.part == SetupPart::Check
+                && runnable_command(&command.directory, &command.command) == run.command
+        })
+    });
+    let Some(command) = known else {
+        return;
+    };
+    let check =
+        workspace_engine::CheckId::new(command.directory.as_str(), command.command.as_str());
+    let passed = run.state == ChatCommandState::Passed;
+    let took = ended.saturating_sub(run.started_at_ms);
+    let limit_ms = u128::try_from(engine.config.quick_check_secs)
+        .unwrap_or(u128::MAX)
+        .saturating_mul(1_000);
+    // A full run that failed at once, for example because its containers are
+    // stopped, does not show that the suite is quick.
+    let full_ms = (passed || took > limit_ms).then(|| u64::try_from(took).unwrap_or(u64::MAX));
+    if let Err(error) = record_setup_run(
+        &store,
+        &engine.session_store,
+        session_id,
+        &check,
+        passed,
+        full_ms,
+    ) {
+        eprintln!("The result of a setup check run in the terminal was not stored: {error}");
+    }
+}
+
 /// `run` as it was stored, so without secrets.
 fn record_in_audit_log(engine: &WorkspaceEngine, session_id: &str, run: &ChatCommandRun) {
     const SUMMARY_CHARS: usize = 2_000;
@@ -842,6 +897,7 @@ fn record_in_audit_log(engine: &WorkspaceEngine, session_id: &str, run: &ChatCom
 mod tests {
     use super::*;
     use crate::tests::{isolated_data_dir, temp_shell_repo};
+    use std::fs;
     use std::sync::mpsc::{Sender, channel};
     use std::time::Instant;
     use workspace_engine::repository_id_for_root;
@@ -1629,5 +1685,138 @@ mod tests {
         assert_eq!(quoted(Path::new("/a b/it's")).unwrap(), r"'/a b/it'\''s'");
         assert!(quoted(Path::new("/a\rrm -rf x")).is_err());
         assert!(quoted(Path::new("/a\nb")).is_err());
+    }
+
+    #[test]
+    fn a_setup_check_run_from_the_conversation_keeps_its_duration_only_without_changes() {
+        use workspace_engine::{
+            CheckId, CheckKind, CommandOrigin, ProjectSetup, SetupCommand, SetupPart,
+        };
+
+        let repo = temp_shell_repo("run-setup").canonicalize().unwrap();
+        let data_dir = isolated_data_dir();
+        let repository_id = repository_id_for_root(&repo);
+        let store = SetupStore::new(data_dir, SecretScanner::new(Vec::new()));
+        store
+            .save(
+                &repository_id,
+                &ProjectSetup {
+                    subproject: String::new(),
+                    commands: vec![SetupCommand {
+                        part: SetupPart::Check,
+                        kind: Some(CheckKind::Tests),
+                        command: "npm test".to_string(),
+                        directory: String::new(),
+                        covers: Vec::new(),
+                        runs_in: workspace_engine::RunsIn::Mac,
+                        sources: vec!["package.json".to_string()],
+                        origin: CommandOrigin::Declared,
+                    }],
+                    ..ProjectSetup::default()
+                },
+            )
+            .unwrap();
+        let there = repo.clone();
+        let fixture = Fixture::in_folder(repo, move |_| whole("", 0, &there));
+        // A run with no file change records that the check passed and how long it took.
+        fixture.run("npm test");
+        let check = CheckId::new("", "npm test");
+        let known = store.history(&repository_id, &check).unwrap();
+        assert!(known.passed_once, "{known:?}");
+        assert!(known.last_full_ms.is_some(), "{known:?}");
+
+        // A run during which files changed counts for nothing.
+        let repo = temp_shell_repo("run-setup-changed").canonicalize().unwrap();
+        fs::write(repo.join("package.json"), "{}\n").unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "one"]);
+        let there = repo.clone();
+        let fixture = Fixture::in_folder(repo, move |_| {
+            fs::write(there.join("a.txt"), "changed\n").unwrap();
+            whole("", 0, &there)
+        });
+        let store = SetupStore::new(data_dir, SecretScanner::new(Vec::new()));
+        store
+            .save(
+                &repository_id_for_root(&fixture.repo),
+                &ProjectSetup {
+                    subproject: String::new(),
+                    commands: vec![SetupCommand {
+                        part: SetupPart::Check,
+                        kind: Some(CheckKind::Tests),
+                        command: "npm test".to_string(),
+                        directory: String::new(),
+                        covers: Vec::new(),
+                        runs_in: workspace_engine::RunsIn::Mac,
+                        sources: Vec::new(),
+                        origin: CommandOrigin::Declared,
+                    }],
+                    ..ProjectSetup::default()
+                },
+            )
+            .unwrap();
+        let run = fixture.run("npm test");
+        assert!(run.files_changed, "{run:?}");
+        assert_eq!(
+            store
+                .history(&repository_id_for_root(&fixture.repo), &check)
+                .unwrap(),
+            workspace_engine::CommandHistory::default()
+        );
+    }
+
+    #[test]
+    fn a_suite_longer_than_damaian_s_time_limit_is_recorded_as_passed_the_same_way() {
+        let repo = temp_shell_repo("run-long-setup").canonicalize().unwrap();
+        let data_dir = isolated_data_dir();
+        let repository_id = repository_id_for_root(&repo);
+        let store = SetupStore::new(data_dir, SecretScanner::new(Vec::new()));
+        store
+            .save(
+                &repository_id,
+                &workspace_engine::ProjectSetup {
+                    subproject: String::new(),
+                    commands: vec![workspace_engine::SetupCommand {
+                        part: workspace_engine::SetupPart::Check,
+                        kind: Some(workspace_engine::CheckKind::Tests),
+                        command: "npm test".to_string(),
+                        directory: String::new(),
+                        covers: Vec::new(),
+                        runs_in: workspace_engine::RunsIn::Mac,
+                        sources: Vec::new(),
+                        origin: workspace_engine::CommandOrigin::Declared,
+                    }],
+                    ..workspace_engine::ProjectSetup::default()
+                },
+            )
+            .unwrap();
+        let engine = crate::config_api::engine_for_repo(&repo.to_string_lossy()).unwrap();
+        let session = engine
+            .session_store
+            .create_session(&repository_id, "long")
+            .unwrap()
+            .id;
+        let run = ChatCommandRun {
+            run_id: "run-long".to_string(),
+            task_id: "task".to_string(),
+            command: "npm test".to_string(),
+            folder: repo.to_string_lossy().to_string(),
+            state: ChatCommandState::Passed,
+            exit_code: Some(0),
+            started_at_ms: 1_000,
+            ended_at_ms: Some(2_500),
+            output: String::new(),
+            files_changed: false,
+        };
+        record_setup_terminal_run(&engine, &session, &run);
+        let known = store
+            .history(
+                &repository_id,
+                &workspace_engine::CheckId::new("", "npm test"),
+            )
+            .unwrap();
+        assert!(known.passed_once, "{known:?}");
+        assert_eq!(known.last_full_ms, Some(1_500));
     }
 }

@@ -1320,3 +1320,46 @@ fn a_setup_does_not_unblock_a_command() {
     assert!(project.ran().is_empty());
     assert_ne!(result.task.status, TaskStatus::Complete);
 }
+
+/// Spec 122 Task 9, acceptance 12: the full suite left to the user is a #123
+/// command block with its last run. The task was complete before it ran, and
+/// no full run started by itself.
+#[test]
+fn the_offered_full_suite_is_a_command_block_with_its_last_run() {
+    let project = Project::repository(
+        "full-block",
+        &[
+            ("composer.json", r#"{ "scripts": { "test": "phpunit" } }"#),
+            ("src/Price.php", "<?php\n"),
+            ("tests/PriceTest.php", "<?php\n"),
+        ],
+    );
+    project.save(&setup(
+        "",
+        vec![
+            related("phpunit <tests>", &[]),
+            full("phpunit --testsuite all", &[]),
+        ],
+    ));
+    project.took("", "phpunit --testsuite all", 47 * 60 * 1_000);
+    let session = project.edit(&[
+        ("src/Price.php", "<?php 2;"),
+        ("tests/PriceTest.php", "<?php 2;"),
+    ]);
+    let result = project.verify(&session);
+    let ran = project.ran();
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    assert!(ran[0].ends_with("phpunit tests/PriceTest.php"));
+    assert_eq!(result.task.status, TaskStatus::Complete);
+    let report = report(&result);
+    assert_eq!(
+        offers(&report.offered),
+        [("phpunit --testsuite all", Some(47 * 60 * 1_000))]
+    );
+    let text = report.render();
+    assert!(text.contains("Last run: 47 min"), "{text}");
+    assert!(
+        text.contains("```run-command\nphpunit --testsuite all\n```"),
+        "{text}"
+    );
+}

@@ -55,6 +55,8 @@ pub(super) fn agent_command_proposal(
             .strip_prefix(&proposal.repository_root)
             .map(|relative| relative.to_string_lossy().to_string())
             .unwrap_or_default(),
+        setup_source: proposal.setup_source.clone().unwrap_or_default(),
+        setup_runs_in: proposal.setup_runs_in.clone().unwrap_or_default(),
     }
 }
 

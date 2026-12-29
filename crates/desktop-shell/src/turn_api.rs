@@ -161,6 +161,33 @@ pub(crate) fn handle_continue_repair_stream(
     })
 }
 
+/// Spec 122 requirement 14: one repair of a failure nothing else explained.
+/// The engine refuses once the task went on, so a stale report or a second
+/// click starts nothing.
+pub(crate) fn handle_try_to_fix_stream(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    write_event_stream_headers(stream, request)?;
+    stream_turn(stream, move |cancel, events| {
+        run_try_to_fix_request(&form, cancel, events)
+    })
+}
+
+/// Spec 122 requirement 14: accept the failures that nothing explains and let
+/// the task go on. Checked again by the engine at the click.
+pub(crate) fn handle_leave_failing_stream(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    write_event_stream_headers(stream, request)?;
+    stream_turn(stream, move |cancel, events| {
+        run_leave_failing_request(&form, cancel, events)
+    })
+}
+
 /// Spec 100: consume one pending worker result and start an ordinary parent
 /// turn from it. No non-streaming fallback exists, as with a plan decision: the
 /// action *is* a turn.
@@ -515,6 +542,93 @@ fn run_continue_repair_request(
     engine
         .chat_orchestrator
         .continue_repair(
+            &repo,
+            &session_id,
+            "desktop_user",
+            adapter.as_mut(),
+            &mut sink,
+        )
+        .map_err(|error| error.to_string())
+}
+
+fn run_try_to_fix_request(
+    form: &HashMap<String, String>,
+    cancel: &CancelToken,
+    events: &std::sync::mpsc::Sender<TurnEvent>,
+) -> Result<ChatTurnResult, String> {
+    let repo = required_form(form, "repo")?;
+    let session_id = required_form(form, "session_id")?;
+    let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
+    refuse_mcp_server_turn(&engine, &session_id)?;
+    // Check before resolving a key: a stale click says why in plain words.
+    engine
+        .chat_orchestrator
+        .undecided_checks(&repo, &session_id)
+        .map_err(|error| error.to_string())?;
+    let mut adapter = chat_model_adapter(&engine.config, || {
+        resolve_shell_model_api_key(&engine.config)
+    })?;
+    let mut on_token = |token: &str| {
+        let _ = events.send(TurnEvent::Token(token.to_string()));
+    };
+    let mut on_progress = |progress: TurnProgress| {
+        if let Some(event) = turn_progress_event(progress) {
+            let _ = events.send(event);
+        }
+    };
+    let notes = lanes::turn_notes();
+    let mut sink = TurnSink {
+        on_token: &mut on_token,
+        on_progress: &mut on_progress,
+        cancel,
+        steering: notes.as_deref().map(lanes::NoteQueue::steering),
+    };
+    engine
+        .chat_orchestrator
+        .try_to_fix(
+            &repo,
+            &session_id,
+            "desktop_user",
+            adapter.as_mut(),
+            &mut sink,
+        )
+        .map_err(|error| error.to_string())
+}
+
+fn run_leave_failing_request(
+    form: &HashMap<String, String>,
+    cancel: &CancelToken,
+    events: &std::sync::mpsc::Sender<TurnEvent>,
+) -> Result<ChatTurnResult, String> {
+    let repo = required_form(form, "repo")?;
+    let session_id = required_form(form, "session_id")?;
+    let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
+    refuse_mcp_server_turn(&engine, &session_id)?;
+    engine
+        .chat_orchestrator
+        .undecided_checks(&repo, &session_id)
+        .map_err(|error| error.to_string())?;
+    let mut adapter = chat_model_adapter(&engine.config, || {
+        resolve_shell_model_api_key(&engine.config)
+    })?;
+    let mut on_token = |token: &str| {
+        let _ = events.send(TurnEvent::Token(token.to_string()));
+    };
+    let mut on_progress = |progress: TurnProgress| {
+        if let Some(event) = turn_progress_event(progress) {
+            let _ = events.send(event);
+        }
+    };
+    let notes = lanes::turn_notes();
+    let mut sink = TurnSink {
+        on_token: &mut on_token,
+        on_progress: &mut on_progress,
+        cancel,
+        steering: notes.as_deref().map(lanes::NoteQueue::steering),
+    };
+    engine
+        .chat_orchestrator
+        .leave_failing(
             &repo,
             &session_id,
             "desktop_user",

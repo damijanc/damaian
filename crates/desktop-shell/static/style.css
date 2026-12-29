@@ -3707,6 +3707,12 @@ body.terminal-resizing {
   line-height: 1.45;
 }
 
+.command-approval-setup {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .command-approval-reason {
   margin: 0;
   color: var(--muted);
@@ -6408,6 +6414,16 @@ body.worker-view #chat-model-menu {
   font-weight: 600;
 }
 
+.plan-step-subproject {
+  margin-left: 6px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 .plan-step-outcome {
   flex: 0 0 auto;
   color: var(--muted);
@@ -7479,6 +7495,57 @@ body.worker-view #chat-model-menu {
   display: flex;
   gap: 8px;
   margin-left: auto;
+}
+
+/* Spec 122 Task 9: the engine's actions and the non-blocking offers. */
+.verification-report-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.verification-report-action + .verification-report-action {
+  margin-top: 6px;
+}
+
+.verification-actions > button {
+  justify-self: start;
+}
+
+.task-offers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 18px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.task-offer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.task-offer-text {
+  margin: 0;
+  font-size: 13px;
+}
+
+.task-offer-note {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.task-offer-note:empty {
+  display: none;
 }
 
 @media (max-width: 720px) {

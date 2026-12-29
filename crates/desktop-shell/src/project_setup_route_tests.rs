@@ -4,8 +4,10 @@
 use super::*;
 use std::sync::OnceLock;
 use workspace_engine::{
-    CheckId, CheckKind, CommandOrigin, ProjectSetup, RunsIn, SecretScanner, SetupCommand,
-    SetupPart, SetupStore, repository_id_for_root,
+    CheckId, CheckKind, CheckOutcome, CheckScope, CommandOrigin, ProjectSetup, RunsIn,
+    SecretScanner, SessionStore, SetupCheck, SetupCommand, SetupPart, SetupPartSelection,
+    SetupSelection, SetupStore, VerificationEvent, VerificationOutcome, edit_setup,
+    repository_id_for_root,
 };
 
 fn isolated_data_dir() -> &'static Path {
@@ -156,6 +158,195 @@ fn project_setup(subproject: &str, commands: Vec<SetupCommand>) -> ProjectSetup 
         commands,
         ..ProjectSetup::default()
     }
+}
+
+fn append_passed_setup_check(
+    sessions: &SessionStore,
+    session_id: &str,
+    subproject: &str,
+    directory: &str,
+    command: &str,
+) {
+    let check = CheckId::new(directory, command);
+    let setup = SetupCommand {
+        part: SetupPart::Check,
+        kind: Some(CheckKind::Tests),
+        command: command.to_string(),
+        directory: directory.to_string(),
+        covers: Vec::new(),
+        runs_in: RunsIn::Mac,
+        sources: Vec::new(),
+        origin: CommandOrigin::User,
+    };
+    let selection = SetupSelection {
+        parts: vec![SetupPartSelection {
+            subproject: subproject.to_string(),
+            files: vec![format!("{directory}/src/a.php")],
+            checks: vec![SetupCheck {
+                check: check.clone(),
+                kind: CheckKind::Tests,
+                scope: CheckScope::Full,
+                covers: Vec::new(),
+                asks_every_time: false,
+                command: setup,
+            }],
+            ..SetupPartSelection::default()
+        }],
+        limit_ms: 120_000,
+        ..SetupSelection::default()
+    };
+    for event in [
+        VerificationEvent::Started {
+            task_id: "task".to_string(),
+            attempt: 0,
+            checks: vec![check.clone()],
+        },
+        VerificationEvent::Setup {
+            task_id: "task".to_string(),
+            selection,
+        },
+        VerificationEvent::Check {
+            task_id: "task".to_string(),
+            check,
+            outcome: CheckOutcome::Ran {
+                exit_code: Some(0),
+                marker_id: "marker".to_string(),
+                termination: None,
+            },
+            file_hashes: Default::default(),
+            generation: 0,
+        },
+        VerificationEvent::Finished {
+            task_id: "task".to_string(),
+            outcome: VerificationOutcome::Passed,
+        },
+    ] {
+        sessions
+            .append_verification_event(session_id, &event)
+            .unwrap();
+    }
+}
+
+#[test]
+fn task_offers_reach_the_session_and_dismiss_and_draft_are_kept_on_reload() {
+    let data_dir = isolated_data_dir();
+    let repo = repo_fixture("offers");
+    fs::write(repo.join("api/Makefile"), "test:\n\ttrue\ncheck:\n\ttrue\n").unwrap();
+    let repository_id = repository_id_for_root(&repo);
+    let engine = engine_for_repo(&repo.to_string_lossy()).unwrap();
+    let sessions = SessionStore::new(data_dir);
+    let session = sessions.create_session(&repository_id, "offers").unwrap();
+    let setup = project_setup(
+        "api",
+        vec![command(
+            SetupPart::Check,
+            Some(CheckKind::Tests),
+            "make test",
+            "api",
+            &["api/Makefile"],
+        )],
+    );
+    sessions.append_project_setup(&session.id, &setup).unwrap();
+    append_passed_setup_check(&sessions, &session.id, "api", "api", "make test");
+    let _ = &engine;
+    let (port, token) = serve();
+    let session_query = format!(
+        "/api/session?repo={}&session_id={}",
+        encode(&repo.to_string_lossy()),
+        encode(&session.id)
+    );
+    let first = get(port, &token, &session_query);
+    assert!(first.starts_with("HTTP/1.1 200"), "{first}");
+    let offers = body_json(&first)["taskOffers"].clone();
+    assert_eq!(
+        offers,
+        serde_json::json!([{"kind": "saveSetup", "subproject": "api"}]),
+        "{first}"
+    );
+    let after_a_turn = get(
+        port,
+        &token,
+        &format!(
+            "/api/project-setup/offers?repo={}&session={}",
+            encode(&repo.to_string_lossy()),
+            encode(&session.id)
+        ),
+    );
+    assert_eq!(body_json(&after_a_turn)["taskOffers"], offers);
+
+    let dismissed = post(
+        port,
+        &token,
+        "/api/project-setup/dismiss",
+        &[
+            ("repo", &repo.to_string_lossy()),
+            ("session", &session.id),
+            ("subproject", "api"),
+        ],
+    );
+    assert!(dismissed.starts_with("HTTP/1.1 200"), "{dismissed}");
+    assert_eq!(body_json(&dismissed)["taskOffers"], serde_json::json!([]));
+    let reloaded = get(port, &token, &session_query);
+    assert_eq!(body_json(&reloaded)["taskOffers"], serde_json::json!([]));
+
+    // A stale dismiss of an offer that is gone is refused, not repeated.
+    let again = post(
+        port,
+        &token,
+        "/api/project-setup/dismiss",
+        &[
+            ("repo", &repo.to_string_lossy()),
+            ("session", &session.id),
+            ("subproject", "api"),
+        ],
+    );
+    assert!(again.starts_with("HTTP/1.1 500"), "{again}");
+
+    // Save, then the draft offer appears; taking it returns a prompt and is kept.
+    let second = sessions.create_session(&repository_id, "draft").unwrap();
+    sessions.append_project_setup(&second.id, &setup).unwrap();
+    append_passed_setup_check(&sessions, &second.id, "api", "api", "make test");
+    let saved = post(
+        port,
+        &token,
+        "/api/project-setup/save",
+        &[
+            ("repo", &repo.to_string_lossy()),
+            ("session", &second.id),
+            ("subproject", "api"),
+        ],
+    );
+    assert!(saved.starts_with("HTTP/1.1 200"), "{saved}");
+    assert_eq!(
+        body_json(&saved)["taskOffers"],
+        serde_json::json!([{"kind": "draftInstructions", "subproject": "api"}])
+    );
+    let draft = post(
+        port,
+        &token,
+        "/api/project-setup/draft-instructions",
+        &[
+            ("repo", &repo.to_string_lossy()),
+            ("session", &second.id),
+            ("subproject", "api"),
+        ],
+    );
+    assert!(draft.starts_with("HTTP/1.1 200"), "{draft}");
+    let draft_json = body_json(&draft);
+    let prompt = draft_json["prompt"].as_str().unwrap_or_default();
+    assert!(prompt.contains("AGENTS.md"), "{prompt}");
+    assert!(prompt.contains("make test"), "{prompt}");
+    assert_eq!(draft_json["taskOffers"], serde_json::json!([]));
+    let reloaded = get(
+        port,
+        &token,
+        &format!(
+            "/api/session?repo={}&session_id={}",
+            encode(&repo.to_string_lossy()),
+            encode(&second.id)
+        ),
+    );
+    assert_eq!(body_json(&reloaded)["taskOffers"], serde_json::json!([]));
 }
 
 #[test]
@@ -529,4 +720,188 @@ fn the_project_setup_page_escapes_data_and_sits_above_project_checks() {
     assert!(format.contains("toFixed(4)"), "{format}");
     let refresh = crate::tests::app_js_function("refreshQuickCheckSetting");
     assert!(!refresh.contains("/api/config-set"), "{refresh}");
+}
+
+/// Spec 122 Task 9: Save uses the setup in force for the conversation, and a
+/// command the user edited in Settings stays the command they wrote.
+#[test]
+fn save_keeps_a_command_edited_in_settings_after_the_conversation_opened() {
+    let data_dir = isolated_data_dir();
+    let repo = repo_fixture("save-settings");
+    fs::write(repo.join("api/Makefile"), "test:\n\ttrue\ncheck:\n\ttrue\n").unwrap();
+    let store = SetupStore::new(data_dir, SecretScanner::new(Vec::new()));
+    let repository_id = repository_id_for_root(&repo);
+    let shown = project_setup(
+        "api",
+        vec![command(
+            SetupPart::Check,
+            Some(CheckKind::Tests),
+            "make test",
+            "api",
+            &["api/Makefile"],
+        )],
+    );
+    store.save(&repository_id, &shown).unwrap();
+    let engine = engine_for_repo(&repo.to_string_lossy()).unwrap();
+    let sessions = SessionStore::new(data_dir);
+    let session = sessions
+        .create_session(&repository_id, "open before the edit")
+        .unwrap();
+    // The conversation worked out its own setup before Settings changed.
+    sessions
+        .append_project_setup(
+            &session.id,
+            &project_setup(
+                "api",
+                vec![command(
+                    SetupPart::Check,
+                    Some(CheckKind::Tests),
+                    "make old",
+                    "api",
+                    &["api/Makefile"],
+                )],
+            ),
+        )
+        .unwrap();
+    let mut edited = shown.clone();
+    edited.commands[0].command = "make check".to_string();
+    let edited = edit_setup(&repo, &shown, edited, &engine.scanner, &engine.path_policy).unwrap();
+    assert!(
+        store
+            .replace_shown(&repository_id, "api", Some(&shown), Some(&edited))
+            .unwrap()
+    );
+    let (port, token) = serve();
+    let response = post(
+        port,
+        &token,
+        "/api/project-setup/save",
+        &[
+            ("repo", &repo.to_string_lossy()),
+            ("session", &session.id),
+            ("subproject", "api"),
+        ],
+    );
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let saved = store.saved(&repository_id).unwrap();
+    assert_eq!(saved[0].commands[0].command, "make check");
+    assert_eq!(saved[0].commands[0].origin, CommandOrigin::User);
+}
+
+/// Spec 122 Task 9: the page prints the engine's report sentences and offers,
+/// uses text only, and asks the server for every action.
+#[test]
+fn the_project_setup_page_prints_engine_report_data_and_offers_as_text() {
+    let app = include_str!("../static/app.js");
+    for needed in [
+        "report.subprojects",
+        "display.subprojects",
+        "report.couldNotRun",
+        "report.unreliable",
+        "report.undecided",
+        "report.leftFailing",
+        "report.withoutTests",
+        "display.couldNotRun",
+        "display.unreliable",
+        "display.undecided",
+        "display.leftFailing",
+        "display.withoutTests",
+        "display.notRun",
+        "attachCommandBlocks(bubble, currentSessionId, repo(), message.content || \"\");",
+        "renderTaskOffers",
+        "/api/project-setup/save",
+        "/api/project-setup/dismiss",
+        "/api/project-setup/draft-instructions",
+        "Not now",
+        "Draft AGENTS.md",
+        "Write a test",
+        "onTryToFix",
+        "onLeaveFailing",
+        "/api/try-to-fix-stream",
+        "/api/leave-failing-stream",
+        "decisionRunning",
+        "setupSource",
+        "setupRunsIn",
+        "subprojectLabelForPath",
+        "subprojectLabelForStep",
+        "Git cannot undo this change",
+    ] {
+        assert!(app.contains(needed), "missing {needed:?} in app.js");
+    }
+    for name in [
+        "drawTaskOffer",
+        "renderTaskOffers",
+        "createVerificationReportCard",
+        "renderVerificationActions",
+        "subprojectLabelForPath",
+        "subprojectLabelForStep",
+        "tryToFix",
+        "leaveFailing",
+    ] {
+        let function = crate::tests::app_js_function(name);
+        for markup in [
+            "innerHTML",
+            "insertAdjacentHTML",
+            "outerHTML",
+            "renderMarkdown",
+        ] {
+            assert!(!function.contains(markup), "{name} uses {markup}");
+        }
+    }
+    let card = crate::tests::app_js_function("createVerificationReportCard");
+    assert!(
+        card.contains("report.actions || []") && card.contains("action.kind === \"try_to_fix\""),
+        "{card}"
+    );
+    assert!(
+        card.contains("action.kind === \"leave_failing\"")
+            && card.contains("other.disabled = true"),
+        "{card}"
+    );
+    let row = crate::tests::app_js_function("drawTaskOffer");
+    assert!(
+        row.contains("save.disabled = true")
+            && row.contains("dismiss.disabled = true")
+            && row.contains("draft.disabled = true"),
+        "{row}"
+    );
+    // The project setup row kinds include project_setup as plain text.
+    let kinds = app
+        .split("const SKILL_ROW_KINDS = new Set([")
+        .nth(1)
+        .and_then(|rest| rest.split("]);").next())
+        .expect("plain status kinds");
+    assert!(kinds.contains("\"project_setup\""), "{kinds}");
+}
+
+/// Spec 122 Task 9: Try to fix and Leave them are streams that the engine
+/// refuses once the task went on, in plain words.
+#[test]
+fn try_to_fix_and_leave_failing_streams_refuse_when_the_task_went_on() {
+    unsafe { std::env::set_var("DAMAIAN_MOCK_MODEL_RESPONSE", "Done.") };
+    let data_dir = isolated_data_dir();
+    let repo = repo_fixture("refuse-decide");
+    let repository_id = repository_id_for_root(&repo);
+    let sessions = SessionStore::new(data_dir);
+    let session = sessions
+        .create_session(&repository_id, "no failure")
+        .unwrap();
+    let (port, token) = serve();
+    for path in ["/api/try-to-fix-stream", "/api/leave-failing-stream"] {
+        let response = post(
+            port,
+            &token,
+            path,
+            &[
+                ("repo", &repo.to_string_lossy()),
+                ("session_id", &session.id),
+            ],
+        );
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(
+            response.contains("The task went on, so there is no failure left to decide about"),
+            "{response}"
+        );
+        assert!(!response.contains(r#"{"error":"{"#), "{response}");
+    }
 }

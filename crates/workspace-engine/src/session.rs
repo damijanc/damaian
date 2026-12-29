@@ -4721,6 +4721,38 @@ impl SessionStore {
             .any(|payload| payload["subproject"] == subproject))
     }
 
+    /// Records that the user pressed **Save** for this subproject's setup in
+    /// this session (spec 122 Task 9). The offer to draft an `AGENTS.md`
+    /// follows it.
+    pub fn append_setup_saved(&self, session_id: &str, subproject: &str) -> Result<()> {
+        let payload = serde_json::json!({ "subproject": subproject });
+        self.append_session_event(session_id, "project_setup_saved", &payload.to_string())
+    }
+
+    pub fn setup_saved(&self, session_id: &str, subproject: &str) -> Result<bool> {
+        Ok(self
+            .project_setup_events(session_id, "project_setup_saved")
+            .iter()
+            .any(|payload| payload["subproject"] == subproject))
+    }
+
+    /// Records that the draft offer was taken, so a reload does not ask again.
+    pub fn append_setup_draft_requested(&self, session_id: &str, subproject: &str) -> Result<()> {
+        let payload = serde_json::json!({ "subproject": subproject });
+        self.append_session_event(
+            session_id,
+            "project_setup_draft_requested",
+            &payload.to_string(),
+        )
+    }
+
+    pub fn setup_draft_requested(&self, session_id: &str, subproject: &str) -> Result<bool> {
+        Ok(self
+            .project_setup_events(session_id, "project_setup_draft_requested")
+            .iter()
+            .any(|payload| payload["subproject"] == subproject))
+    }
+
     /// The session's own setup, else the saved one. Reads stored state only. One
     /// from before the user's last change in Settings does not count.
     pub fn setup_in_force(

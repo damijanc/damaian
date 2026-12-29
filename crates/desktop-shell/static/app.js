@@ -23,6 +23,9 @@ let pinnedContextFiles = [];
 // first. Used to qualify a basename or a patch file by the root that owns it
 // (`context.md` §4, §13). Loaded from `/api/repository-map`.
 let repositoryRoots = [];
+// Spec 122 Task 9: subproject labels. Empty for a single repository.
+let repositorySubprojects = [];
+let repositoryParentName = "";
 let contextChipsDismissed = false;
 // The newest manifest this page has seen (live `context` event, a done payload
 // or `/api/session`). The panel renders this and nothing else.
@@ -3707,11 +3710,57 @@ function rootTag(path) {
 // Refreshes the roots cache and redraws the chips and the Roots section from
 // a `/api/repository-map` or `/api/repository-roots` payload.
 function applyRepositoryMap(payload) {
-  repositoryRoots = (payload?.map?.roots || [])
-    .filter((root) => root.userOverride !== "removed")
-    .map((root) => root.path);
+  const roots = (payload?.map?.roots || []).filter((root) => root.userOverride !== "removed");
+  repositoryRoots = roots.map((root) => root.path);
+  repositorySubprojects = roots.filter((root) => root.subproject).map((root) => root.path);
+  repositoryParentName = fileBaseName(repo().replace(/[/\\]+$/, ""));
   renderRepositoryRoots(payload);
   renderPinnedContextFiles();
+}
+
+// The subproject that holds `path`, or the parent folder of several
+// repositories. Empty for a single repository: no subproject wording appears.
+function subprojectNameForPath(path) {
+  if (!repositorySubprojects.length) return "";
+  const candidate = String(path || "")
+    .replace(/^\.\//, "")
+    .replace(/\/+$/, "");
+  const sub = repositorySubprojects
+    .filter(
+      (root) =>
+        candidate === root || candidate.startsWith(`${root}/`) || (candidate === "" && root === ""),
+    )
+    .sort((a, b) => b.length - a.length)[0];
+  return sub || repositoryParentName;
+}
+
+function subprojectLabelForPath(path, { gitNote = true } = {}) {
+  const name = subprojectNameForPath(path);
+  if (!name) return "";
+  const isParent = !repositorySubprojects.some(
+    (root) => name === root && (path === root || String(path || "").startsWith(`${root}/`)),
+  );
+  return isParent && gitNote ? `${name} · Git cannot undo this change` : name;
+}
+
+// The label a plan step carries, from its check directory or the files its
+// evidence names. The engine still owns the step's words.
+function subprojectLabelForStep(step) {
+  if (!repositorySubprojects.length) return "";
+  if (step?.check && typeof step.check.workingDirectory === "string") {
+    const dir = step.check.workingDirectory;
+    const sub = repositorySubprojects.find((root) => dir === root || dir.startsWith(`${root}/`));
+    return sub || repositoryParentName;
+  }
+  const labels = new Set();
+  for (const evidence of Array.isArray(step?.evidence) ? step.evidence : []) {
+    if (evidence?.kind !== "patchApplied") continue;
+    for (const file of Array.isArray(evidence.files) ? evidence.files : []) {
+      const name = subprojectNameForPath(file.path);
+      if (name) labels.add(name);
+    }
+  }
+  return [...labels].join(", ");
 }
 
 /// Fetches the selected repository's map and refreshes everything that names
@@ -9849,10 +9898,12 @@ const STATUS_ROW_KINDS = new Set([
   "pull_request_outcome",
   "skill_selected",
   "skill_refused",
+  "project_setup",
 ]);
-// These can quote a skill package, which is a stranger's text, so they are
-// drawn as plain text and never through the Markdown renderer.
-const SKILL_ROW_KINDS = new Set(["skill_selected", "skill_refused"]);
+// These can quote a skill package or a repository's folder and command names,
+// which are a stranger's text, so they are drawn as plain text and never
+// through the Markdown renderer.
+const SKILL_ROW_KINDS = new Set(["skill_selected", "skill_refused", "project_setup"]);
 const STATUS_ROW_MAX_LINES = 3;
 const STATUS_ROW_MAX_CHARS = 300;
 
@@ -10324,6 +10375,11 @@ function renderMessages(
         const bubble = renderStatusRow(message);
         if (message.seq) bubble.message.dataset.seq = message.seq;
         if (message.taskId) bubble.message.dataset.taskId = message.taskId;
+        // Spec 122 Task 9: a reloaded verification report carries the full
+        // suite as an ordinary #123 command block with its buttons again.
+        if (message.kind === "verification_report") {
+          attachCommandBlocks(bubble, currentSessionId, repo(), message.content || "");
+        }
         if (message.role === "assistant" && message.taskId && endsTheTurn(message)) {
           attachTurnTrailers(bubble, message, Promise.resolve());
         }
@@ -14648,6 +14704,13 @@ function renderPlanPanel(message, plan) {
     label.className = "plan-step-title";
     label.textContent = step.title || "";
     item.append(label);
+    const subproject = subprojectLabelForStep(step);
+    if (subproject) {
+      const tag = document.createElement("span");
+      tag.className = "plan-step-subproject";
+      tag.textContent = subproject;
+      item.append(tag);
+    }
 
     const outcome = STEP_OUTCOME_LABELS[step.outcome] || "";
     if (outcome) {
@@ -16884,6 +16947,27 @@ async function continueRepair(repoName) {
   );
 }
 
+// Spec 122 requirement 14: one repair of a failure nothing else explained.
+async function tryToFix(repoName) {
+  if (!currentSessionId) return;
+  if ((currentSessionMode?.mode || "code") !== "code") return;
+  await runVerificationStream(
+    (handlers) => streamTryToFixRequest({ repo: repoName, session_id: currentSessionId }, handlers),
+    repoName,
+  );
+}
+
+// Spec 122 requirement 14: accept those failures and let the task go on.
+async function leaveFailing(repoName) {
+  if (!currentSessionId) return;
+  if ((currentSessionMode?.mode || "code") !== "code") return;
+  await runVerificationStream(
+    (handlers) =>
+      streamLeaveFailingRequest({ repo: repoName, session_id: currentSessionId }, handlers),
+    repoName,
+  );
+}
+
 function checkLabel(check) {
   return `${check.command} (${check.workingDirectory || "repository root"})`;
 }
@@ -16964,7 +17048,8 @@ function createCheckBatchCard(
 
     const cause = document.createElement("span");
     cause.className = "check-batch-cause";
-    cause.textContent = check.cause || "";
+    const setupNotes = [check.setupSource, check.setupRunsIn].filter(Boolean);
+    cause.textContent = [check.cause || "", ...setupNotes].filter(Boolean).join(" · ");
 
     row.append(run, command, risk, cause);
 
@@ -17099,7 +17184,11 @@ function createCheckBatchCard(
 // The structured half of proposal §5.7. The text copy is the assistant
 // message; this card is what makes the sections scannable and the changed
 // paths clickable.
-function createVerificationReportCard(report, reportRepo, { onContinueRepair = null } = {}) {
+function createVerificationReportCard(
+  report,
+  reportRepo,
+  { onContinueRepair = null, onTryToFix = null, onLeaveFailing = null } = {},
+) {
   const card = document.createElement("section");
   card.className = "verification-report";
 
@@ -17122,6 +17211,7 @@ function createVerificationReportCard(report, reportRepo, { onContinueRepair = n
 
   const panel = document.createElement("div");
   panel.className = "verification-report-details";
+  const display = report.display || {};
 
   const section = (label, items) => {
     const row = document.createElement("div");
@@ -17153,6 +17243,14 @@ function createVerificationReportCard(report, reportRepo, { onContinueRepair = n
     return button;
   });
   section("Files changed", files);
+  // Spec 122 Task 9: each touched subproject is one of the engine's lines,
+  // printed as text; this page names no subproject itself.
+  if (report.subprojects?.length && display.subprojects?.length) {
+    section(
+      "Subprojects",
+      display.subprojects.map((line) => document.createTextNode(line)),
+    );
+  }
   // Spec 109 D10: the build checks that ran first. The label ("builds",
   // "does not build: 3 errors", "not run: …") is the engine's wording. Only
   // shown when a build check ran or was reused.
@@ -17179,6 +17277,22 @@ function createVerificationReportCard(report, reportRepo, { onContinueRepair = n
       document.createTextNode(`${checkLabel(item.check)} — ${item.reason}`),
     ),
   );
+  // Spec 122 Task 8's fields, printed from the engine's own sentences.
+  if (report.couldNotRun?.length && display.couldNotRun) {
+    section("Could not run", [document.createTextNode(display.couldNotRun)]);
+  }
+  if (report.unreliable?.length && display.unreliable) {
+    section("Unreliable", [document.createTextNode(display.unreliable)]);
+  }
+  if (report.undecided?.length && display.undecided) {
+    section("Undecided", [document.createTextNode(display.undecided)]);
+  }
+  if (report.leftFailing?.length && display.leftFailing) {
+    section("Left failing", [document.createTextNode(display.leftFailing)]);
+  }
+  if (report.withoutTests && display.withoutTests) {
+    section("Tests", [document.createTextNode(display.withoutTests)]);
+  }
   section(
     "Checks skipped",
     (report.skipped || []).map((item) =>
@@ -17287,12 +17401,59 @@ function createVerificationReportCard(report, reportRepo, { onContinueRepair = n
     stallBody.append(explanation);
     section(report.repairStall.label, [stallBody]);
   }
-  section(
-    "What you can do",
-    (report.actions || []).map((action) =>
-      document.createTextNode(`${action.label} — ${action.detail}`),
-    ),
-  );
+  // Spec 122 requirement 14: Try to fix and Leave them are engine actions.
+  // The buttons sit beside the engine's own words; a click is guarded here and
+  // checked again by the server, which refuses once the task went on.
+  let decisionRunning = false;
+  const actionNodes = (report.actions || []).map((action) => {
+    const line = document.createElement("div");
+    line.className = "verification-report-action";
+    const text = document.createElement("span");
+    text.textContent = `${action.label} — ${action.detail}`;
+    line.append(text);
+    const decide =
+      action.kind === "try_to_fix"
+        ? onTryToFix
+        : action.kind === "leave_failing"
+          ? onLeaveFailing
+          : null;
+    if (!decide) return line;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = action.kind === "try_to_fix" ? "btn-sm btn-primary" : "btn-sm";
+    button.textContent = action.label;
+    button.title = action.detail;
+    button.dataset.action = action.kind;
+    let label = action.label;
+    button.addEventListener("click", async () => {
+      if (decisionRunning) return;
+      decisionRunning = true;
+      const buttons = [...panel.querySelectorAll(".verification-report-action button")];
+      for (const other of buttons) other.disabled = true;
+      label = button.textContent;
+      button.textContent = action.kind === "try_to_fix" ? "Trying to fix…" : "Leaving…";
+      try {
+        await decide();
+      } catch (error) {
+        toast(error.message);
+      } finally {
+        decisionRunning = false;
+        for (const other of buttons) other.disabled = false;
+        button.textContent = label;
+      }
+    });
+    line.append(button);
+    return line;
+  });
+  // Offered checks come as engine sentences, including the last run time;
+  // the command block itself is in the answer text above this card.
+  if (report.offered?.length && display.notRun?.length) {
+    section(
+      "Not run",
+      display.notRun.map((line) => document.createTextNode(line)),
+    );
+  }
+  section("What you can do", actionNodes);
   // Spec 114 D5: the baselines the failed checks were compared against, each
   // with the Baseline tag and the engine's own line.
   if (report.baselines?.length) {
@@ -17474,6 +17635,59 @@ function renderContinueRepairOffer(rendered, verification, sessionId) {
   else $("chat-log").append(card);
 }
 
+// Spec 122 requirement 14: Try to fix and Leave them after a reload. The
+// server rechecks both at the click, so a stale card starts nothing and its
+// refusal is shown in plain words.
+function renderVerificationActions(rendered, verification, sessionId) {
+  const actions = verification?.actions || [];
+  if (!actions.length || workerRowFor(sessionId)) return;
+  const entry = [...rendered]
+    .reverse()
+    .find(({ message }) => message.taskId === verification.taskId && message.role === "assistant");
+  const card = document.createElement("section");
+  card.className = "recovery-card verification-actions";
+  let running = false;
+  const buttons = [];
+  actions.forEach((action) => {
+    const line = document.createElement("p");
+    line.className = "recovery-card-note";
+    line.textContent = `${action.label} — ${action.detail}`;
+    card.append(line);
+    const run =
+      action.kind === "try_to_fix"
+        ? tryToFix
+        : action.kind === "leave_failing"
+          ? leaveFailing
+          : null;
+    if (!run) return;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = action.kind === "try_to_fix" ? "btn-sm btn-primary" : "btn-sm";
+    button.textContent = action.label;
+    button.title = action.detail;
+    button.dataset.action = action.kind;
+    const label = action.label;
+    button.addEventListener("click", async () => {
+      if (running) return;
+      running = true;
+      for (const other of buttons) other.disabled = true;
+      button.textContent = action.kind === "try_to_fix" ? "Trying to fix…" : "Leaving…";
+      try {
+        await run(repo());
+      } finally {
+        running = false;
+        for (const other of buttons) other.disabled = false;
+        button.textContent = label;
+      }
+    });
+    buttons.push(button);
+    card.append(button);
+  });
+  if (!buttons.length) return;
+  if (entry) entry.bubble.body.after(card);
+  else $("chat-log").append(card);
+}
+
 // A due verification from the recovery sweep. Nothing has run: the button is
 // the only thing that starts it, matching spec 17's rule for commands.
 function createVerificationOfferCard(due) {
@@ -17521,7 +17735,17 @@ function createVerificationOfferCard(due) {
 // handler previously rendered only `commandProposal`, so a patch proposed
 // after the user approved a command was silently dropped and could never be
 // reviewed.
+// Try to fix and Leave them belong to the latest task. Once another turn has
+// ended, the server refuses them, so their buttons go.
+function retireVerificationActions() {
+  for (const card of document.querySelectorAll(".verification-actions")) card.remove();
+  for (const button of document.querySelectorAll(".verification-report-action button")) {
+    button.remove();
+  }
+}
+
 function appendProposals(message, payload, repo) {
+  retireVerificationActions();
   // A turn whose session the user has left: its cards and the decision it
   // waits on belong to that session, and loading it draws them from the log
   // (spec 110 Task 3). Drawn here they would land in the open session.
@@ -17600,6 +17824,8 @@ function appendProposals(message, payload, repo) {
     message.body.append(
       createVerificationReportCard(payload.verificationReport, repo, {
         onContinueRepair: () => continueRepair(repo),
+        onTryToFix: () => tryToFix(repo),
+        onLeaveFailing: () => leaveFailing(repo),
       }),
     );
   }
@@ -17631,6 +17857,8 @@ function appendProposals(message, payload, repo) {
   // Only the patch the session waits on opens by itself; any other keeps its
   // line and its Open.
   if (reviewToOpen && pendingCard === reviewToOpen.line) presentPatchReview(reviewToOpen);
+  // Offers follow a finished task, not one that waits for an answer.
+  if (!pendingCard) void refreshTaskOffers(payload.sessionId, repo);
 }
 
 // Spec 107: the decision a paused turn waits on, and the card that answers it.
@@ -20897,13 +21125,15 @@ function createPatchReview(
     const name = document.createElement("span");
     name.textContent = file.path;
     label.append(name);
-    // Each file header names its root when it is not the repository root,
-    // so a patch that spans two roots shows both (`context.md` §13).
-    const fileRoot = rootForPath(file.path);
-    if (fileRoot) {
+    // Each file header names its subproject (spec 122 Task 9). In a folder of
+    // several repositories a file of the parent carries its name and a note
+    // that Git cannot undo it. A single repository keeps its root label.
+    const subproject = subprojectLabelForPath(file.path);
+    const fileRoot = subproject ? "" : rootForPath(file.path);
+    if (subproject || fileRoot) {
       const rootLabel = document.createElement("span");
       rootLabel.className = "diff-root";
-      rootLabel.textContent = fileRoot;
+      rootLabel.textContent = subproject || fileRoot;
       label.append(rootLabel);
     }
 
@@ -21328,11 +21558,20 @@ function createCommandApprovalPreview(
 
   const agentReason = document.createElement("p");
   agentReason.className = "command-approval-reason";
-  if (proposal.reason) {
+  // Damaian's own checks give their source as the reason. It has its own line.
+  if (proposal.reason && proposal.reason !== proposal.setupSource) {
     agentReason.textContent = `The agent says: ${proposal.reason}`;
   } else {
     agentReason.hidden = true;
   }
+
+  // Spec 122 Task 9: a setup command's card names its source and, when the
+  // setup says so, that it runs in a container. A suggestion says so too.
+  const setupLine = document.createElement("p");
+  setupLine.className = "command-approval-setup";
+  const setupNotes = [proposal.setupSource, proposal.setupRunsIn].filter(Boolean);
+  setupLine.textContent = setupNotes.join(" · ");
+  setupLine.hidden = !setupNotes.length;
 
   // The card payload comes from `chat.rs`'s `AgentCommandProposal`, which
   // carries no working directory (spec 24 Task 8), so the shell reads it from
@@ -21716,6 +21955,7 @@ function createCommandApprovalPreview(
     ruleLine,
     command,
     agentReason,
+    setupLine,
     location,
     details,
     footer,
@@ -21780,6 +22020,146 @@ function swapComposerDraft(entering) {
   autoGrowPrompt();
 }
 
+// Spec 122 Task 9: the offers after a task. They never block typing: they sit
+// below the conversation as ordinary text and buttons, and the server checks
+// each action again at the click. Reload draws the same offers from the
+// session payload.
+let taskOffersShown = [];
+
+function clearTaskOffers() {
+  taskOffersShown = [];
+  for (const node of document.querySelectorAll(".task-offers")) node.remove();
+}
+
+function taskOfferName(subproject) {
+  return subproject ? `“${subproject}”` : "this project";
+}
+
+function drawTaskOffer(offer, sessionId, box) {
+  const row = document.createElement("div");
+  row.className = "task-offer";
+  row.dataset.kind = offer.kind;
+  row.dataset.subproject = offer.subproject || "";
+  const text = document.createElement("p");
+  text.className = "task-offer-text";
+  const note = document.createElement("p");
+  note.className = "task-offer-note";
+  note.setAttribute("role", "status");
+  const actions = document.createElement("div");
+  actions.className = "command-approval-actions";
+  const act = async (path, extra) => {
+    const payload = await api(
+      path,
+      form({
+        repo: repo(),
+        session: sessionId,
+        subproject: offer.subproject || "",
+        ...(extra || {}),
+      }),
+    );
+    renderTaskOffers(payload.taskOffers || [], sessionId);
+    return payload;
+  };
+  if (offer.kind === "saveSetup") {
+    text.textContent = `Remember how ${taskOfferName(offer.subproject)} is set up?`;
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "btn-sm btn-primary";
+    save.textContent = "Save";
+    save.addEventListener("click", async () => {
+      save.disabled = true;
+      try {
+        await act("/api/project-setup/save");
+        toast("Setup saved");
+      } catch (error) {
+        save.disabled = false;
+        note.textContent = error.message;
+      }
+    });
+    const dismiss = document.createElement("button");
+    dismiss.type = "button";
+    dismiss.className = "btn-sm btn-quiet";
+    dismiss.textContent = "Not now";
+    dismiss.addEventListener("click", async () => {
+      dismiss.disabled = true;
+      try {
+        await act("/api/project-setup/dismiss");
+      } catch (error) {
+        dismiss.disabled = false;
+        note.textContent = error.message;
+      }
+    });
+    actions.append(save, dismiss);
+  } else if (offer.kind === "draftInstructions") {
+    text.textContent = `Draft an AGENTS.md for ${taskOfferName(offer.subproject)}?`;
+    const draft = document.createElement("button");
+    draft.type = "button";
+    draft.className = "btn-sm";
+    draft.textContent = "Draft AGENTS.md";
+    draft.addEventListener("click", async () => {
+      draft.disabled = true;
+      try {
+        const payload = await act("/api/project-setup/draft-instructions");
+        const sent = await sendChatPrompt({
+          prompt: payload.prompt,
+          restorePrompt: false,
+          agentic: true,
+        });
+        if (!sent) draft.disabled = false;
+      } catch (error) {
+        draft.disabled = false;
+        note.textContent = error.message;
+      }
+    });
+    actions.append(draft);
+  } else if (offer.kind === "writeTest") {
+    text.textContent = `No test covers this change in ${taskOfferName(offer.subproject)}.`;
+    const write = document.createElement("button");
+    write.type = "button";
+    write.className = "btn-sm";
+    write.textContent = "Write a test";
+    write.addEventListener("click", async () => {
+      write.disabled = true;
+      const sent = await sendChatPrompt({
+        prompt: `Write a test for the change this task made in ${taskOfferName(offer.subproject)}.`,
+        restorePrompt: false,
+        agentic: true,
+      });
+      if (!sent) write.disabled = false;
+    });
+    actions.append(write);
+  } else {
+    return;
+  }
+  row.append(text, actions, note);
+  box.append(row);
+}
+
+function renderTaskOffers(offers, sessionId) {
+  clearTaskOffers();
+  if (!sessionId || isWorkerSession(sessionId) || !Array.isArray(offers) || !offers.length) return;
+  taskOffersShown = offers;
+  const box = document.createElement("section");
+  box.className = "task-offers";
+  for (const offer of offers) drawTaskOffer(offer, sessionId, box);
+  if (!box.childElementCount) return;
+  $("chat-log").append(box);
+}
+
+// After a turn, without loading the conversation again. An offer that cannot be
+// read is only missing until the next one.
+async function refreshTaskOffers(sessionId, repoPath) {
+  if (!sessionId || isWorkerSession(sessionId)) return;
+  try {
+    const payload = await api(
+      `/api/project-setup/offers?repo=${encodeURIComponent(repoPath)}&session=${encodeURIComponent(sessionId)}`,
+    );
+    if (sessionId === currentSessionId) renderTaskOffers(payload.taskOffers || [], sessionId);
+  } catch (error) {
+    console.warn("The offers after this task could not be read", error);
+  }
+}
+
 async function loadSession(sessionId) {
   const generation = ++sessionLoadGeneration;
   const current = () => generation === sessionLoadGeneration;
@@ -21796,6 +22176,7 @@ async function loadSession(sessionId) {
     loadPinnedContextFiles("");
     sessionCheckpoints = [];
     clearChat();
+    clearTaskOffers();
     void refreshRepoBar();
     // A fresh session to track, not a transition within one: no reload-on-
     // cleared belongs to whatever session was open before this.
@@ -21860,6 +22241,8 @@ async function loadSession(sessionId) {
   // from the durable outcome. It follows the verification turn's last message.
   renderRepairStallOffer(rendered, payload.verification);
   renderContinueRepairOffer(rendered, payload.verification, currentSessionId);
+  renderVerificationActions(rendered, payload.verification, currentSessionId);
+  renderTaskOffers(payload.taskOffers || [], currentSessionId);
   contextPins = payload.contextState?.pins || [];
   contextRestrictionDirty = false;
   contextRestriction = payload.contextState?.restrictedPaths ?? null;
@@ -21994,6 +22377,14 @@ async function streamVerifyRequest(data, handlers) {
 // is no one-shot endpoint behind it.
 async function streamContinueRepairRequest(data, handlers) {
   return streamRequest("/api/continue-repair-stream", null, withChatModel(data), handlers);
+}
+
+function streamTryToFixRequest(data, handlers) {
+  return streamRequest("/api/try-to-fix-stream", null, withChatModel(data), handlers);
+}
+
+function streamLeaveFailingRequest(data, handlers) {
+  return streamRequest("/api/leave-failing-stream", null, withChatModel(data), handlers);
 }
 
 async function streamResumeChecksRequest(data, handlers) {

@@ -664,7 +664,43 @@ the last word or push the answer out of view.
   · 2 files"). The trigger shares a footer with **Continue repair** (§7).
 - **The words are the engine's.** The card prints the verdict, labels and
   lines verbatim; it never derives a verdict from the outcome or the counts.
-- A reloaded report stays text; it starts with the same headline.
+- **Labels and Task 8 fields** (spec 122 Task 9). Each touched subproject is
+  one line from `report.subprojects` through the engine's `display.subprojects`;
+  with one touched its name appears once. `couldNotRun`, `unreliable`,
+  `undecided`, `leftFailing`, `withoutTests` and the offered checks print the
+  engine's sentences from `display`, never wording of the page's own.
+- **Try to fix** and **Leave them** are buttons beside the engine's
+  `report.actions` when the action kind is `try_to_fix` or `leave_failing`.
+  One click starts one repair or decision; both buttons disable while it runs
+  and the server refuses a stale one in plain words. A reloaded report keeps
+  both buttons from the session's verification actions.
+- **The full suite** is an ordinary command block (§7) in the report: Play,
+  Copy and the terminal button, with "Last run: 47 min" when known. A command
+  Damaian runs itself never gets Play.
+- A reloaded report stays text; it starts with the same headline and the same
+  command-block buttons.
+
+### Task offers
+
+Spec 122 Task 9. The offers after a task — **Save** / **Not now**, **Draft
+AGENTS.md**, **Write a test** — are a `.task-offers` box below the conversation,
+not a pending decision. They never block the composer: typing the next message
+leaves them in place, and a reload draws the same state from `taskOffers`.
+Every action sends only repo, session and subproject; the server checks again
+that the offer still applies. Save keeps a command the user wrote and never
+goes around a later change in Settings.
+
+### Setup labels
+
+- A setup command's approval card shows its source and "Runs in Docker" on a
+  quiet `.command-approval-setup` line, also inside a check batch card. A
+  suggestion reads "Suggested by the model, not found in the project". A
+  command the model runs itself carries the same line when its setup names it.
+- In a folder of several repositories, a patch file's `.diff-root` carries its
+  subproject's name; a file of the parent folder carries the parent's name and
+  "Git cannot undo this change". A plan step's `.plan-step-subproject` carries
+  the same label when its check or evidence names a subproject. A single
+  repository shows neither.
 
 ### Baseline tag
 
@@ -783,6 +819,9 @@ text and never cover it. In a narrow window they go below it.
 - A failure gets a visible *Look at the failure*. After a success the same is in
   the ⋮ menu, since it is rarely needed.
 - It is not an approval card and not a command step: those never get Play.
+- **Offered full suites** (spec 122) are rendered as `run-command` blocks in
+  the report text, so the same Copy, Play and terminal buttons apply, also
+  after a reload. "Last run: 47 min" comes from the engine above the block.
 
 ---
 

@@ -42,6 +42,10 @@ pub struct CommandProposal {
     /// the card. `None` for a command Damaian's other defaults decided, and
     /// for a proposal stored before command rules decided.
     pub rule: Option<DecidingRule>,
+    /// The source of a setup command, as the card shows it (spec 122 Task 9).
+    pub setup_source: Option<String>,
+    /// "Runs in Docker" for a command whose setup says so.
+    pub setup_runs_in: Option<String>,
     pub created_at_ms: u128,
     pub status: String,
     /// What the command is for (spec 63 §5.1), decided from the
@@ -440,22 +444,8 @@ impl ValidationOrchestrator {
         command: &str,
         setup: &SetupCommand,
     ) -> Result<CommandProposal> {
-        let from = match setup.origin {
-            CommandOrigin::Suggested => {
-                "Suggested by the model, not found in the project".to_string()
-            }
-            CommandOrigin::User => "From the project setup you wrote".to_string(),
-            CommandOrigin::Declared | CommandOrigin::Combined => {
-                format!("From {}", setup.sources.join(" and "))
-            }
-        };
-        let runs_in = match &setup.runs_in {
-            RunsIn::Mac => None,
-            RunsIn::Docker { service: None } => Some("Runs in Docker".to_string()),
-            RunsIn::Docker {
-                service: Some(service),
-            } => Some(format!("Runs in Docker, in the service `{service}`")),
-        };
+        let from = setup_source_text(setup);
+        let runs_in = setup_runs_in_text(setup);
         self.store_proposal_with_reason(
             repository_root,
             working_directory,
@@ -463,7 +453,34 @@ impl ValidationOrchestrator {
             &from,
             matches!(setup.part, SetupPart::Check | SetupPart::RelatedTests),
             Vec::new(),
-            runs_in,
+            runs_in.clone(),
+            Some((from.clone(), runs_in)),
+        )
+    }
+
+    /// A command the model runs itself, with what its setup says about it when
+    /// the command is one of the setup's own (spec 122 Task 9). The policy
+    /// still decides everything about approval; this only labels the card.
+    #[allow(clippy::too_many_arguments)]
+    pub fn propose_command_at_with_setup(
+        &self,
+        repository_root: impl AsRef<Path>,
+        working_directory: impl AsRef<Path>,
+        command: &str,
+        reason: &str,
+        extra_causes: Vec<ApprovalCause>,
+        setup: Option<&SetupCommand>,
+    ) -> Result<CommandProposal> {
+        let setup_info = setup.map(|setup| (setup_source_text(setup), setup_runs_in_text(setup)));
+        self.store_proposal_with_reason(
+            repository_root,
+            working_directory,
+            command,
+            reason,
+            false,
+            extra_causes,
+            None,
+            setup_info,
         )
     }
 
@@ -486,6 +503,7 @@ impl ValidationOrchestrator {
             detected,
             extra_causes,
             None,
+            None,
         )
     }
 
@@ -501,6 +519,7 @@ impl ValidationOrchestrator {
         detected: bool,
         extra_causes: Vec<ApprovalCause>,
         explanation: Option<String>,
+        setup: Option<(String, Option<String>)>,
     ) -> Result<CommandProposal> {
         let classification =
             self.classify_command_at(&repository_root, &working_directory, command);
@@ -511,6 +530,10 @@ impl ValidationOrchestrator {
             classification,
             detected,
         );
+        if let Some((source, runs_in)) = setup {
+            proposal.setup_source = Some(source);
+            proposal.setup_runs_in = runs_in;
+        }
         for cause in extra_causes {
             if proposal.causes.contains(&cause) {
                 continue;
@@ -1105,6 +1128,26 @@ pub fn session_approval_revoked_note(command: &str, changed: &[String]) -> Strin
     )
 }
 
+fn setup_source_text(setup: &SetupCommand) -> String {
+    match setup.origin {
+        CommandOrigin::Suggested => "Suggested by the model, not found in the project".to_string(),
+        CommandOrigin::User => "From the project setup you wrote".to_string(),
+        CommandOrigin::Declared | CommandOrigin::Combined => {
+            format!("From {}", setup.sources.join(" and "))
+        }
+    }
+}
+
+fn setup_runs_in_text(setup: &SetupCommand) -> Option<String> {
+    match &setup.runs_in {
+        RunsIn::Mac => None,
+        RunsIn::Docker { service: None } => Some("Runs in Docker".to_string()),
+        RunsIn::Docker {
+            service: Some(service),
+        } => Some(format!("Runs in Docker, in the service `{service}`")),
+    }
+}
+
 fn proposal_from_classification(
     repository_root: &Path,
     working_directory: &Path,
@@ -1129,6 +1172,8 @@ fn proposal_from_classification(
         reasons: classification.reasons,
         causes: classification.causes,
         rule: classification.rule,
+        setup_source: None,
+        setup_runs_in: None,
         created_at_ms: now_millis(),
         status: "pending".to_string(),
         purpose,
@@ -1205,6 +1250,12 @@ fn serialize_proposal(proposal: &CommandProposal) -> Result<String> {
             ClientError::InvalidInput(format!("Could not store the deciding rule: {error}"))
         })?,
     );
+    if let Some(source) = &proposal.setup_source {
+        write_field(&mut output, "SETUP_SOURCE", source);
+    }
+    if let Some(runs_in) = &proposal.setup_runs_in {
+        write_field(&mut output, "SETUP_RUNS_IN", runs_in);
+    }
     output.push_str("END_COMMAND_PROPOSAL\n");
     Ok(output)
 }
@@ -1254,6 +1305,14 @@ fn deserialize_proposal(raw: &str) -> Result<CommandProposal> {
     } else {
         None
     };
+    let setup_source = cursor
+        .next_field_is("SETUP_SOURCE")
+        .then(|| cursor.read_field("SETUP_SOURCE"))
+        .transpose()?;
+    let setup_runs_in = cursor
+        .next_field_is("SETUP_RUNS_IN")
+        .then(|| cursor.read_field("SETUP_RUNS_IN"))
+        .transpose()?;
     Ok(CommandProposal {
         id,
         command,
@@ -1268,6 +1327,8 @@ fn deserialize_proposal(raw: &str) -> Result<CommandProposal> {
         reasons,
         causes,
         rule,
+        setup_source,
+        setup_runs_in,
         created_at_ms,
         status,
         purpose,

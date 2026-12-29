@@ -193,6 +193,32 @@ impl ChatOrchestrator {
         SetupStore::new(&self.config.data_dir, self.scanner.clone())
     }
 
+    /// The setup command a command the model runs itself matches, when a
+    /// setup in force names it (spec 122 Task 9). It labels the card; the
+    /// command policy still decides everything about running it.
+    pub(super) fn setup_command_for_run(
+        &self,
+        repository_root: &Path,
+        session_id: &str,
+        working_directory: &Path,
+        command: &str,
+    ) -> Result<Option<SetupCommand>> {
+        let directory =
+            crate::command_policy::relative_location(repository_root, working_directory)
+                .unwrap_or_default();
+        let setups = self
+            .session_store
+            .setups_in_force(session_id, &self.setup_store())?;
+        Ok(setups
+            .into_iter()
+            .flat_map(|setup| setup.commands)
+            .find(|known| {
+                (known.directory == directory && known.command == command)
+                    || crate::project_setup::runnable_command(&known.directory, &known.command)
+                        == command
+            }))
+    }
+
     /// What the context of a turn says about the setups in force. Empty while
     /// there is none, so that the request stays as it was.
     pub(super) fn project_setup_texts(&self, session_id: &str) -> Vec<String> {

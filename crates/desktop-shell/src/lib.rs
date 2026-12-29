@@ -677,6 +677,8 @@ fn dispatch(
         Route::FetchDecision => handle_fetch_decision(stream, request),
         Route::VerifyStream => handle_verify_stream(stream, request),
         Route::ContinueRepairStream => handle_continue_repair_stream(stream, request),
+        Route::TryToFixStream => handle_try_to_fix_stream(stream, request),
+        Route::LeaveFailingStream => handle_leave_failing_stream(stream, request),
         Route::ContinueTaskStream => handle_continue_task_stream(stream, request),
         Route::ContinueWorkerResultStream => handle_continue_worker_result_stream(stream, request),
         Route::ResumeChecksStream => handle_resume_checks_stream(stream, request),
@@ -703,6 +705,12 @@ fn dispatch(
         Route::ProjectChecksSet => handle_project_checks_set(stream, request),
         Route::ProjectSetup => handle_project_setup(stream, request),
         Route::ProjectSetupSet => handle_project_setup_set(stream, request),
+        Route::ProjectSetupOffers => handle_project_setup_offers(stream, request),
+        Route::ProjectSetupSave => handle_project_setup_save(stream, request),
+        Route::ProjectSetupDismiss => handle_project_setup_dismiss(stream, request),
+        Route::ProjectSetupDraftInstructions => {
+            handle_project_setup_draft_instructions(stream, request)
+        }
         Route::CommandRules => handle_command_rules(stream, request),
         Route::CommandRulesSet => handle_command_rules_set(stream, request),
         // Spec 25 Task 10: symbol search, on-demand references, and the state

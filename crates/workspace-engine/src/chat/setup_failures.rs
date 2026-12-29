@@ -634,6 +634,18 @@ impl ChatOrchestrator {
         }
     }
 
+    /// The failures **Try to fix** and **Leave them** are about now, or why there
+    /// are none. The page asks before it offers the two, and the routes before
+    /// they resolve a model key, so neither can differ from what a click does.
+    pub fn undecided_checks(
+        &self,
+        repository_root: impl AsRef<Path>,
+        session_id: &str,
+    ) -> Result<Vec<CheckId>> {
+        self.undecided_verification(repository_root.as_ref(), session_id)
+            .map(|left| left.report.undecided)
+    }
+
     /// **Try to fix** (spec 122 requirement 14): one repair of the failures the
     /// last verification left to the user. Like [`Self::continue_repair`] it is
     /// refused once another task has begun, so one click starts one repair.

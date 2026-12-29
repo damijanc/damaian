@@ -400,7 +400,7 @@ pub(crate) fn command_proposal_json(result: &ChatTurnResult) -> String {
 /// cause or `Allow Always` answer from the command it names.
 fn agent_command_json(proposal: &workspace_engine::AgentCommandProposal) -> String {
     format!(
-        "{{\"proposalId\":\"{}\",\"command\":\"{}\",\"prompt\":\"{}\",\"risk\":\"{}\",\"requiresApproval\":{},\"blocked\":{},\"cause\":\"{}\",\"reason\":\"{}\",\"allowAlways\":{},\"allowBrowserDiagnosticsForSession\":{},\"sessionApprovable\":{},\"sessionApprovalRefusal\":\"{}\",\"directory\":\"{}\"}}",
+        "{{\"proposalId\":\"{}\",\"command\":\"{}\",\"prompt\":\"{}\",\"risk\":\"{}\",\"requiresApproval\":{},\"blocked\":{},\"cause\":\"{}\",\"reason\":\"{}\",\"allowAlways\":{},\"allowBrowserDiagnosticsForSession\":{},\"sessionApprovable\":{},\"sessionApprovalRefusal\":\"{}\",\"directory\":\"{}\",\"setupSource\":\"{}\",\"setupRunsIn\":\"{}\"}}",
         escape_json(&proposal.id),
         escape_json(&proposal.command),
         escape_json(&proposal.prompt),
@@ -413,7 +413,9 @@ fn agent_command_json(proposal: &workspace_engine::AgentCommandProposal) -> Stri
         proposal.allow_browser_diagnostics_for_session,
         proposal.session_approvable,
         escape_json(&proposal.session_approval_refusal),
-        escape_json(&proposal.directory)
+        escape_json(&proposal.directory),
+        escape_json(&proposal.setup_source),
+        escape_json(&proposal.setup_runs_in)
     )
 }
 
@@ -472,9 +474,19 @@ pub(crate) fn check_batch_card_json(
 /// The structured report the report card renders. The type is already
 /// camelCase-serialised; the text copy is in `response`.
 pub(crate) fn verification_report_json(report: Option<&VerificationReport>) -> String {
-    report
-        .and_then(|report| serde_json::to_string(report).ok())
-        .unwrap_or_else(|| "null".to_string())
+    let Some(report) = report else {
+        return "null".to_string();
+    };
+    let Ok(mut value) = serde_json::to_value(report) else {
+        return "null".to_string();
+    };
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "display".to_string(),
+            serde_json::to_value(report.display()).unwrap_or(serde_json::Value::Null),
+        );
+    }
+    serde_json::to_string(&value).unwrap_or_else(|_| "null".to_string())
 }
 
 /// The last verification's durable outcome, and whether spec 96's explicit
@@ -484,7 +496,11 @@ pub(crate) fn verification_report_json(report: Option<&VerificationReport>) -> S
 /// action again without keeping in-memory turn state. The engine repeats the
 /// same check when the action is used: the limit's verification must still be
 /// the latest task, and that task must still be `failed`.
-pub(crate) fn session_verification_json(engine: &WorkspaceEngine, session_id: &str) -> String {
+pub(crate) fn session_verification_json(
+    engine: &WorkspaceEngine,
+    root: &std::path::Path,
+    session_id: &str,
+) -> String {
     let Ok(events) = engine
         .session_store
         .read_verification_events(session_id, &[])
@@ -513,6 +529,22 @@ pub(crate) fn session_verification_json(engine: &WorkspaceEngine, session_id: &s
     let can_continue = outcome == VerificationOutcome::RepairLimitExhausted
         && state.due.is_none()
         && latest_is_limited_task;
+    // Spec 122 requirement 14: a reload keeps Try to fix and Leave them for as
+    // long as the engine would accept them.
+    let undecided = if latest_is_limited_task {
+        engine
+            .chat_orchestrator
+            .undecided_checks(root, session_id)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let actions = if undecided.is_empty() {
+        "null".to_string()
+    } else {
+        serde_json::to_string(&workspace_engine::undecided_actions(&undecided))
+            .unwrap_or_else(|_| "[]".to_string())
+    };
     // A stale reload still needs the engine's typed stop, including its label,
     // explanation and action. The shell prints those strings and never derives
     // a stall kind from the outcome or from a check count.
@@ -522,10 +554,11 @@ pub(crate) fn session_verification_json(engine: &WorkspaceEngine, session_id: &s
         .and_then(|stall| serde_json::to_string(stall).ok())
         .unwrap_or_else(|| "null".to_string());
     format!(
-        "{{\"taskId\":\"{}\",\"outcome\":\"{}\",\"canContinueRepair\":{},\"repairStall\":{}}}",
+        "{{\"taskId\":\"{}\",\"outcome\":\"{}\",\"canContinueRepair\":{},\"actions\":{},\"repairStall\":{}}}",
         escape_json(&task_id),
         outcome.as_str(),
         can_continue,
+        actions,
         repair_stall
     )
 }

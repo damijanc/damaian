@@ -11,11 +11,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use workspace_engine::compaction::sendable_messages;
 use workspace_engine::{
-    AuditLog, CheckId, CheckKind, CommandHistory, CommandOrigin, CommandPolicy, CommandRunner,
-    CommandStore, Config, PathPolicy, ProjectIndexer, ProjectSetup, RepositoryMap, Result, RunsIn,
-    SecretScanner, SessionStore, SetupCommand, SetupPart, SetupStore, ValidationOrchestrator,
-    changed_sources, collect_facts, recheck_sources, record_setup_run, remember_declared_setup,
-    repository_id_for_root, save_setup, verify_sources,
+    AuditLog, CheckId, CheckKind, CheckOutcome, CheckScope, CommandHistory, CommandOrigin,
+    CommandPolicy, CommandRunner, CommandStore, Config, PathPolicy, ProjectIndexer, ProjectSetup,
+    RepositoryMap, Result, RunsIn, SecretScanner, SessionStore, SetupCheck, SetupCommand,
+    SetupPart, SetupPartSelection, SetupSelection, SetupStore, TaskOfferKind,
+    ValidationOrchestrator, VerificationEvent, VerificationOutcome, WorkerRecord, changed_sources,
+    collect_facts, edit_setup, recheck_sources, record_setup_run, remember_declared_setup,
+    repository_id_for_root, save_offered_setup, save_setup, task_offers, verify_sources,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -1083,6 +1085,17 @@ fn the_card_of_a_target_says_that_it_runs_in_docker_and_where_it_is_from() {
     // Stored, so a card that comes back after a restart says it too.
     let stored = orchestrator.load_proposal(&proposal.id).unwrap();
     assert_eq!(stored.reasons, proposal.reasons);
+    assert_eq!(
+        proposal.setup_source.as_deref(),
+        Some("From Makefile"),
+        "the card names the setup source"
+    );
+    assert_eq!(stored.setup_source, proposal.setup_source);
+    assert_eq!(
+        stored.setup_runs_in.as_deref(),
+        Some("Runs in Docker"),
+        "the card says the command runs in Docker"
+    );
 
     target.runs_in = RunsIn::Docker {
         service: Some("backend".to_string()),
@@ -1251,4 +1264,208 @@ fn a_setup_that_changed_since_it_was_shown_is_not_replaced_or_removed() {
         assert!(!store.replace_shown("repo_1", "", None, wanted).unwrap());
     }
     assert_eq!(store.saved("repo_1").unwrap(), [newer]);
+}
+
+/// Spec 122 Task 9: Save uses the setup in force for the conversation and
+/// never replaces a command the user edited in Settings.
+#[test]
+fn save_keeps_a_command_the_user_edited_in_settings() {
+    let workspace = Workspace::new(
+        "save-settings",
+        &[("Makefile", "test:\n\ttrue\ncheck:\n\ttrue\n")],
+    );
+    let (store, sessions) = (workspace.store(), workspace.sessions());
+    let repository_id = repository_id_for_root(&workspace.root);
+    let session = sessions
+        .create_session(&repository_id, "open before the edit")
+        .unwrap()
+        .id;
+    let first = workspace.verify_one(check("make test", "", &["Makefile"]));
+    // The conversation works out a setup and keeps it in force.
+    sessions
+        .append_project_setup(&session, &setup("", vec![first.clone()]))
+        .unwrap();
+
+    // The user saves it, then edits the command in Settings.
+    store
+        .save(&repository_id, &setup("", vec![first.clone()]))
+        .unwrap();
+    let shown = store.saved(&repository_id).unwrap().remove(0);
+    let mut edited = shown.clone();
+    edited.commands[0].command = "make check".to_string();
+    let edited = edit_setup(
+        &workspace.root,
+        &shown,
+        edited,
+        &scanner(),
+        &workspace.policy(),
+    )
+    .unwrap();
+    assert!(
+        store
+            .replace_shown(&repository_id, "", Some(&shown), Some(&edited))
+            .unwrap()
+    );
+
+    // Save in the conversation opened before the edit keeps the user's command.
+    save_offered_setup(&store, &sessions, &session, "").unwrap();
+    let saved = store.saved(&repository_id).unwrap().remove(0);
+    assert_eq!(saved.commands[0].command, "make check");
+    assert_eq!(saved.commands[0].origin, CommandOrigin::User);
+    assert_eq!(saved.commands[0].sources, ["Makefile"]);
+}
+
+/// Spec 122 Task 9: Save is offered after a setup check passed and not again
+/// after Not now; Save then offers the AGENTS.md draft; no test offers one.
+#[test]
+fn offers_follow_the_setup_a_task_used() {
+    let workspace = Workspace::new("offers", &[("Makefile", "test:\n\ttrue\n")]);
+    let (store, sessions) = (workspace.store(), workspace.sessions());
+    let repository_id = repository_id_for_root(&workspace.root);
+    let session = sessions.create_session(&repository_id, "one").unwrap().id;
+    let command = workspace.verify_one(check("make test", "", &["Makefile"]));
+    let project_setup = setup("", vec![command.clone()]);
+    sessions
+        .append_project_setup(&session, &project_setup)
+        .unwrap();
+    let check_id = CheckId::new("", "make test");
+    let selection = SetupSelection {
+        parts: vec![SetupPartSelection {
+            subproject: String::new(),
+            files: vec!["src/a.php".to_string()],
+            checks: vec![SetupCheck {
+                check: check_id.clone(),
+                kind: CheckKind::Tests,
+                scope: CheckScope::Full,
+                covers: Vec::new(),
+                asks_every_time: false,
+                command,
+            }],
+            without_tests: true,
+            ..SetupPartSelection::default()
+        }],
+        limit_ms: 120_000,
+        ..SetupSelection::default()
+    };
+    for event in [
+        VerificationEvent::Started {
+            task_id: "task".to_string(),
+            attempt: 0,
+            checks: vec![check_id.clone()],
+        },
+        VerificationEvent::Setup {
+            task_id: "task".to_string(),
+            selection,
+        },
+        VerificationEvent::Check {
+            task_id: "task".to_string(),
+            check: check_id,
+            outcome: CheckOutcome::Ran {
+                exit_code: Some(0),
+                marker_id: "marker".to_string(),
+                termination: None,
+            },
+            file_hashes: Default::default(),
+            generation: 0,
+        },
+        VerificationEvent::Finished {
+            task_id: "task".to_string(),
+            outcome: VerificationOutcome::Passed,
+        },
+    ] {
+        sessions
+            .append_verification_event(&session, &event)
+            .unwrap();
+    }
+
+    let offers = task_offers(
+        &workspace.root,
+        &store,
+        &sessions,
+        &session,
+        &workspace.policy(),
+    )
+    .unwrap();
+    let kinds: Vec<TaskOfferKind> = offers.iter().map(|offer| offer.kind).collect();
+    assert_eq!(kinds, [TaskOfferKind::SaveSetup, TaskOfferKind::WriteTest]);
+
+    // Not now keeps it away for the session, and never asks again.
+    sessions.append_setup_declined(&session, "").unwrap();
+    let offers = task_offers(
+        &workspace.root,
+        &store,
+        &sessions,
+        &session,
+        &workspace.policy(),
+    )
+    .unwrap();
+    assert_eq!(
+        offers.iter().map(|offer| offer.kind).collect::<Vec<_>>(),
+        [TaskOfferKind::WriteTest]
+    );
+
+    // Save offers to draft an AGENTS.md, because this part has none.
+    sessions
+        .append_project_setup(&session, &project_setup)
+        .unwrap();
+    let saved = save_offered_setup(&store, &sessions, &session, "").unwrap();
+    assert_eq!(saved.commands.len(), 1);
+    let offers = task_offers(
+        &workspace.root,
+        &store,
+        &sessions,
+        &session,
+        &workspace.policy(),
+    )
+    .unwrap();
+    let kinds: Vec<TaskOfferKind> = offers.iter().map(|offer| offer.kind).collect();
+    assert_eq!(
+        kinds,
+        [TaskOfferKind::DraftInstructions, TaskOfferKind::WriteTest]
+    );
+
+    // A worker's setup may come from files the project never takes over.
+    sessions
+        .record_worker_spawned(
+            &session,
+            &WorkerRecord {
+                parent_session_id: None,
+                parent_task_id: None,
+                inherited_protected_paths: Vec::new(),
+                source_repository: workspace.root.clone(),
+                worktree_path: workspace.root.clone(),
+                branch: "work".to_string(),
+                base_commit: String::new(),
+                included_uncommitted: false,
+                git_commands: Vec::new(),
+            },
+        )
+        .unwrap();
+    let policy = workspace.policy();
+    let offers = task_offers(&workspace.root, &store, &sessions, &session, &policy).unwrap();
+    assert_eq!(offers, []);
+    assert!(save_offered_setup(&store, &sessions, &session, "").is_err());
+
+    // A parent's AGENTS.md that names the subproject means no draft offer.
+    let named = Workspace::new(
+        "offers-named",
+        &[
+            ("AGENTS.md", "Work in `api` first, then web.\n"),
+            ("api/Makefile", "test:\n\ttrue\n"),
+        ],
+    );
+    let (store, sessions) = (named.store(), named.sessions());
+    let repository_id = repository_id_for_root(&named.root);
+    let session = sessions.create_session(&repository_id, "named").unwrap().id;
+    let command = named.verify_one(check("make test", "api", &["api/Makefile"]));
+    let setup = setup("api", vec![command]);
+    sessions.append_project_setup(&session, &setup).unwrap();
+    sessions.append_setup_saved(&session, "api").unwrap();
+    let offers = task_offers(&named.root, &store, &sessions, &session, &named.policy()).unwrap();
+    assert!(
+        !offers
+            .iter()
+            .any(|offer| offer.kind == TaskOfferKind::DraftInstructions),
+        "{offers:?}"
+    );
 }

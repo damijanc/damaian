@@ -2089,6 +2089,26 @@ pub struct SubprojectResult {
     pub checks: Vec<CheckId>,
 }
 
+/// The engine's own sentences for the report card (spec 122 Task 9): each
+/// field of Task 8, each touched subproject and each check left to run. The
+/// page prints them verbatim and decides nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportDisplay {
+    pub subprojects: Vec<String>,
+    pub not_run: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub could_not_run: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unreliable: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undecided: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left_failing: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub without_tests: Option<String>,
+}
+
 /// Proposal §5.7's report, as data and as text.
 ///
 /// The four partitions — `passed`, `failed`, `skipped`, `stale` — together hold
@@ -2876,6 +2896,61 @@ impl VerificationReport {
         Some(format!("Checked in part: {}", parts.join(", ")))
     }
 
+    /// The sentences the report card prints for the fields Task 8 added and
+    /// the subprojects of a parent folder (spec 122 Task 9).
+    pub fn display(&self) -> ReportDisplay {
+        let labels = |checks: &[CheckId]| labels(checks).join(", ");
+        let could_not_run = if self.could_not_run.is_empty() {
+            None
+        } else {
+            let lines: Vec<String> = self
+                .could_not_run
+                .iter()
+                .map(|check| {
+                    let reason = self
+                        .failed
+                        .iter()
+                        .find(|failed| failed.check == *check)
+                        .map(|failed| failed.reason.as_str())
+                        .unwrap_or("could not run");
+                    format!("{} — {reason}", check.label())
+                })
+                .collect();
+            Some(format!("Could not run: {}.", lines.join("; ")))
+        };
+        let unreliable = (!self.unreliable.is_empty()).then(|| {
+            format!(
+                "{} — failed first, then passed when run again; nothing was repaired.",
+                labels(&self.unreliable)
+            )
+        });
+        let undecided = (!self.undecided.is_empty()).then(|| {
+            format!(
+                "{} — nothing Damaian found shows that this task caused it, so it may have failed before.",
+                labels(&self.undecided)
+            )
+        });
+        let left_failing = (!self.left_failing.is_empty()).then(|| {
+            format!(
+                "{} — you chose to leave it; it may have failed before this task.",
+                labels(&self.left_failing)
+            )
+        });
+        ReportDisplay {
+            subprojects: self
+                .subprojects
+                .iter()
+                .map(|one| format!("{} — {}", one.name, one.state.label()))
+                .collect(),
+            not_run: self.offered.iter().map(offered_line).collect(),
+            could_not_run,
+            unreliable,
+            undecided,
+            left_failing,
+            without_tests: self.without_tests.clone(),
+        }
+    }
+
     /// One line for the top of the panel or the end of a turn.
     ///
     /// The word "complete" appears only when the plan's
@@ -3353,10 +3428,21 @@ impl VerificationReport {
         }
 
         // Only while a setup is in force (spec 122), so every other report
-        // renders exactly as it did.
+        // renders exactly as it did. An offered command is a #123 command
+        // block: the page gives it Play and Copy, and never puts Play on a
+        // command Damaian runs itself.
         let not_run: Vec<String> = self.offered.iter().map(offered_line).collect();
         if !not_run.is_empty() {
             lines.push(section("Not run", &not_run.join("\n                     ")));
+            for offer in &self.offered {
+                lines.push(String::new());
+                lines.push("```run-command".to_string());
+                lines.push(crate::project_setup::runnable_command(
+                    &offer.check.working_directory,
+                    &offer.check.command,
+                ));
+                lines.push("```".to_string());
+            }
         } else if !self.related.is_empty() {
             lines.push(section("Not run", "The full test suite was not run"));
         }
@@ -3545,7 +3631,7 @@ fn may_go_on_in_a_container(check: &SetupCheck) -> Option<String> {
 
 /// What the user can do about a failure that nothing explains (spec 122
 /// requirement 14).
-fn undecided_actions(checks: &[CheckId]) -> [VerificationAction; 2] {
+pub fn undecided_actions(checks: &[CheckId]) -> [VerificationAction; 2] {
     let names = labels(checks).join(", ");
     [
         VerificationAction {
@@ -3573,7 +3659,7 @@ fn sentence(text: &str) -> String {
     })
 }
 
-/// "The full test suite was not run: npm test (web), last run 47 min".
+/// "The full test suite was not run: npm test (web). Last run: 47 min".
 fn offered_line(offer: &OfferedCheck) -> String {
     let what = match offer.kind {
         CheckKind::Tests => "The full test suite was not run",
@@ -3583,7 +3669,7 @@ fn offered_line(offer: &OfferedCheck) -> String {
     };
     let last = offer
         .last_ms
-        .map(|ms| format!(", last run {}", duration_text(ms)))
+        .map(|ms| format!(". Last run: {}", duration_text(ms)))
         .unwrap_or_default();
     format!("{what}: {}{last}", offer.check.label())
 }

@@ -262,6 +262,8 @@ pub(super) fn mcp_approval_proposal(
         session_approvable: false,
         session_approval_refusal: String::new(),
         directory: String::new(),
+        setup_source: String::new(),
+        setup_runs_in: String::new(),
     }
 }
 
@@ -311,6 +313,8 @@ pub(super) fn web_diagnostic_approval_proposal(
         session_approvable: false,
         session_approval_refusal: String::new(),
         directory: String::new(),
+        setup_source: String::new(),
+        setup_runs_in: String::new(),
     }
 }
 

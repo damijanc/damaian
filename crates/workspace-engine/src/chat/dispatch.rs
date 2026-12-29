@@ -442,15 +442,20 @@ impl ChatOrchestrator {
                     }]
                 })
                 .unwrap_or_default();
-            let proposal = self
-                .validation_orchestrator
-                .propose_command_at_with_causes(
-                    cx.repository_root,
-                    &working_directory,
-                    &command_request.command,
-                    &command_request.reason,
-                    extra_causes,
-                )?;
+            let setup_command = self.setup_command_for_run(
+                cx.repository_root,
+                &cx.session.id,
+                &working_directory,
+                &command_request.command,
+            )?;
+            let proposal = self.validation_orchestrator.propose_command_at_with_setup(
+                cx.repository_root,
+                &working_directory,
+                &command_request.command,
+                &command_request.reason,
+                extra_causes,
+                setup_command.as_ref(),
+            )?;
 
             if proposal.requires_approval || proposal.blocked {
                 let response = command_proposal_response(&proposal);

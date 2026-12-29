@@ -588,6 +588,18 @@ fn a_failure_that_names_no_changed_file_is_left_to_the_user() {
     let text = &result.response;
     assert!(text.contains("may have failed before"), "{text}");
 
+    // The page offers the two for as long as a click would be accepted.
+    let undecided = |project: &Project| {
+        let chat = &project.engine.chat_orchestrator;
+        chat.undecided_checks(&project.root, &session)
+    };
+    assert_eq!(undecided(&project).unwrap().len(), 1);
+    let file = project.root.join("api/src/Invoice.php");
+    let changed = fs::read(&file).unwrap();
+    fs::write(&file, "<?php 3;").unwrap();
+    assert!(undecided(&project).is_err(), "the check ran on other code");
+    fs::write(&file, changed).unwrap();
+
     // Leaving it is recorded, and the gate accepts it as a failure of before.
     project.restart();
     let left = project.turn(|adapter, sink| {
@@ -608,6 +620,7 @@ fn a_failure_that_names_no_changed_file_is_left_to_the_user() {
         .unwrap()
         .unwrap();
     assert_eq!(settled.accepted_failures.len(), 1);
+    assert!(undecided(&project).is_err());
     // It was decided once.
     let mut adapter = MockModelAdapter::new("");
     let again = project.engine.chat_orchestrator.leave_failing(
@@ -765,4 +778,61 @@ fn a_new_run_forgets_what_the_last_one_showed() {
     assert_eq!((state.setup_runs.len(), state.left_failing.len()), (1, 1));
     let state = fold_verification([&shown, &left, &ran]);
     assert!(state.setup_runs.is_empty() && state.left_failing.is_empty());
+}
+
+/// Spec 122 Task 9: a command the model runs itself that its setup says runs
+/// in Docker says so on the card too. The policy still decides approval.
+#[test]
+fn a_command_the_model_runs_itself_shows_when_its_setup_says_docker() {
+    let project = Project::repository("model-docker", &PHP);
+    let check = docker(command(
+        SetupPart::Check,
+        Some(CheckKind::Tests),
+        "make test",
+    ));
+    project.save("", vec![check]);
+    let session = project
+        .engine
+        .session_store
+        .create_session(&repository_id_for_root(&project.root), "run")
+        .unwrap()
+        .id;
+    let mut adapter = MockModelAdapter::new_sequence_with_tool_calls(
+        vec![String::new(), "Done.".to_string()],
+        vec![
+            vec![ToolCall {
+                id: "call_run".to_string(),
+                name: "run_command".to_string(),
+                arguments_json: json!({"command": "make test", "reason": "Check it"}).to_string(),
+            }],
+            Vec::new(),
+        ],
+    );
+    let result = project
+        .engine
+        .chat_orchestrator
+        .ask_with_session(
+            &project.root,
+            "Run it.",
+            &[],
+            Some(&session),
+            &mut adapter,
+            &mut TurnSink {
+                on_token: &mut |_: &str| {},
+                on_progress: &mut |_| {},
+                cancel: &CancelToken::new(),
+                steering: None,
+            },
+        )
+        .unwrap();
+    let proposal = result.command_proposal.expect("the command asks first");
+    assert_eq!(
+        proposal.setup_runs_in,
+        "Runs in Docker, in the service `app`"
+    );
+    assert!(
+        proposal.setup_source.contains("compose.yaml"),
+        "{:?}",
+        proposal.setup_source
+    );
 }
