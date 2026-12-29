@@ -395,8 +395,7 @@ impl Project {
         };
         config.model_providers.push(provider(native_tools));
         change(&mut config);
-        let mut engine = WorkspaceEngine::new(config);
-        engine.chat_orchestrator.enable_setup_step_for_tests();
+        let engine = WorkspaceEngine::new(config);
         Self {
             root,
             data_dir,
@@ -406,8 +405,7 @@ impl Project {
 
     /// The same folders and data under a new engine.
     fn restarted(mut self) -> Self {
-        let mut engine = WorkspaceEngine::new(self.engine.config.clone());
-        engine.chat_orchestrator.enable_setup_step_for_tests();
+        let engine = WorkspaceEngine::new(self.engine.config.clone());
         self.engine = engine;
         self
     }
@@ -874,30 +872,6 @@ fn a_model_without_tool_calls_gets_no_step() {
     assert!(came_to_the_checks(&turn.result), "today's detection");
 }
 
-#[test]
-fn nothing_happens_before_the_step_is_released() {
-    let mut project = Project::shop("released");
-    project.engine = WorkspaceEngine::new({
-        let mut config = Config {
-            data_dir: project.data_dir.clone(),
-            enable_index_watcher: false,
-            shell: "/usr/bin/true".to_string(),
-            command_allowlist: vec!["npm".to_string()],
-            model_provider: "scripted".to_string(),
-            model_name: "scripted".to_string(),
-            ..Config::default()
-        };
-        config.model_providers.push(provider(true));
-        config
-    });
-    project.save(&setup("", vec![related("npm test -- <tests>", "", &[])]));
-    let session = project.patch(None, &[("src/price.js", "let price = 2;\n")]);
-    assert!(project.verify(&session, vec![]).requests.is_empty());
-    let turn = project.ask(Some(&session), vec![vec![]]);
-    assert!(!tool_names(&turn.requests[0]).contains(&"select_tests"));
-    assert!(!whole(&turn.requests[0]).contains("npm test --"));
-}
-
 fn whole(request: &ModelRequest) -> String {
     request
         .messages
@@ -1308,7 +1282,7 @@ fn a_long_setup_takes_at_most_400_tokens_of_the_context() {
 fn without_a_setup_a_request_stays_as_it_was() {
     let project = Project::shop("identical");
     let on = project.ask(None, vec![vec![]]);
-    let off = WorkspaceEngine::new({
+    let mut off = WorkspaceEngine::new({
         let mut config = Config {
             data_dir: project.data_dir.clone(),
             enable_index_watcher: false,
@@ -1321,6 +1295,7 @@ fn without_a_setup_a_request_stays_as_it_was() {
         config.model_providers.push(provider(true));
         config
     });
+    off.chat_orchestrator.disable_setup_step_for_tests();
     let mut adapter = script(vec![vec![]]);
     off.chat_orchestrator
         .ask_with_session(

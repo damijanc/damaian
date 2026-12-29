@@ -325,8 +325,14 @@ impl ChatOrchestrator {
         });
         let target_count = report.repair_targets.len();
         let prompt = format!(
-            "{VERIFICATION_TURN_PROMPT} {} introduced {} to repair. Fix only {} and propose a patch with `propose_patch`.\n\n{rendered}",
+            "{VERIFICATION_TURN_PROMPT} {} {}{} to repair. Fix only {} and propose a patch with `propose_patch`.\n\n{rendered}",
             target_count,
+            // Nobody knows the cause of these (spec 122 requirement 14).
+            if crate::provenance::are_of_unknown_cause(&report.repair_targets) {
+                ""
+            } else {
+                "introduced "
+            },
             if target_count == 1 {
                 "failure"
             } else {
@@ -684,15 +690,31 @@ impl ChatOrchestrator {
 /// them into one repair attempt, and the patch that attempt proposes still
 /// needs its ordinary approval.
 fn uncertain_repair_targets(report: &VerificationReport) -> Vec<RepairTarget> {
+    repair_targets_of(report, FailureProvenance::Uncertain, |_| true)
+}
+
+/// The failures **Try to fix** is about (spec 122 requirement 14).
+pub(super) fn undecided_repair_targets(report: &VerificationReport) -> Vec<RepairTarget> {
+    repair_targets_of(report, FailureProvenance::UnknownProvenance, |check| {
+        report.undecided.contains(check)
+    })
+}
+
+fn repair_targets_of(
+    report: &VerificationReport,
+    provenance: FailureProvenance,
+    is_wanted: impl Fn(&CheckId) -> bool,
+) -> Vec<RepairTarget> {
     report
         .provenance
         .iter()
-        .filter(|partition| partition.provenance == FailureProvenance::Uncertain)
+        .filter(|partition| partition.provenance == provenance)
         .flat_map(|partition| partition.checks.iter())
+        .filter(|check| is_wanted(&check.check))
         .map(|check| RepairTarget {
             check: check.check.clone(),
             label: check.label.clone(),
-            provenance: FailureProvenance::Uncertain,
+            provenance,
             termination: check.termination.clone(),
             fingerprint: check.fingerprint.clone(),
             evidence: check.evidence.clone(),

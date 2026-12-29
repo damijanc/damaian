@@ -1,0 +1,8 @@
+version = "1"
+description = """
+A folder that is not in Git and holds two repositories (spec 122): a PHP backend
+and the containers it runs in. The backend also has a Compose file of its own
+that nobody uses any more. Its README and its `Makefile` point to the other
+repository's.
+"""
+repositories = ["backend", "local-environment"]

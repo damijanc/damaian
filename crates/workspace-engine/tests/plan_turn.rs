@@ -7,6 +7,10 @@
 //! at a time, and — the one this spec exists for — that a step's status comes
 //! from what the engine observed and not from what the model said about it.
 
+#[path = "support/engines.rs"]
+mod engines;
+
+use engines::without_setup_step;
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -40,7 +44,7 @@ fn temp_repo(name: &str) -> PathBuf {
 }
 
 fn engine_for(repo: &Path) -> WorkspaceEngine {
-    WorkspaceEngine::new(Config {
+    without_setup_step(Config {
         data_dir: repo.join(".damaian"),
         // Throwaway repository: a watcher would only cost FSEvents registration.
         enable_index_watcher: false,
@@ -442,7 +446,7 @@ fn a_step_whose_command_failed_is_blocked_however_the_model_describes_it() {
     // the failing check here is a repository script, run without approval.
     fs::write(repo.join("check"), "#!/bin/sh\nexec ls no-such-directory\n").unwrap();
     fs::set_permissions(repo.join("check"), fs::Permissions::from_mode(0o755)).unwrap();
-    let engine = WorkspaceEngine::new(Config {
+    let engine = without_setup_step(Config {
         command_allowlist: vec!["./check".to_string()],
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
@@ -493,7 +497,7 @@ fn a_second_complete_step_after_a_block_is_refused_and_starts_nothing() {
     let repo = temp_repo("blocked-twice");
     fs::write(repo.join("check"), "#!/bin/sh\nexec ls no-such-directory\n").unwrap();
     fs::set_permissions(repo.join("check"), fs::Permissions::from_mode(0o755)).unwrap();
-    let engine = WorkspaceEngine::new(Config {
+    let engine = without_setup_step(Config {
         command_allowlist: vec!["./check".to_string()],
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
@@ -557,7 +561,7 @@ fn engine_with_a_check_that_passes_on_its_second_run(repo: &Path) -> WorkspaceEn
     )
     .unwrap();
     fs::set_permissions(repo.join("check"), fs::Permissions::from_mode(0o755)).unwrap();
-    WorkspaceEngine::new(Config {
+    without_setup_step(Config {
         command_allowlist: vec!["./check".to_string(), "ls src".to_string()],
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
@@ -736,7 +740,7 @@ fn a_search_that_matched_nothing_does_not_block_its_step() {
     // `grep` asks for approval by default, which would raise the plan review.
     // Allowlisting the exact command keeps the turn to one call, and what the
     // policy decided is not under test here.
-    let engine = WorkspaceEngine::new(Config {
+    let engine = without_setup_step(Config {
         command_allowlist: vec!["grep -rn nothing-matches src".to_string()],
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
@@ -2072,7 +2076,7 @@ fn engine_with_a_command_that_fails_until_the_patch_lands(repo: &Path) -> Worksp
     )
     .unwrap();
     fs::set_permissions(repo.join("check"), fs::Permissions::from_mode(0o755)).unwrap();
-    WorkspaceEngine::new(Config {
+    without_setup_step(Config {
         command_allowlist: vec!["./check".to_string()],
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
@@ -2922,7 +2926,7 @@ fn a_plan_with_only_a_blocked_step_gets_no_reminder() {
     let repo = temp_repo("reminder-blocked");
     fs::write(repo.join("check"), "#!/bin/sh\nexec ls no-such-directory\n").unwrap();
     fs::set_permissions(repo.join("check"), fs::Permissions::from_mode(0o755)).unwrap();
-    let engine = WorkspaceEngine::new(Config {
+    let engine = without_setup_step(Config {
         command_allowlist: vec!["./check".to_string()],
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
@@ -3653,7 +3657,7 @@ fn git_init(root: &Path) {
 }
 
 fn check_engine(repo: &Path, shell: &Path, allow: &[&str]) -> WorkspaceEngine {
-    WorkspaceEngine::new(Config {
+    without_setup_step(Config {
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
         shell: shell.to_string_lossy().to_string(),
@@ -4286,7 +4290,7 @@ fn a_floor_check_for_a_root_first_touched_later_is_classified_against_the_task_s
 fn a_trivial_plan_check_does_not_replace_the_discovered_floor() {
     let repo = temp_repo("r15-trivial-plan");
     fs::write(repo.join("Cargo.toml"), "[workspace]\nmembers = []\n").expect("the manifest");
-    let engine = WorkspaceEngine::new(Config {
+    let engine = without_setup_step(Config {
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
         shell: "/usr/bin/true".to_string(),
@@ -5953,7 +5957,7 @@ fn complete_step_refuses_a_step_whose_required_check_has_not_run() {
 // --- Spec 107 D3: an ordinary planless task continues and verifies per change
 
 fn worker_check_engine(repo: &Path, shell: &Path, workers: bool) -> WorkspaceEngine {
-    WorkspaceEngine::new(Config {
+    without_setup_step(Config {
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
         shell: shell.to_string_lossy().to_string(),
@@ -6197,7 +6201,7 @@ fn makefile_engine(repo: &Path, project_checks: &[&str]) -> WorkspaceEngine {
                 .collect(),
         );
     }
-    WorkspaceEngine::new(Config {
+    without_setup_step(Config {
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
         command_allowlist: vec!["make test".to_string()],

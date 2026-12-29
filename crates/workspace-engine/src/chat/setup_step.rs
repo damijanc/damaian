@@ -23,10 +23,6 @@ use crate::setup_checks::{MAX_SELECTED_TESTS, SetupReader};
 use crate::verification::is_documentation;
 use crate::visible_text::visible_line;
 
-/// Whether the step, the choice of tests and the setup in the context are part
-/// of the product. Off until spec 122 Task 8 is done.
-pub(super) const SETUP_STEP_RELEASED: bool = false;
-
 const MAX_ROUNDS: u32 = 6;
 /// For the facts of every part together.
 const FACTS_TOKENS: usize = 6_000;

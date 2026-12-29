@@ -22,14 +22,16 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::check_failure::SetupRun;
 use crate::command_policy::relative_location;
 use crate::completion::{CommandEvidence, current_command_evidence};
 use crate::error::{ClientError, Result};
 use crate::finding::{Finding, FindingSource, Severity};
 use crate::plan::{PlanReport, TaskPlan};
-use crate::project_setup::CheckKind;
+use crate::project_setup::{CheckKind, RunsIn};
 use crate::provenance::{
-    ProvenanceCheck, baseline_line, build_partitions, provenance_reason, repair_targets,
+    ProvenanceCheck, VerificationAction, VerificationActionKind, baseline_line, build_partitions,
+    provenance_reason, repair_targets,
 };
 use crate::repository_map::RepositoryMap;
 use crate::setup_checks::{CheckScope, OfferedCheck, SetupCheck, SetupSelection};
@@ -1381,6 +1383,23 @@ pub enum VerificationEvent {
         task_id: String,
         selection: SetupSelection,
     },
+    /// Install and Start commands of a setup were offered. Each is offered once
+    /// a session (spec 122 requirement 15).
+    #[serde(rename = "verification_setup_offered", rename_all = "camelCase")]
+    SetupOffered {
+        task_id: String,
+        commands: Vec<CheckId>,
+    },
+    /// What a run of a setup's check showed beside its outcome, written after
+    /// its `Check` when it did not pass at once (spec 122 requirement 14).
+    #[serde(rename = "verification_setup_run", rename_all = "camelCase")]
+    SetupRun { task_id: String, run: SetupRun },
+    /// The user chose to leave these failures (spec 122 requirement 14).
+    #[serde(rename = "verification_left_failing", rename_all = "camelCase")]
+    LeftFailing {
+        task_id: String,
+        checks: Vec<CheckId>,
+    },
     /// A build check's result (spec 109 D10), run (or reused) before anything
     /// else in a per-change verification. Never a `Check`: no `CheckRun` is
     /// written, so the completion gate, `complete_step`, a plan step's later
@@ -1483,6 +1502,9 @@ impl VerificationEvent {
             | Self::Deferred { task_id, .. }
             | Self::DeferredToCompletion { task_id, .. }
             | Self::Setup { task_id, .. }
+            | Self::SetupOffered { task_id, .. }
+            | Self::SetupRun { task_id, .. }
+            | Self::LeftFailing { task_id, .. }
             | Self::Build { task_id, .. }
             | Self::Finished { task_id, .. }
             | Self::Baseline { task_id, .. }
@@ -1605,6 +1627,13 @@ pub struct VerificationState {
     pub deferred_to_completion: BTreeSet<CheckId>,
     /// What the setups in force decided for the latest attempt that had any.
     pub setup: Option<SetupSelection>,
+    /// The Install and Start commands offered so far (spec 122).
+    pub setup_offered: BTreeSet<CheckId>,
+    /// What the latest run of a setup's check showed, when it did not pass at
+    /// once. Cleared by a later run of the check.
+    pub setup_runs: BTreeMap<CheckId, SetupRun>,
+    /// Failures the user chose to leave, cleared the same way.
+    pub left_failing: BTreeSet<CheckId>,
     /// The latest run of each build check (spec 109 D10), for reuse. Kept
     /// apart from `checks`: a build is never a check run.
     pub builds: BTreeMap<CheckId, BuildRecord>,
@@ -1638,6 +1667,28 @@ impl VerificationState {
                     | CheckTermination::Cancelled
             )
         })
+    }
+
+    /// Why a setup's check could not run, for the user.
+    pub(crate) fn setup_trouble(&self, check: &CheckId) -> Option<String> {
+        let in_docker = self.setup.as_ref()?.check(check)?.runs_in_docker();
+        Some(
+            self.setup_runs
+                .get(check)?
+                .trouble
+                .as_ref()?
+                .text(in_docker),
+        )
+    }
+
+    /// Whether a setup's check could not run, so that it has not failed (spec
+    /// 122 requirement 15).
+    fn setup_check_could_not_run(&self, check: &CheckId) -> bool {
+        self.setup_runs.contains_key(check)
+            && matches!(
+                self.checks.get(check).map(|run| &run.outcome),
+                Some(CheckOutcome::Environment { .. })
+            )
     }
 
     /// The provenance record classifying `check`'s latest run, or `None` when
@@ -1696,6 +1747,8 @@ impl VerificationState {
                 }
                 self.provenance_current.remove(check);
                 self.isolated_reruns.remove(check);
+                self.setup_runs.remove(check);
+                self.left_failing.remove(check);
                 self.reused.remove(check);
                 self.deferred.remove(check);
                 self.deferred_to_completion.remove(check);
@@ -1731,6 +1784,15 @@ impl VerificationState {
                 self.checks
                     .retain(|check, _| !selection.dropped.contains(check));
                 self.setup = Some(selection.clone());
+            }
+            VerificationEvent::SetupOffered { commands, .. } => {
+                self.setup_offered.extend(commands.iter().cloned());
+            }
+            VerificationEvent::SetupRun { run, .. } => {
+                self.setup_runs.insert(run.check.clone(), run.clone());
+            }
+            VerificationEvent::LeftFailing { checks, .. } => {
+                self.left_failing.extend(checks.iter().cloned());
             }
             VerificationEvent::Build {
                 check,
@@ -2116,6 +2178,24 @@ pub struct VerificationReport {
     /// Checks in `failed` that were stopped, so they neither passed nor failed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_finished: Vec<CheckId>,
+    /// Checks of a setup in `failed` that could not run, for example because a
+    /// tool is missing or a container is stopped (spec 122 requirement 15).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub could_not_run: Vec<CheckId>,
+    /// Checks in `passed` that failed first and passed when run again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreliable: Vec<CheckId>,
+    /// Checks in `failed` that the user is asked about: Try to fix, or Leave
+    /// them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undecided: Vec<CheckId>,
+    /// Checks in `failed` that the user chose to leave.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_failing: Vec<CheckId>,
+    /// "No test covers this change", when the setup has none for it
+    /// (requirement 20).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without_tests: Option<String>,
 }
 
 impl VerificationReport {
@@ -2200,6 +2280,11 @@ impl VerificationReport {
             waiting: Vec::new(),
             left_out: Vec::new(),
             not_finished: Vec::new(),
+            could_not_run: Vec::new(),
+            unreliable: Vec::new(),
+            undecided: Vec::new(),
+            left_failing: Vec::new(),
+            without_tests: None,
         };
         if let Some(setup) = &state.setup {
             // A check that ran after all, as the plan's, the user's or the
@@ -2232,6 +2317,7 @@ impl VerificationReport {
                 .cloned()
                 .collect();
             report.left_out = setup.left_out().cloned().collect();
+            report.without_tests = no_test_covers(setup);
         }
         for check in &state.selected {
             let Some(run) = state.checks.get(check) else {
@@ -2254,9 +2340,20 @@ impl VerificationReport {
                         report.stale.push(check.clone());
                         continue;
                     }
+                    let reason = if state.setup_check_could_not_run(check) {
+                        report.could_not_run.push(check.clone());
+                        format!(
+                            "could not run: {}",
+                            state
+                                .setup_trouble(check)
+                                .unwrap_or_else(|| termination.description())
+                        )
+                    } else {
+                        termination.description()
+                    };
                     report.failed.push(FailedCheck {
                         check: check.clone(),
-                        reason: termination.description(),
+                        reason,
                     });
                 }
                 CheckOutcome::Ran { exit_code, .. } => {
@@ -2266,6 +2363,9 @@ impl VerificationReport {
                     }
                     if passing(&run.outcome) {
                         report.passed.push(check.clone());
+                        if state.setup_runs.get(check).is_some_and(|run| run.ran_again) {
+                            report.unreliable.push(check.clone());
+                        }
                         if check.is_browser() {
                             report.behaviour_verified.push(check.label());
                         }
@@ -2277,7 +2377,13 @@ impl VerificationReport {
                             "the page reported errors".to_string()
                         } else if let Some(ending) = state.unfinished_setup_check(check) {
                             report.not_finished.push(check.clone());
-                            format!("not finished: {}", ending.description())
+                            let still_running = state
+                                .setup
+                                .as_ref()
+                                .and_then(|setup| setup.check(check))
+                                .and_then(may_go_on_in_a_container)
+                                .unwrap_or_default();
+                            format!("not finished: {}{still_running}", ending.description())
                         } else {
                             failure_reason(*exit_code)
                         };
@@ -2301,6 +2407,7 @@ impl VerificationReport {
             if passing(&run.outcome)
                 || run.is_stale(current_hashes, current_generation)
                 || report.not_finished.contains(check)
+                || report.could_not_run.contains(check)
             {
                 continue;
             }
@@ -2324,22 +2431,39 @@ impl VerificationReport {
                 });
             }
             if let Some(record) = state.provenance.get(check) {
-                entries.push((
-                    record.provenance,
-                    ProvenanceCheck::new(
-                        check.clone(),
-                        provenance_reason(&record.termination, record.findings.len()),
-                        record.termination.clone(),
-                        Some(record.fingerprint.clone()),
-                        record.findings.clone(),
-                        record.introduced.clone(),
-                    )
-                    .with_baseline(baseline_line(
-                        record.provenance,
-                        baseline,
-                        tests,
-                    )),
-                ));
+                // The table of spec 122 requirement 14 decides about a setup's
+                // check that ran twice and that nothing could be compared with.
+                let ran_twice = state.setup_runs.get(check).filter(|run| {
+                    run.ran_again && record.provenance == FailureProvenance::UnknownProvenance
+                });
+                let line = match ran_twice {
+                    None => baseline_line(record.provenance, baseline, tests),
+                    Some(_) if state.left_failing.contains(check) => {
+                        report.left_failing.push(check.clone());
+                        "You chose to leave it; it may have failed before this task".to_string()
+                    }
+                    Some(run) if run.files.is_empty() => {
+                        report.undecided.push(check.clone());
+                        "Nothing Damaian found shows that this task caused it, so it may have failed before".to_string()
+                    }
+                    Some(run) => format!(
+                        "It failed twice, and its output names {}, which this task changed",
+                        run.files.join(", ")
+                    ),
+                };
+                let mut entry = ProvenanceCheck::new(
+                    check.clone(),
+                    provenance_reason(&record.termination, record.findings.len()),
+                    record.termination.clone(),
+                    Some(record.fingerprint.clone()),
+                    record.findings.clone(),
+                    record.introduced.clone(),
+                )
+                .with_baseline(line);
+                if let Some(run) = ran_twice.filter(|_| !state.left_failing.contains(check)) {
+                    entry.named_files = run.files.clone();
+                }
+                entries.push((record.provenance, entry));
             } else {
                 let provenance = if termination.is_environment_failure() {
                     FailureProvenance::EnvironmentFailure
@@ -2369,6 +2493,7 @@ impl VerificationReport {
             repair_targets(&entries)
         };
         report.provenance = build_partitions(entries);
+        report.say_what_follows_two_runs();
         report.actions = report
             .provenance
             .iter()
@@ -2385,8 +2510,45 @@ impl VerificationReport {
             });
             report.actions.push(stall.action.clone());
         }
+        if !report.undecided.is_empty() && report.repair_stall.is_none() {
+            report.actions.extend(undecided_actions(&report.undecided));
+        }
         report.verdict = Some(report.compute_verdict());
         report
+    }
+
+    /// The group of failures of unknown cause says that no repair was made and
+    /// asks for a baseline. Neither holds for a setup's check that ran twice
+    /// (spec 122 requirement 14).
+    fn say_what_follows_two_runs(&mut self) {
+        let decided = |check: &ProvenanceCheck| {
+            !check.named_files.is_empty()
+                || self.undecided.contains(&check.check)
+                || self.left_failing.contains(&check.check)
+        };
+        for partition in self
+            .provenance
+            .iter_mut()
+            .filter(|partition| partition.provenance == FailureProvenance::UnknownProvenance)
+        {
+            let others: Vec<CheckId> = partition
+                .checks
+                .iter()
+                .filter(|check| !decided(check))
+                .map(|check| check.check.clone())
+                .collect();
+            if others.len() == partition.checks.len() {
+                continue;
+            }
+            partition.summary = "Damaian could not compare these with the code before the task. It repairs only what fails twice and names a file the task changed.".to_string();
+            partition.repair_eligible = partition
+                .checks
+                .iter()
+                .any(|check| !check.named_files.is_empty());
+            partition.action = (!others.is_empty())
+                .then(|| crate::provenance::provenance_action(partition.provenance, &others))
+                .flatten();
+        }
     }
 
     /// Spec 114 D1: the one verdict, in precedence order `build_failed` >
@@ -2462,7 +2624,24 @@ impl VerificationReport {
         ];
         let unknown = checks_in(&unknown_classes);
         if unknown > 0 {
-            let detail = if checks_in(&[FailureProvenance::Uncertain]) > 0 {
+            let detail = if !self.repair_targets.is_empty() {
+                match self.outcome {
+                    None => {
+                        "They failed twice and name a file this task changed, so Damaian proposes a repair."
+                    }
+                    Some(VerificationOutcome::RepairLimitExhausted) => {
+                        "The repair limit was reached: use Continue repair for another attempt, or fix the failures yourself."
+                    }
+                    Some(VerificationOutcome::NoRepairApplied) => {
+                        "No repair patch was applied; review the failures, then fix them or ask Damaian to try again."
+                    }
+                    Some(_) => "Review the failures, then fix them or ask Damaian to continue.",
+                }
+            } else if self.left_failing.len() == unknown {
+                "You chose to leave these failures; they may have been there before."
+            } else if !self.undecided.is_empty() {
+                "They may have failed before. Choose Try to fix, or Leave them."
+            } else if checks_in(&[FailureProvenance::Uncertain]) > 0 {
                 "Damaian did not start a repair; decide whether this task should fix them."
             } else if checks_in(&[FailureProvenance::EnvironmentFailure]) == unknown {
                 "Damaian did not start a repair; fix what stopped the checks from running, then verify again."
@@ -2515,6 +2694,27 @@ impl VerificationReport {
             .count();
         let not_run = unfinished + self.skipped.len() + self.stale.len();
         let partly = self.checked_in_part();
+        let troubles: Vec<&str> = self
+            .failed
+            .iter()
+            .filter(|failed| self.could_not_run.contains(&failed.check))
+            .filter_map(|failed| failed.reason.strip_prefix("could not run: "))
+            .collect();
+        if not_run > 0 && !troubles.is_empty() {
+            return verdict(
+                VerdictKind::NotVerified,
+                partly.unwrap_or_else(|| {
+                    format!(
+                        "Not verified: {} could not run",
+                        count(troubles.len(), "check")
+                    )
+                }),
+                &format!(
+                    "{}. Then run the verification again.",
+                    sentence(&troubles.join("; "))
+                ),
+            );
+        }
         if not_run > 0 {
             return verdict(
                 VerdictKind::NotVerified,
@@ -2593,7 +2793,11 @@ impl VerificationReport {
             } else {
                 "Checks passed".to_string()
             },
-            if self.leaves_the_full_suite() {
+            if !self.unreliable.is_empty() {
+                "A check failed first and passed when run again, so it is unreliable. Nothing was repaired."
+            } else if self.without_tests.is_some() {
+                "No test covers this change."
+            } else if self.leaves_the_full_suite() {
                 "The full test suite was not run."
             } else if self.passed.len() == 1 {
                 "The selected check passed on the current files."
@@ -2613,13 +2817,19 @@ impl VerificationReport {
                 .any(|offer| offer.kind == CheckKind::Tests)
     }
 
-    /// Whether every check that did not pass was stopped before it could say.
+    /// Whether every check that did not pass was stopped or could not run, so
+    /// that nothing here failed.
     pub(crate) fn only_unfinished(&self) -> bool {
         !self.failed.is_empty()
             && self
                 .failed
                 .iter()
-                .all(|failed| self.not_finished.contains(&failed.check))
+                .all(|failed| !self.has_failed(&failed.check))
+    }
+
+    /// Whether a check in `failed` ran to its end and failed.
+    fn has_failed(&self, check: &CheckId) -> bool {
+        !self.not_finished.contains(check) && !self.could_not_run.contains(check)
     }
 
     /// " in api and web": the subprojects holding a check `wanted` accepts, to
@@ -2688,6 +2898,10 @@ impl VerificationReport {
         } else {
             plan_note
         };
+        let plan_note = match &self.without_tests {
+            Some(line) => format!("{line}. {plan_note}"),
+            None => plan_note,
+        };
         let failed_in =
             self.in_subprojects(|check| self.failed.iter().any(|failed| failed.check == *check));
         if let Some(VerificationOutcome::BuildFailed) = self.outcome {
@@ -2719,10 +2933,28 @@ impl VerificationReport {
                 self.failure_phrase()
             );
         }
+        if self.outcome == Some(VerificationOutcome::OnlyPreExistingFailures)
+            && !self.left_failing.is_empty()
+        {
+            return format!(
+                "What still fails was there before this task, or you chose to leave it: {}. {plan_note}",
+                self.failure_phrase()
+            );
+        }
         if let Some(VerificationOutcome::OnlyPreExistingFailures) = self.outcome {
             return format!(
                 "Only failures that were already there before this task remain: {}. The task did not cause or change them. {plan_note}",
                 self.failure_phrase()
+            );
+        }
+        if self.only_unfinished() && !self.could_not_run.is_empty() {
+            return format!(
+                "Verification did not finish: {}. {plan_note}",
+                self.failed
+                    .iter()
+                    .map(|failed| format!("{} {}", failed.check.label(), failed.reason))
+                    .collect::<Vec<_>>()
+                    .join("; ")
             );
         }
         if self.only_unfinished() {
@@ -3024,16 +3256,39 @@ impl VerificationReport {
         };
         lines.push(section("Checks passed", &passed));
 
-        let failed = if self.failed.is_empty() {
-            "none".to_string()
-        } else {
-            self.failed
-                .iter()
+        // A check that could not run has not failed (spec 122 requirement 15).
+        let (failed, not_run): (Vec<_>, Vec<_>) = self
+            .failed
+            .iter()
+            .partition(|item| self.has_failed(&item.check));
+        let each = |items: Vec<&FailedCheck>| {
+            items
+                .into_iter()
                 .map(|item| format!("{} — {}", item.check.label(), item.reason))
                 .collect::<Vec<_>>()
                 .join("\n                     ")
         };
+        let failed = if failed.is_empty() {
+            "none".to_string()
+        } else {
+            each(failed)
+        };
         lines.push(section("Checks failed", &failed));
+        if !not_run.is_empty() {
+            lines.push(section("Checks not finished", &each(not_run)));
+        }
+        if !self.unreliable.is_empty() {
+            lines.push(section(
+                "Unreliable",
+                &format!(
+                    "{}   (failed first, then passed when run again; nothing was repaired)",
+                    labels(&self.unreliable).join(", ")
+                ),
+            ));
+        }
+        if let Some(line) = &self.without_tests {
+            lines.push(section("Tests", line));
+        }
 
         let skipped = if self.skipped.is_empty() {
             "none".to_string()
@@ -3187,8 +3442,19 @@ impl VerificationReport {
         if self.due {
             notes.push("Verification has not run".to_string());
         }
-        if !self.failed.is_empty() {
-            notes.push(format!("{} still fail", count(self.failed.len(), "check")));
+        let failed = self
+            .failed
+            .iter()
+            .filter(|item| self.has_failed(&item.check))
+            .count();
+        if failed > 0 {
+            notes.push(format!("{} still fail", count(failed, "check")));
+        }
+        if self.failed.len() > failed {
+            notes.push(format!(
+                "{} did not run or finish",
+                count(self.failed.len() - failed, "check")
+            ));
         }
         if !self.stale.is_empty() {
             notes.push(format!(
@@ -3241,6 +3507,70 @@ impl VerificationReport {
         }
         "none".to_string()
     }
+}
+
+/// "No test covers this change", with the part of the project when the change
+/// is in several.
+fn no_test_covers(setup: &SetupSelection) -> Option<String> {
+    let names: Vec<&str> = setup
+        .parts
+        .iter()
+        .filter(|part| part.without_tests)
+        .map(|part| part.subproject.as_str())
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let line = "No test covers this change";
+    Some(if setup.parts.len() == 1 {
+        line.to_string()
+    } else {
+        format!("{line} in {}", names.join(", "))
+    })
+}
+
+/// Stopping a command does not always stop what it started in a container.
+fn may_go_on_in_a_container(check: &SetupCheck) -> Option<String> {
+    let RunsIn::Docker { service } = &check.command.runs_in else {
+        return None;
+    };
+    let service = service
+        .as_ref()
+        .map(|service| format!(" `{service}`"))
+        .unwrap_or_default();
+    Some(format!(
+        ". Tests may still be running in the container{service}"
+    ))
+}
+
+/// What the user can do about a failure that nothing explains (spec 122
+/// requirement 14).
+fn undecided_actions(checks: &[CheckId]) -> [VerificationAction; 2] {
+    let names = labels(checks).join(", ");
+    [
+        VerificationAction {
+            kind: VerificationActionKind::TryToFix,
+            label: "Try to fix".to_string(),
+            detail: format!(
+                "Damaian starts one repair and proposes it like any change. Affected: {names}."
+            ),
+        },
+        VerificationAction {
+            kind: VerificationActionKind::LeaveFailing,
+            label: "Leave them".to_string(),
+            detail: format!(
+                "The task goes on without a repair; these may have failed before. Affected: {names}."
+            ),
+        },
+    ]
+}
+
+/// `text` with a capital letter at its start.
+fn sentence(text: &str) -> String {
+    let mut characters = text.chars();
+    characters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(characters).collect()
+    })
 }
 
 /// "The full test suite was not run: npm test (web), last run 47 min".

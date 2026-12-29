@@ -1,0 +1,7 @@
+services:
+  php:
+    image: php:8.4-cli
+    working_dir: /app
+    volumes:
+      - ../backend:/app
+    command: ["sleep", "infinity"]

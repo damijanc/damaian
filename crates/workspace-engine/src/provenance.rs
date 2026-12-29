@@ -565,6 +565,11 @@ pub struct ProvenanceCheck {
     /// requirement 2). Empty in reports written before that spec.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub baseline: String,
+    /// The changed files the output of its second run names: a setup's check
+    /// that nothing could be compared with (spec 122 requirement 14). Set for
+    /// no other check.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named_files: Vec<String>,
 }
 
 impl ProvenanceCheck {
@@ -590,6 +595,7 @@ impl ProvenanceCheck {
             evidence_lines,
             introduced,
             baseline: String::new(),
+            named_files: Vec::new(),
         }
     }
 
@@ -652,6 +658,10 @@ pub enum VerificationActionKind {
     ReviewStalledRepair,
     /// Spec 114 D3: tests that fail together and pass alone.
     ReviewOrderDependentTests,
+    /// Spec 122 requirement 14: start one repair of a failure nothing explains.
+    TryToFix,
+    /// Spec 122 requirement 14: accept that failure and go on.
+    LeaveFailing,
 }
 
 impl VerificationActionKind {
@@ -668,6 +678,8 @@ impl VerificationActionKind {
             Self::DecideUncertainRepair => "decide_uncertain_repair",
             Self::ReviewStalledRepair => "review_stalled_repair",
             Self::ReviewOrderDependentTests => "review_order_dependent_tests",
+            Self::TryToFix => "try_to_fix",
+            Self::LeaveFailing => "leave_failing",
         }
     }
 }
@@ -747,6 +759,9 @@ pub fn repair_targets(entries: &[(FailureProvenance, ProvenanceCheck)]) -> Vec<R
             // A worsened record with no introduced delta would carry no new
             // evidence; refusing it is safer than starting an empty repair.
             FailureProvenance::Worsened => !check.introduced.is_empty(),
+            // The one exception to spec 102 (spec 122 requirement 14): it
+            // failed twice, and its output names a file the task changed.
+            FailureProvenance::UnknownProvenance => !check.named_files.is_empty(),
             _ => false,
         })
         .map(|(provenance, check)| RepairTarget {
@@ -763,7 +778,15 @@ pub fn repair_targets(entries: &[(FailureProvenance, ProvenanceCheck)]) -> Vec<R
                 _ if !check.introduced.is_empty() => check.introduced.clone(),
                 _ => check.evidence.clone(),
             },
-            reason: check.reason.clone(),
+            reason: if *provenance == FailureProvenance::UnknownProvenance {
+                format!(
+                    "{}; its output names {}",
+                    check.reason,
+                    check.named_files.join(", ")
+                )
+            } else {
+                check.reason.clone()
+            },
         })
         .collect::<Vec<_>>();
     targets.sort_by(|a, b| a.check.cmp(&b.check));
@@ -804,10 +827,13 @@ pub fn render_repair_request(targets: &[RepairTarget]) -> Option<String> {
     if targets.is_empty() {
         return None;
     }
-    let mut text = String::from(
+    let mut text = String::from(if are_of_unknown_cause(targets) {
+        "These checks fail, and Damaian could not compare them with the code before the patch. \
+         Find the cause first. If it is not in this patch, say so and propose nothing.\n\n"
+    } else {
         "Repair only the failures this patch introduced. Do not try to fix failures that \
-         predate the patch.\n\n",
-    );
+         predate the patch.\n\n"
+    });
     let mut remaining_details = MAX_REPAIR_TOTAL_DETAILS_BYTES;
     let mut total_truncated = false;
     for target in targets {
@@ -857,6 +883,13 @@ pub fn render_repair_request(targets: &[RepairTarget]) -> Option<String> {
         }
     }
     Some(text.trim_end().to_string())
+}
+
+/// Whether nobody knows that the patch introduced any of `targets`.
+pub(crate) fn are_of_unknown_cause(targets: &[RepairTarget]) -> bool {
+    targets
+        .iter()
+        .all(|target| target.provenance == FailureProvenance::UnknownProvenance)
 }
 
 /// Append one detail block below its finding, indented so it is visibly part of

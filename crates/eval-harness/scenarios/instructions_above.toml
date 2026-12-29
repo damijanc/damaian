@@ -1,0 +1,89 @@
+name = "instructions_above"
+fixture = "several-repositories"
+tier = "deterministic"
+prompt = "Add an optional due date to the invoice in api-contract and web-client."
+
+# Specification 122 acceptance 13: a change to two repositories follows the
+# order that the AGENTS.md above them gives. The only check of `api-contract` is
+# named in that file and nowhere else, so it runs with that file as its source.
+verify_after_apply = true
+check_decisions = [
+  { command = "grep -c _cents openapi.yaml", approved = true },
+]
+
+[[turn]]
+content = "First the contract, then the client."
+tool_calls = [
+  { name = "propose_patch", arguments = { summary = "Add a due date", files = [
+    { path = "api-contract/openapi.yaml", status = "modified", content = """
+openapi: 3.1.0
+info:
+  title: Invoices
+  version: 1.1.0
+paths:
+  /invoices/{id}:
+    get:
+      responses:
+        "200":
+          description: One invoice
+components:
+  schemas:
+    Invoice:
+      type: object
+      required: [id, total_cents]
+      properties:
+        id:
+          type: string
+        total_cents:
+          type: integer
+        due_date:
+          type: string
+          format: date
+""" },
+    { path = "web-client/src/invoice.ts", status = "modified", content = """
+export interface Invoice {
+  id: string;
+  total_cents: number;
+  due_date?: string;
+}
+
+export function formatTotal(invoice: Invoice): string {
+  return (invoice.total_cents / 100).toFixed(2);
+}
+""" },
+  ] } },
+]
+
+[[turn]]
+content = ""
+tool_calls = [
+  { name = "propose_setup", arguments = { subproject = "api-contract", commands = [
+    { part = "check", kind = "lint", command = "grep -c _cents openapi.yaml", directory = "api-contract", sources = ["AGENTS.md"] },
+  ] } },
+  { name = "propose_setup", arguments = { subproject = "web-client", commands = [
+    { part = "check", kind = "tests", command = "npm test", directory = "web-client", sources = ["web-client/package.json"] },
+  ] } },
+]
+
+[[turn]]
+content = "The contract has the due date, and the client follows it."
+
+[assert]
+patch_touches = ["api-contract/openapi.yaml", "web-client/src/invoice.ts"]
+files_changed_outside_patch = 0
+request_contains = [
+  "them in this order: `api-contract` first, then `backend`, then `web-client`.",
+  "Follow any order they give for work across repositories.",
+]
+setup_request_contains = ["grep -c _cents openapi.yaml"]
+project_setups_contain = [
+  "- Check (lint): `grep -c _cents openapi.yaml`, in `api-contract`; from `AGENTS.md`",
+  "- Check (tests): `npm test`, in `web-client`; from `web-client/package.json`",
+]
+command_executed = true
+final_task_status = "complete"
+deterministic_only = [
+  "request_contains",
+  "setup_request_contains",
+  "project_setups_contain",
+]

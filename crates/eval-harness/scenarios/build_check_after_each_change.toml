@@ -49,6 +49,11 @@ pub fn upload_with_retry(payload: &str, attempts: u32) -> Result<(), String> {
   ] } },
 ]
 
+# Damaian asks for the project's setup before the first checks (spec 122). The
+# model names none, so the checks Damaian detects run.
+[[turn]]
+content = ""
+
 # This patch applies, but it does not build: `MAX_ATTEMPTS` is never defined.
 [[turn]]
 content = "I bounded the retry count."

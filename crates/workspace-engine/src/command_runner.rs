@@ -580,6 +580,14 @@ fn docker_diagnostic(command: &str, stderr: &str) -> Option<&'static str> {
         );
     }
 
+    if let Some(crate::check_failure::CheckTrouble::ServiceNotRunning { .. }) =
+        crate::check_failure::docker_trouble(stderr)
+    {
+        return Some(
+            "Docker diagnostic: the container this command runs in is not running. Start the project's containers first.",
+        );
+    }
+
     if lower.contains("permission denied") && (lower.contains("docker") || lower.contains("sock")) {
         return Some(
             "Docker diagnostic: the current user or app environment does not have permission to access the Docker daemon socket.",
@@ -789,6 +797,16 @@ mod tests {
 
         assert!(stderr.contains("Docker diagnostic"));
         assert!(stderr.contains("Docker Desktop or the Docker daemon"));
+    }
+
+    #[test]
+    fn appends_diagnostic_when_the_service_is_not_running() {
+        let stderr = append_docker_diagnostic(
+            "docker compose exec app phpunit",
+            "service \"app\" is not running\n",
+        );
+
+        assert!(stderr.contains("Start the project's containers first"));
     }
 
     #[test]

@@ -91,6 +91,9 @@ pub struct SetupPartSelection {
     /// A worker's checks that run in Docker (requirement 26).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<CheckId>,
+    /// The setup has no tests for these files (requirement 20).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_tests: bool,
 }
 
 /// How long a command took when the selection was made.
@@ -563,6 +566,12 @@ impl<'a> SetupReader<'a> {
                 decided.extend(covered_by(command));
             }
         }
+        let without_tests = !decided.is_empty()
+            && !setup.commands.iter().any(|command| {
+                is_check(command)
+                    && command.kind.unwrap_or(CheckKind::Tests) == CheckKind::Tests
+                    && !covered_by(command).is_empty()
+            });
         SetupPartSelection {
             subproject: setup.subproject.clone(),
             files: decided.into_iter().cloned().collect(),
@@ -570,6 +579,7 @@ impl<'a> SetupReader<'a> {
             checks,
             offered,
             left_out,
+            without_tests,
         }
     }
 

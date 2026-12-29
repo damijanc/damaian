@@ -8,3 +8,11 @@ them in this order: `api-contract` first, then `backend`, then `web-client`.
 - `web-client` is TypeScript. Its tests run with `npm test`.
 
 Read `docs/invoices.md` before you change how an amount is calculated.
+
+## Check of the contract
+
+In `api-contract`:
+
+```sh
+grep -c _cents openapi.yaml
+```

@@ -4,6 +4,7 @@ pub mod branch;
 pub mod cancel;
 pub mod chat;
 pub mod chat_commands;
+pub mod check_failure;
 pub mod checkpoint;
 pub mod clarification;
 pub mod code_notes;

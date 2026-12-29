@@ -460,7 +460,10 @@ impl CompletionGateReport {
                             explanation: format!(
                                 "Required check {} could not run: {}.",
                                 check.label(),
-                                termination.description()
+                                facts
+                                    .verification
+                                    .setup_trouble(&check)
+                                    .unwrap_or_else(|| termination.description())
                             ),
                         });
                     }
@@ -577,6 +580,18 @@ pub(crate) fn accepted_pre_existing_failure(
     verification: &VerificationState,
 ) -> Option<CompletionAcceptance> {
     let record = verification.current_provenance(check)?;
+    // The user's own choice (spec 122 requirement 14). It ends with the run it
+    // was made for.
+    if verification.left_failing.contains(check) {
+        return Some(CompletionAcceptance {
+            check: check.clone(),
+            provenance: record.provenance,
+            explanation: format!(
+                "{} still fails, and you chose to leave it; it may have failed before this task started.",
+                check.label()
+            ),
+        });
+    }
     if record.provenance == FailureProvenance::PassesAlone {
         return accepted_passes_alone(check, record, verification);
     }

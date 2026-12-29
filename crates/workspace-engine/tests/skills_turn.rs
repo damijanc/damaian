@@ -8,6 +8,10 @@
 //! re-checks the hash; and an edit proposal within the task carries the item
 //! and the prompt sentence. With no skill, the request is unchanged.
 
+#[path = "support/engines.rs"]
+mod engines;
+
+use engines::without_setup_step;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -93,7 +97,7 @@ impl Fixture {
     }
 
     fn engine(&self) -> WorkspaceEngine {
-        WorkspaceEngine::new(self.load())
+        without_setup_step(self.load())
     }
 
     fn user_skill(&self, name: &str, extra: &str, body: &str) -> PathBuf {
@@ -645,7 +649,7 @@ fn the_context_inspector_lists_the_skill_item() {
     fixture.enable_user_skill("code-review");
     let mut config = fixture.load();
     config.pause_for_context_review = true;
-    let engine = WorkspaceEngine::new(config);
+    let engine = without_setup_step(config);
     let options = ChatTurnOptions {
         skill: Some("code-review".to_string()),
         ..ChatTurnOptions::interactive()
@@ -1085,7 +1089,7 @@ fn a_repair_keeps_the_skill() {
     fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
     fixture.user_skill("two-patches", "", "Run the test before the second patch.\n");
     fixture.enable_user_skill("two-patches");
-    let engine = WorkspaceEngine::new(Config {
+    let engine = without_setup_step(Config {
         shell: shell.to_string_lossy().to_string(),
         command_allowlist: ["cargo test", "cargo check --tests"]
             .map(str::to_string)

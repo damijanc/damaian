@@ -8,10 +8,10 @@ use workspace_engine::{
     MemoryState, MemoryStore, MemoryStoreConfig, MemoryTarget, MockModelAdapter, ModelAdapter,
     ModelProviderConfig, ModelRequest, ModelRun, ProcessRegistry, ProjectIdentity,
     ProjectKeySource, ProposalOrigin, Result, RoundBudgetDecision, SecretScanner, SessionStore,
-    SkillReviewDecision, SkillSource, Task, TaskExecutionBudget, TaskStatus, TaskTerminalOutcome,
-    ToolCall, TurnProgress, TurnSink, UsageSource, UserConfirmation, VerificationEvent,
-    VerificationReport, WithinTurnCompactionAttemptOutcome, WorkerRecord, WorkspaceEngine,
-    classify_session, evidence_ref_for, list_skills, resume, review_skill,
+    SetupStore, SkillReviewDecision, SkillSource, Task, TaskExecutionBudget, TaskStatus,
+    TaskTerminalOutcome, ToolCall, TurnProgress, TurnSink, UsageSource, UserConfirmation,
+    VerificationEvent, VerificationReport, WithinTurnCompactionAttemptOutcome, WorkerRecord,
+    WorkspaceEngine, classify_session, evidence_ref_for, list_skills, resume, review_skill,
 };
 
 use crate::fixture::{self, Materialized};
@@ -43,6 +43,9 @@ fn no_real_gh(engine: &mut WorkspaceEngine) {
         .with_gh_program("/nonexistent/damaian-eval-gh");
     engine.chat_orchestrator.set_delivery_engine(delivery);
 }
+
+/// How the engine's request for a project's setup starts.
+const SETUP_STEP_PROMPT_START: &str = "You work out how a project is installed";
 
 #[derive(Debug)]
 pub struct Run {
@@ -82,6 +85,11 @@ pub struct Run {
     /// The first model request of the follow-up turn, flattened (spec 124).
     /// Deterministic tier only, like `answer_request`.
     pub follow_up_request: Option<String>,
+    /// The request that asks for a project's setup, flattened (spec 122).
+    /// Deterministic tier only, like `answer_request`.
+    pub setup_request: Option<String>,
+    /// The setups in force after the run, as the model is told of them.
+    pub project_setups: String,
     /// The report the verification continuation produced, when the scenario
     /// asked for one (spec 23 Task 9). `None` for every other scenario.
     pub verification: Option<VerificationReport>,
@@ -201,10 +209,8 @@ fn card_decisions(
     scenario: &Scenario,
     batch: &workspace_engine::AgentCheckBatch,
 ) -> Vec<(String, bool)> {
-    let baseline_card = batch
-        .title
-        .as_deref()
-        .is_some_and(|title| title != workspace_engine::BUILD_CHECK_CARD_TITLE);
+    // Other cards have a title of their own too (spec 122).
+    let baseline_card = batch.baseline;
     batch
         .checks
         .iter()
@@ -362,10 +368,18 @@ pub fn run(scenario: &Scenario) -> Result<Run> {
     // run, and locate the first post-continuation request from the trace: the
     // `turn_budget_extended` record is written before the resumed loop makes
     // its next call, so the calls before it are the pre-pause ones.
-    run.continuation_request = continuation_request(&run.trace, &adapter.requests);
-    run.answer_request = answer_request(&run.trace, &adapter.requests);
-    run.plan_changes_request = plan_changes_request(&run.trace, &adapter.requests);
-    run.build_failure_request = build_failure_request(&run.trace, &adapter.requests);
+    // The step that asks for a project's setup is no turn and writes no such
+    // record (spec 122).
+    let (setup_requests, turn_requests): (Vec<_>, Vec<_>) = adapter
+        .requests
+        .iter()
+        .cloned()
+        .partition(|request| flattened_request(request).starts_with(SETUP_STEP_PROMPT_START));
+    run.setup_request = setup_requests.first().map(flattened_request);
+    run.continuation_request = continuation_request(&run.trace, &turn_requests);
+    run.answer_request = answer_request(&run.trace, &turn_requests);
+    run.plan_changes_request = plan_changes_request(&run.trace, &turn_requests);
+    run.build_failure_request = build_failure_request(&run.trace, &turn_requests);
     (run.compacted_request, run.compacted_system_prompt) = compacted_requests(&adapter.requests);
     run.pinned_state_unchanged = pinned_state_survived(&run.trace, &adapter.requests);
     run.request = adapter.requests.first().map(flattened_request);
@@ -864,6 +878,8 @@ fn skip_if_blocked(scenario: &Scenario) -> Option<Run> {
         apply_error: None,
         continuation_request: None,
         follow_up_request: None,
+        setup_request: None,
+        project_setups: String::new(),
         answer_request: None,
         plan_changes_request: None,
         build_failure_request: None,
@@ -1871,6 +1887,17 @@ fn drive(
         None => None,
     };
 
+    let mut project_setups = String::new();
+    let setup_store = SetupStore::new(&materialized.data_dir, scanner.clone());
+    for session in engine.session_store.list_sessions(None)? {
+        for setup in engine
+            .session_store
+            .setups_in_force(&session.id, &setup_store)?
+        {
+            project_setups.push_str(&setup.render_for_model(usize::MAX / 4));
+        }
+    }
+
     let trace = Trace::read(&materialized.data_dir)?;
     // Read before the status match consumes `outcome`. `finalStatus` says what
     // the run did; this says what the task ended as, and the two differ on a
@@ -2256,6 +2283,8 @@ fn drive(
         // available; the live tier has no request record to read.
         continuation_request: None,
         follow_up_request: None,
+        setup_request: None,
+        project_setups,
         answer_request: None,
         plan_changes_request: None,
         build_failure_request: None,

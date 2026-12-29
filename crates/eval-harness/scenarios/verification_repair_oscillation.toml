@@ -39,6 +39,11 @@ pub fn upload_with_retry(payload: &str, attempts: u32) -> Result<(), String> {
   ] } },
 ]
 
+# Damaian asks for the project's setup before the first checks (spec 122). The
+# model names none, so the checks Damaian detects run.
+[[turn]]
+content = ""
+
 # B must differ from A by code or summary, not merely a line or column: spec
 # 102's comparison key deliberately ignores finding location.
 [[turn]]

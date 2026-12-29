@@ -361,6 +361,13 @@ pub struct Asserts {
     /// Strings that the first model request of the follow-up turn must contain,
     /// such as what the index of notes says after a file has changed (spec 124).
     pub follow_up_request_contains: Option<Vec<String>>,
+    /// Strings that the request asking for a project's setup must contain, such
+    /// as a line of a README that names a command (spec 122).
+    pub setup_request_contains: Option<Vec<String>>,
+    /// Strings the setups in force after the run must contain, each as the
+    /// model is told of it: the command, where it runs and its source (spec
+    /// 122).
+    pub project_setups_contain: Option<Vec<String>>,
     /// Exactly how many `memory_recalled` audit events the run wrote (spec 30
     /// Task 6). One per entry the model was actually sent, so a run that
     /// assembled a memory and then dropped it reads zero. Counted rather than

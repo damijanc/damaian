@@ -1195,7 +1195,8 @@ fn a_failing_part_leaves_the_task_not_done() {
         CLIENT,
     ]);
     let result = project.verify(&session);
-    assert_eq!(project.ran().len(), 3, "the others still run");
+    // Nothing outside Git can be compared with, so what failed runs again.
+    assert_eq!(project.ran().len(), 4, "the others still run");
     assert_ne!(result.task.status, TaskStatus::Complete);
     assert_eq!(report(&result).failed.len(), 1);
 }

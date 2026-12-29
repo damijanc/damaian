@@ -192,6 +192,34 @@ pub fn evaluate(
             );
         }
 
+        let setup_request = run.setup_request.as_deref().unwrap_or_default();
+        for (name, wanted, text) in [
+            (
+                "setup_request_contains",
+                &asserts.setup_request_contains,
+                setup_request,
+            ),
+            (
+                "project_setups_contain",
+                &asserts.project_setups_contain,
+                run.project_setups.as_str(),
+            ),
+        ] {
+            let Some(wanted) = wanted else {
+                continue;
+            };
+            let missing: Vec<&String> = wanted
+                .iter()
+                .filter(|needle| !text.contains(needle.as_str()))
+                .collect();
+            push(
+                name,
+                missing.is_empty(),
+                format!("{wanted:?}"),
+                format!("missing: {missing:?} in {text}"),
+            );
+        }
+
         let compacted = run.compacted_request.as_deref().unwrap_or_default();
         if let Some(wanted) = &asserts.compacted_request_contains {
             let missing: Vec<&String> = wanted

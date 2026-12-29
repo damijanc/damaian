@@ -5161,6 +5161,9 @@ impl SessionStore {
             VerificationEvent::Deferred { .. } => "verification_deferred",
             VerificationEvent::DeferredToCompletion { .. } => "verification_deferred_to_completion",
             VerificationEvent::Setup { .. } => "verification_setup",
+            VerificationEvent::SetupOffered { .. } => "verification_setup_offered",
+            VerificationEvent::SetupRun { .. } => "verification_setup_run",
+            VerificationEvent::LeftFailing { .. } => "verification_left_failing",
             VerificationEvent::Build { .. } => "verification_build",
             VerificationEvent::Finished { .. } => "verification_finished",
             VerificationEvent::Baseline { .. } => "verification_baseline",
@@ -5411,6 +5414,9 @@ impl SessionStore {
                     | "verification_deferred"
                     | "verification_deferred_to_completion"
                     | "verification_setup"
+                    | "verification_setup_offered"
+                    | "verification_setup_run"
+                    | "verification_left_failing"
                     | "verification_build"
                     | "verification_finished"
                     | "verification_baseline"

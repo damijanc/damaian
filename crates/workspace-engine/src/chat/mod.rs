@@ -165,6 +165,7 @@ pub use pull_request::{
 mod question;
 mod repair;
 mod segments;
+mod setup_failures;
 mod setup_step;
 pub(crate) use setup_step::SelectTestsInput;
 use setup_step::*;
@@ -228,7 +229,7 @@ pub struct ChatOrchestrator {
     mcp_server_mode: bool,
     /// See [`Self::enable_chat_commands`].
     chat_commands: bool,
-    /// See [`Self::enable_setup_step_for_tests`].
+    /// See [`Self::disable_setup_step_for_tests`].
     setup_step: bool,
 }
 
@@ -284,7 +285,7 @@ impl ChatOrchestrator {
             allow_loopback_fetch: false,
             mcp_server_mode: false,
             chat_commands: false,
-            setup_step: SETUP_STEP_RELEASED,
+            setup_step: true,
         }
     }
 
@@ -303,12 +304,13 @@ impl ChatOrchestrator {
         self.chat_commands = true;
     }
 
-    /// Turns the step that works out a project's setup on before it is released
-    /// (spec 122): the step, the choice of tests and the setup in the context.
-    /// Not a `Config` field, so no setting can reach it.
+    /// Turns the step that works out a project's setup off (spec 122): the
+    /// step, the choice of tests and the setup in the context. For tests that
+    /// script a model and are about something else. Not a `Config` field, so no
+    /// setting can reach it.
     #[doc(hidden)]
-    pub fn enable_setup_step_for_tests(&mut self) {
-        self.setup_step = true;
+    pub fn disable_setup_step_for_tests(&mut self) {
+        self.setup_step = false;
     }
 
     /// Lets the eval harness and integration tests fetch the `127.0.0.1` stub

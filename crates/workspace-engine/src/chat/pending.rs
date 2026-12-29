@@ -840,6 +840,10 @@ pub(super) struct PendingCheckBatch {
     /// does on resume. Absent from every pause written before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) builds: Option<PendingBuildStage>,
+    /// Set when the card belongs to a failed check of a setup (spec 122
+    /// requirement 14): what it may need first, or its second run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) failure: Option<super::setup_failures::PendingFailureStage>,
 }
 
 /// The build checks a build card's verification already has: run or reused
@@ -1196,6 +1200,13 @@ impl PausedTurns {
         let content = fs::read_to_string(path).ok()?;
         let value: serde_json::Value = serde_json::from_str(&content).ok()?;
         if let Some(batch) = value.get("check_batch").filter(|batch| !batch.is_null()) {
+            let stage = batch
+                .get("failure")
+                .and_then(|failure| failure.get("stage"))
+                .and_then(|stage| super::setup_failures::FailureStage::deserialize(stage).ok());
+            if let Some(stage) = stage {
+                return Some(stage.heading());
+            }
             let is_build = batch.get("builds").is_some_and(|builds| !builds.is_null());
             return Some(build_check_card_heading(is_build));
         }

@@ -56,6 +56,13 @@ impl ModelAdapter for Scripted {
         on_token: &mut dyn FnMut(&str),
         on_wait: &mut dyn FnMut(u64),
     ) -> workspace_engine::Result<ModelRun> {
+        // The engine's own question about the project's setup (spec 122) is no
+        // round of the script. It names none, so the detected checks run.
+        if request.messages.iter().any(|message| {
+            message.role == "system" && message.content.starts_with("You work out how a project")
+        }) {
+            return MockModelAdapter::new("").stream_response(request, cancel, on_token, on_wait);
+        }
         self.0
             .lock()
             .unwrap()

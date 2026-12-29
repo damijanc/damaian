@@ -1,9 +1,9 @@
-version = "1"
+version = "2"
 description = """
 A folder that is not in Git and holds three repositories of one project (spec
 122): an API contract, a PHP backend whose tests run in Docker, and a TypeScript
 client whose tests run on the Mac with Node and no packages. The folder's own
-`AGENTS.md` gives the order of work. `web-client` has no `AGENTS.md`, so only
+`AGENTS.md` gives the order of work and names the only check of `api-contract`. `web-client` has no `AGENTS.md`, so only
 the parent's covers it.
 """
 # Each becomes a repository of its own with one commit. Git tracks no nested

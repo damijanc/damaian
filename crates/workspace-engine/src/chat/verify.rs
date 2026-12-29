@@ -1,4 +1,6 @@
+use super::setup_failures::{FailureStage, FailureStageResult, PendingFailureStage, RunKind};
 use super::*;
+use crate::check_failure::SetupRun;
 
 impl ChatOrchestrator {
     /// The completion gate for `repository_root`, with the user's
@@ -972,6 +974,29 @@ impl ChatOrchestrator {
             );
         }
 
+        if let Some(stage) = &batch.failure {
+            self.answer_failure_stage(
+                &pending,
+                &batch,
+                stage,
+                decisions,
+                approved_by,
+                &task,
+                &mut plan,
+                sink,
+            )?;
+            return self.finish_verification(
+                &repository_root,
+                session,
+                task,
+                batch.attempt,
+                batch.files_changed,
+                batch.file_hashes,
+                model_adapter,
+                sink,
+            );
+        }
+
         for pending_check in &batch.checks {
             let Some((_, approved)) = decisions
                 .iter()
@@ -987,8 +1012,8 @@ impl ChatOrchestrator {
             let proposal = self
                 .command_store
                 .load_proposal(&pending_check.proposal_id)?;
-            let outcome = if *approved {
-                self.run_verification_check(
+            if *approved {
+                self.run_and_record_check(
                     &repository_root,
                     &session,
                     &task,
@@ -998,29 +1023,29 @@ impl ChatOrchestrator {
                     &mut plan,
                     true,
                     approved_by,
+                    RunKind::default(),
                     &batch.file_hashes,
                     sink,
-                )?
-            } else {
-                // Through the store as well as the log, so the command store
-                // and the audit trail agree with the report (proposal §5.3).
-                self.validation_orchestrator
-                    .reject_proposal(&pending_check.proposal_id, approved_by)?;
-                self.close_verification_step(
-                    &task,
-                    &mut plan,
-                    &pending_check.step_id,
-                    StepStatus::Skipped,
                 )?;
-                sink.progress(TurnProgress::Plan(plan.clone()));
-                CheckOutcome::Skipped(SkipReason::DeclinedByUser)
-            };
+                continue;
+            }
+            // Through the store as well as the log, so the command store
+            // and the audit trail agree with the report (proposal §5.3).
+            self.validation_orchestrator
+                .reject_proposal(&pending_check.proposal_id, approved_by)?;
+            self.close_verification_step(
+                &task,
+                &mut plan,
+                &pending_check.step_id,
+                StepStatus::Skipped,
+            )?;
+            sink.progress(TurnProgress::Plan(plan.clone()));
             self.session_store.append_verification_event(
                 &session.id,
                 &VerificationEvent::Check {
                     task_id: task.id.clone(),
                     check,
-                    outcome,
+                    outcome: CheckOutcome::Skipped(SkipReason::DeclinedByUser),
                     file_hashes: batch.file_hashes.clone(),
                     generation,
                 },
@@ -1260,7 +1285,7 @@ impl ChatOrchestrator {
                 });
                 continue;
             }
-            let outcome = self.run_verification_check(
+            self.run_and_record_check(
                 repository_root,
                 &session,
                 &task,
@@ -1270,18 +1295,9 @@ impl ChatOrchestrator {
                 &mut plan,
                 false,
                 "policy",
+                RunKind::default(),
                 &file_hashes,
                 sink,
-            )?;
-            self.session_store.append_verification_event(
-                &session.id,
-                &VerificationEvent::Check {
-                    task_id: task.id.clone(),
-                    check: check.clone(),
-                    outcome,
-                    file_hashes: file_hashes.clone(),
-                    generation,
-                },
             )?;
         }
 
@@ -1319,6 +1335,7 @@ impl ChatOrchestrator {
                 changed,
                 file_hashes,
                 None,
+                None,
             );
         }
         self.finish_verification(
@@ -1331,6 +1348,61 @@ impl ChatOrchestrator {
             model_adapter,
             sink,
         )
+    }
+
+    /// Runs one check and writes how it went to the session log: its outcome,
+    /// and for a setup's check what the next step depends on (spec 122
+    /// requirement 14).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_and_record_check(
+        &self,
+        repository_root: &Path,
+        session: &Session,
+        task: &Task,
+        check: &CheckId,
+        proposal: &CommandProposal,
+        step_id: &str,
+        plan: &mut TaskPlan,
+        approved: bool,
+        approved_by: &str,
+        kind: RunKind,
+        file_hashes: &BTreeMap<String, String>,
+        sink: &mut TurnSink<'_>,
+    ) -> Result<()> {
+        let generation = plan.mutation_generation();
+        let (outcome, setup_run) = self.run_verification_check(
+            repository_root,
+            session,
+            task,
+            check,
+            proposal,
+            step_id,
+            plan,
+            approved,
+            approved_by,
+            kind,
+            sink,
+        )?;
+        self.session_store.append_verification_event(
+            &session.id,
+            &VerificationEvent::Check {
+                task_id: task.id.clone(),
+                check: check.clone(),
+                outcome,
+                file_hashes: file_hashes.clone(),
+                generation,
+            },
+        )?;
+        if let Some(run) = setup_run {
+            self.session_store.append_verification_event(
+                &session.id,
+                &VerificationEvent::SetupRun {
+                    task_id: task.id.clone(),
+                    run,
+                },
+            )?;
+        }
+        Ok(())
     }
 
     /// Runs one check and records its effect on its plan step.
@@ -1352,9 +1424,9 @@ impl ChatOrchestrator {
         plan: &mut TaskPlan,
         approved: bool,
         approved_by: &str,
-        _file_hashes: &BTreeMap<String, String>,
+        kind: RunKind,
         sink: &mut TurnSink<'_>,
-    ) -> Result<CheckOutcome> {
+    ) -> Result<(CheckOutcome, Option<SetupRun>)> {
         self.start_verification_step(task, plan, step_id, sink)?;
         sink.phase(
             PhaseKind::Tool,
@@ -1397,21 +1469,35 @@ impl ChatOrchestrator {
                 let Some(termination) = environment_termination(&error) else {
                     return Err(error);
                 };
-                self.audit_log.record(
-                    "verification_check_unavailable",
-                    &[
-                        ("actor", "system".to_string()),
-                        ("sessionId", session.id.clone()),
-                        ("taskId", task.id.clone()),
-                        ("check", check.label()),
-                        ("termination", termination.as_str().to_string()),
-                    ],
+                let outcome = self.close_check_that_could_not_run(
+                    session,
+                    task,
+                    check,
+                    step_id,
+                    plan,
+                    termination,
+                    sink,
                 )?;
-                self.close_verification_step(task, plan, step_id, StepStatus::Blocked)?;
-                sink.progress(TurnProgress::Plan(plan.clone()));
-                return Ok(CheckOutcome::Environment { termination });
+                return Ok((outcome, None));
             }
         };
+        let setup_run =
+            self.setup_run_of(repository_root, session, check, &record.execution, kind)?;
+        // The command ran, but the check did not: its tool is missing or its
+        // container is stopped. That says nothing about the code, so it leaves
+        // no findings and no history (spec 122 requirements 15, 16 and 19).
+        if let Some(trouble) = setup_run.as_ref().and_then(|run| run.trouble.as_ref()) {
+            let outcome = self.close_check_that_could_not_run(
+                session,
+                task,
+                check,
+                step_id,
+                plan,
+                trouble.termination(),
+                sink,
+            )?;
+            return Ok((outcome, setup_run));
+        }
         // Findings and `after_check` both come from here, exactly as they do
         // for a check the model ran. Writing findings through another path
         // would make this the one check no hook sees (proposal §5.3).
@@ -1442,11 +1528,38 @@ impl ChatOrchestrator {
             self.session_store.update_plan_step(task, step)?;
         }
         sink.progress(TurnProgress::Plan(plan.clone()));
-        Ok(CheckOutcome::Ran {
+        let outcome = CheckOutcome::Ran {
             exit_code,
             marker_id,
             termination: Some(termination),
-        })
+        };
+        Ok((outcome, setup_run))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn close_check_that_could_not_run(
+        &self,
+        session: &Session,
+        task: &Task,
+        check: &CheckId,
+        step_id: &str,
+        plan: &mut TaskPlan,
+        termination: CheckTermination,
+        sink: &mut TurnSink<'_>,
+    ) -> Result<CheckOutcome> {
+        self.audit_log.record(
+            "verification_check_unavailable",
+            &[
+                ("actor", "system".to_string()),
+                ("sessionId", session.id.clone()),
+                ("taskId", task.id.clone()),
+                ("check", check.label()),
+                ("termination", termination.as_str().to_string()),
+            ],
+        )?;
+        self.close_verification_step(task, plan, step_id, StepStatus::Blocked)?;
+        sink.progress(TurnProgress::Plan(plan.clone()));
+        Ok(CheckOutcome::Environment { termination })
     }
 
     /// Runs (or skips) the browser check and records what it saw.
@@ -1534,7 +1647,7 @@ impl ChatOrchestrator {
         })
     }
 
-    fn close_verification_step(
+    pub(super) fn close_verification_step(
         &self,
         task: &Task,
         plan: &mut TaskPlan,
@@ -1701,6 +1814,7 @@ impl ChatOrchestrator {
                 changed.to_vec(),
                 file_hashes.clone(),
                 Some(PendingBuildStage { done: records }),
+                None,
             )?;
             return Ok(BuildStage::Paused(Box::new(result)));
         }
@@ -1944,7 +2058,7 @@ impl ChatOrchestrator {
     /// Parks the verification turn on one card for every check that needs
     /// approval (proposal §5.3).
     #[allow(clippy::too_many_arguments)]
-    fn pause_for_check_batch(
+    pub(super) fn pause_for_check_batch(
         &self,
         repository_root: &Path,
         session: Session,
@@ -1955,6 +2069,7 @@ impl ChatOrchestrator {
         changed: Vec<String>,
         file_hashes: BTreeMap<String, String>,
         build_stage: Option<PendingBuildStage>,
+        failure: Option<PendingFailureStage>,
     ) -> Result<ChatTurnResult> {
         let batch_id = create_id("checkbatch");
         let mut entries = Vec::new();
@@ -1963,7 +2078,15 @@ impl ChatOrchestrator {
             entries.push(agent_command_proposal(&self.config, &proposal));
         }
         let is_build = build_stage.is_some();
-        let heading = super::pending::build_check_card_heading(is_build);
+        let heading = match &failure {
+            Some(failure) => failure.stage.heading(),
+            None => super::pending::build_check_card_heading(is_build),
+        };
+        let response = match &failure {
+            Some(failure) => failure.stage.paused_response(),
+            None if is_build => BUILD_CHECK_PAUSED_RESPONSE,
+            None => CHECK_BATCH_PAUSED_RESPONSE,
+        };
         let batch = AgentCheckBatch {
             id: batch_id.clone(),
             checks: entries,
@@ -2006,6 +2129,7 @@ impl ChatOrchestrator {
                 files_changed: changed.clone(),
                 file_hashes,
                 builds: build_stage,
+                failure,
             }),
             failure_baseline: None,
             fetch_call: None,
@@ -2039,11 +2163,7 @@ impl ChatOrchestrator {
         self.verification_turn_result(
             session,
             task,
-            if is_build {
-                BUILD_CHECK_PAUSED_RESPONSE.to_string()
-            } else {
-                CHECK_BATCH_PAUSED_RESPONSE.to_string()
-            },
+            response.to_string(),
             message_kind::CHECKS_NEED_APPROVAL,
             Some(batch),
             None,
@@ -2145,12 +2265,19 @@ impl ChatOrchestrator {
             };
             let evidence = run_evidence(&findings, &run.outcome);
             let result = PostPatchResult::new(check.clone(), termination, evidence);
-            let classification = if !baselines.contains_key(check) && required.contains(check) {
-                let marker = crate::verification::CheckBaseline::Uncertain;
-                classify(&result, Some(&marker), previous.get(check))
-            } else {
-                classify(&result, baselines.get(check), previous.get(check))
-            };
+            // What a second run shows decides about a setup's check that has no
+            // baseline (spec 122 requirement 14), so nobody is asked about it.
+            let ran_again = state
+                .setup_runs
+                .get(check)
+                .is_some_and(|shown| shown.ran_again);
+            let classification =
+                if !baselines.contains_key(check) && required.contains(check) && !ran_again {
+                    let marker = crate::verification::CheckBaseline::Uncertain;
+                    classify(&result, Some(&marker), previous.get(check))
+                } else {
+                    classify(&result, baselines.get(check), previous.get(check))
+                };
             // Spec 114 D3: tests that passed alone before the task and pass
             // alone now are not the task's. Only a rerun that ran counts.
             let classification = match state.isolated_reruns.get(check) {
@@ -2193,6 +2320,20 @@ impl ChatOrchestrator {
         model_adapter: &mut dyn ModelAdapter,
         sink: &mut TurnSink<'_>,
     ) -> Result<ChatTurnResult> {
+        // Spec 122 requirement 15: what a check of a setup may still need is
+        // offered before its failure counts as one.
+        if let FailureStageResult::Paused(paused) = self.run_failure_stage(
+            FailureStage::Prepare,
+            repository_root,
+            &session,
+            &task,
+            attempt,
+            &changed,
+            &file_hashes,
+            sink,
+        )? {
+            return Ok(*paused);
+        }
         let events = self
             .session_store
             .read_verification_events(&session.id, &[])?;
@@ -2243,6 +2384,20 @@ impl ChatOrchestrator {
                 cancel,
                 &mut |progress| on_progress(isolated_rerun_turn_progress(progress)),
             )?;
+        }
+        // Spec 122 requirement 14: what nothing could be compared with runs a
+        // second time before anyone acts on it.
+        if let FailureStageResult::Paused(paused) = self.run_failure_stage(
+            FailureStage::RunAgain,
+            repository_root,
+            &session,
+            &task,
+            attempt,
+            &changed,
+            &file_hashes,
+            sink,
+        )? {
+            return Ok(*paused);
         }
         let state = fold_verification(
             self.session_store
@@ -2519,7 +2674,7 @@ impl ChatOrchestrator {
     /// asked to carry on in the same turn. Its next patch ends that turn the
     /// usual way, and the next verification comes back here. A failed
     /// verification is not continued: repair and the report own that case.
-    fn continue_task_after_verification(
+    pub(super) fn continue_task_after_verification(
         &self,
         repository_root: &Path,
         result: ChatTurnResult,
@@ -3147,7 +3302,7 @@ fn next_verify_step_id(plan: &TaskPlan) -> String {
 /// Opens a reused verification step for this attempt. Its evidence goes too:
 /// the repair request reads findings from every `verify_` step, and an earlier
 /// attempt's are what the repair already answered.
-fn reset_verify_step(plan: &mut TaskPlan, step_id: &str) {
+pub(super) fn reset_verify_step(plan: &mut TaskPlan, step_id: &str) {
     if let Some(step) = plan.steps.iter_mut().find(|step| step.id == step_id) {
         step.status = StepStatus::Pending;
         step.started_at_ms = None;

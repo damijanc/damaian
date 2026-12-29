@@ -1,0 +1,6 @@
+services:
+  legacy:
+    image: php:7.4-cli
+    volumes:
+      - .:/srv
+    command: ["sleep", "infinity"]

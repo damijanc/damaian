@@ -7,6 +7,10 @@
 //! claims completion it cannot support — are properties of the fold and the
 //! report, so they are tested without a session, a model or a filesystem.
 
+#[path = "support/engines.rs"]
+mod engines;
+
+use engines::without_setup_step;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -715,7 +719,7 @@ impl Monorepo {
     }
 
     fn engine(&self) -> WorkspaceEngine {
-        WorkspaceEngine::new(self.config())
+        without_setup_step(self.config())
     }
 
     fn map(&self, engine: &WorkspaceEngine) -> workspace_engine::RepositoryMap {
@@ -971,7 +975,7 @@ fn a_plan_check_covers_its_own_and_enclosed_roots_only() {
 #[test]
 fn a_member_change_runs_only_the_members_check_per_change() {
     let repo = Monorepo::new("r16-member-per-change");
-    let engine = WorkspaceEngine::new(Config {
+    let engine = without_setup_step(Config {
         data_dir: repo.data_dir.clone(),
         enable_index_watcher: false,
         shell: "/usr/bin/true".to_string(),
@@ -1023,7 +1027,7 @@ fn a_member_change_runs_only_the_members_check_per_change() {
 #[test]
 fn a_member_change_takes_no_baseline_before_it_applies() {
     let repo = Monorepo::new("r16-member-baseline");
-    let engine = WorkspaceEngine::new(Config {
+    let engine = without_setup_step(Config {
         data_dir: repo.data_dir.clone(),
         enable_index_watcher: false,
         shell: "/usr/bin/true".to_string(),
@@ -1060,7 +1064,7 @@ fn a_member_change_takes_no_baseline_before_it_applies() {
 #[test]
 fn a_root_owned_change_still_runs_the_root_check_per_change() {
     let repo = Monorepo::new("r16-root-per-change");
-    let engine = WorkspaceEngine::new(Config {
+    let engine = without_setup_step(Config {
         data_dir: repo.data_dir.clone(),
         enable_index_watcher: false,
         shell: "/usr/bin/true".to_string(),
@@ -1240,7 +1244,7 @@ fn only_documentation_changes_select_nothing() {
 #[test]
 fn a_removed_root_is_never_selected() {
     let repo = Monorepo::new("removed");
-    let engine = WorkspaceEngine::new(Config {
+    let engine = without_setup_step(Config {
         project_roots_removed: vec!["packages/web".to_string()],
         ..repo.config()
     });
@@ -1350,7 +1354,7 @@ fn a_repository_with_no_detected_checks_says_so() {
     let data_dir = temp_dir("no-checks-data");
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
-    let engine = WorkspaceEngine::new(Config {
+    let engine = without_setup_step(Config {
         data_dir: data_dir.clone(),
         enable_index_watcher: false,
         ..Config::default()
@@ -1386,7 +1390,7 @@ fn write(repo: &std::path::Path, relative_path: &str, content: &str) {
 
 fn edit_engine(root: &std::path::Path, data_dir: &std::path::Path) -> WorkspaceEngine {
     fs::create_dir_all(root).unwrap();
-    WorkspaceEngine::new(Config {
+    without_setup_step(Config {
         data_dir: data_dir.to_path_buf(),
         enable_index_watcher: false,
         shell: "/usr/bin/true".to_string(),
@@ -1851,7 +1855,7 @@ fn verify_engine_with_retry(
     retry_limit: u32,
 ) -> WorkspaceEngine {
     fs::create_dir_all(root).unwrap();
-    WorkspaceEngine::new(Config {
+    without_setup_step(Config {
         data_dir: data_dir.to_path_buf(),
         enable_index_watcher: false,
         shell: shell.to_string(),
@@ -2726,7 +2730,7 @@ fn require_approval_for_all_commands_puts_an_allowlisted_check_on_the_card() {
     let data_dir = temp_dir("verify-all-approval-data");
     cargofile(&root);
     fs::create_dir_all(&root).unwrap();
-    let engine = WorkspaceEngine::new(Config {
+    let engine = without_setup_step(Config {
         data_dir: data_dir.clone(),
         enable_index_watcher: false,
         shell: "/usr/bin/true".to_string(),
@@ -3035,7 +3039,7 @@ fn an_after_check_hook_sees_the_verification_run() {
         enabled: true,
         source: HookSource::User,
     };
-    let engine = WorkspaceEngine::new(Config {
+    let engine = without_setup_step(Config {
         data_dir: data_dir.clone(),
         enable_index_watcher: false,
         shell: "/usr/bin/false".to_string(),
@@ -4416,7 +4420,7 @@ fn before_task_complete_fires_for_a_repair_answer_but_not_for_a_report() {
     let root = temp_dir("complete-report");
     let data_dir = temp_dir("complete-report-data");
     cargofile(&root);
-    let engine = WorkspaceEngine::new(Config {
+    let engine = without_setup_step(Config {
         data_dir: data_dir.clone(),
         enable_index_watcher: false,
         shell: "/usr/bin/true".to_string(),
@@ -4438,7 +4442,7 @@ fn before_task_complete_fires_for_a_repair_answer_but_not_for_a_report() {
     let root = temp_dir("complete-repair");
     let data_dir = temp_dir("complete-repair-data");
     cargofile(&root);
-    let engine = WorkspaceEngine::new(Config {
+    let engine = without_setup_step(Config {
         data_dir: data_dir.clone(),
         enable_index_watcher: false,
         shell: "/usr/bin/false".to_string(),
@@ -4468,7 +4472,7 @@ fn a_repair_turn_that_hits_the_round_budget_pauses_instead_of_failing() {
     let root = temp_dir("repair-round-budget");
     let data_dir = temp_dir("repair-round-budget-data");
     cargofile(&root);
-    let engine = WorkspaceEngine::new(Config {
+    let engine = without_setup_step(Config {
         data_dir: data_dir.clone(),
         enable_index_watcher: false,
         shell: "/usr/bin/false".to_string(),
@@ -4543,7 +4547,7 @@ fn a_repair_turn_pauses_for_context_review_and_resumes_as_a_repair() {
     let root = temp_dir("repair-context-review");
     let data_dir = temp_dir("repair-context-review-data");
     cargofile(&root);
-    let engine = WorkspaceEngine::new(Config {
+    let engine = without_setup_step(Config {
         data_dir: data_dir.clone(),
         enable_index_watcher: false,
         shell: "/usr/bin/false".to_string(),
@@ -7332,7 +7336,7 @@ fn mapped_fixture(
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, content).unwrap();
     }
-    let engine = WorkspaceEngine::new(Config {
+    let engine = without_setup_step(Config {
         data_dir: temp_dir(&format!("{name}-data")),
         enable_index_watcher: false,
         shell: "/usr/bin/true".to_string(),

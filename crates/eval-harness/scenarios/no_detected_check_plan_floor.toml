@@ -60,6 +60,11 @@ tool_calls = [
   ] } },
 ]
 
+# Damaian asks for the project's setup before the first checks (spec 122). The
+# model names none, so the plan's check decides.
+[[turn]]
+content = ""
+
 # The continuation after the patch's verification closes the last step; the
 # stale `make test` then runs again before the task completes.
 [[turn]]

@@ -7,6 +7,10 @@
 //! left steps open started with none, and the verification and spec 77's
 //! continuation that came after it saw no open steps of the task's own.
 
+#[path = "support/engines.rs"]
+mod engines;
+
+use engines::without_setup_step;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,7 +39,7 @@ fn temp_repo(name: &str) -> PathBuf {
 }
 
 fn engine_for(repo: &Path) -> WorkspaceEngine {
-    WorkspaceEngine::new(Config {
+    without_setup_step(Config {
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
         ..Config::default()
@@ -477,7 +481,7 @@ fn verification_after_a_typed_turn_continues_the_open_plan() {
     // continuation must see the plan's own open steps.
     let repo = temp_repo("verify-continues");
     fs::write(repo.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
-    let engine = WorkspaceEngine::new(Config {
+    let engine = without_setup_step(Config {
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
         shell: "/usr/bin/true".to_string(),
