@@ -171,7 +171,7 @@ pub(super) fn save_code_note_tool_definition() -> ToolDefinition {
             "text": {
                 "type": "string",
                 "maxLength": NOTE_STEP_MAX_CHARS,
-                "description": "What happens in this step",
+                "description": format!("What happens in this step, with the names of the settings and environment variables it reads. At most {NOTE_STEP_MAX_CHARS} characters: split a longer step"),
             },
             "hands_on": {
                 "type": "string",
@@ -188,7 +188,7 @@ pub(super) fn save_code_note_tool_definition() -> ToolDefinition {
             },
             "lines": {
                 "type": "string",
-                "description": format!("The lines that show it, such as 12-18, at most {NOTE_PLACE_MAX_LINES}"),
+                "description": format!("The lines that show it, such as 12-18. At most {NOTE_PLACE_MAX_LINES} lines: name the ones that matter most, not the whole function"),
             },
             "outside": {
                 "type": "string",
@@ -205,7 +205,7 @@ pub(super) fn save_code_note_tool_definition() -> ToolDefinition {
             "properties": {
                 "id": { "type": "string", "description": "The note to update. Leave it out for a new one." },
                 "title": { "type": "string", "maxLength": NOTE_TITLE_MAX_CHARS },
-                "summary": { "type": "string", "maxLength": NOTE_SUMMARY_MAX_CHARS },
+                "summary": { "type": "string", "maxLength": NOTE_SUMMARY_MAX_CHARS, "description": format!("At most {NOTE_SUMMARY_MAX_CHARS} characters") },
                 "steps": { "type": "array", "minItems": 1, "maxItems": NOTE_MAX_STEPS, "items": step },
                 "open_questions": {
                     "type": "array",

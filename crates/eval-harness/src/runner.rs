@@ -90,6 +90,10 @@ pub struct Run {
     /// or passing baseline is a fact about the run rather than an assumption
     /// about what the harness asked for.
     pub verification_baselines: BTreeMap<String, String>,
+    /// The session log's verification events, for the message of a failed
+    /// assertion only: a stall is decided from earlier attempts, which the final
+    /// report does not hold.
+    pub verification_log: Vec<String>,
     /// The task's last assistant message as the session log holds it, which is
     /// not always `response`: after a plan reminder the pre-reminder answer is
     /// the response and the post-reminder reply follows it (spec 66 `context.md`
@@ -236,6 +240,20 @@ fn baseline_approved(scenario: &Scenario, command: &str) -> bool {
                 || command
                     .starts_with(&format!("{} --no-tests=pass -- --exact ", decision.command)))
     })
+}
+
+/// The lines of the session log about verification, each cut to a readable
+/// length. The mock key and the fixtures are all they can hold.
+fn verification_log(data_dir: &Path, session_id: &str) -> Vec<String> {
+    let log = data_dir
+        .join("sessions")
+        .join(format!("{session_id}.jsonl"));
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.contains("\"eventType\":\"verification"))
+        .map(|line| line.chars().take(1_500).collect())
+        .collect()
 }
 
 /// The durable baseline state per check, read from the run's session log.
@@ -857,6 +875,7 @@ fn skip_if_blocked(scenario: &Scenario) -> Option<Run> {
         build_failure_request: None,
         verification: None,
         verification_baselines: BTreeMap::new(),
+        verification_log: Vec::new(),
         last_assistant_message: None,
         compacted_request: None,
         compacted_system_prompt: None,
@@ -1847,6 +1866,12 @@ fn drive(
         Ok(result) => durable_baselines(engine, &result.session.id)?,
         Err(_) => BTreeMap::new(),
     };
+    let verification_log = match outcome.as_ref() {
+        Ok(result) if verification.is_some() => {
+            verification_log(&materialized.data_dir, &result.session.id)
+        }
+        _ => Vec::new(),
+    };
     let recovery = match &scenario.crash_mid_action {
         Some(crash) => Some(interrupt_and_recover(engine, materialized, crash)?),
         None => None,
@@ -2242,6 +2267,7 @@ fn drive(
         build_failure_request: None,
         verification,
         verification_baselines,
+        verification_log,
         last_assistant_message,
         compacted_request: None,
         compacted_system_prompt: None,

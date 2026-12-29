@@ -2239,6 +2239,52 @@ fn three_steps_in_three_repositories_are_saved_with_their_keys_and_hashes() {
 }
 
 #[test]
+fn a_note_over_several_limits_is_told_all_of_them_at_once() {
+    let workspace = Workspace::project("limits");
+    let engine = workspace.engine();
+    let mut note = note_of(
+        "How a discount is applied",
+        vec![
+            new_step(&"long ".repeat(100), "shop/src/main.rs", "1-2"),
+            new_step("Applies it.", "shop/src/main.rs", "1-90"),
+        ],
+    );
+    note["summary"] = json!("words ".repeat(200));
+    let refused = turn(&engine, &workspace.path("project"), None, &[save(note)]);
+    assert_says(
+        &refused.answers[0],
+        &[
+            "Not saved",
+            "The summary has 1199 characters and may have 500.",
+            "The step 1 has 499 characters and may have 300.",
+            "Step 2 names 90 lines and may name 40",
+        ],
+    );
+}
+
+#[test]
+fn a_refused_credential_is_named_by_its_place_only() {
+    let workspace = Workspace::project("credential");
+    let engine = workspace.engine();
+    let note = note_of(
+        "How the shop signs in",
+        vec![
+            new_step("Reads the form.", "shop/src/main.rs", "1-2"),
+            new_step("Sends AKIAIOSFODNN7EXAMPLE.", "shop/src/main.rs", "1-2"),
+        ],
+    );
+    let refused = turn(
+        &engine,
+        &workspace.path("project"),
+        None,
+        &[read("shop/src/main.rs"), save(note)],
+    );
+    assert_says(&refused.answers[1], &["credential", "It is in: step 2."]);
+    assert!(!refused.answers[1].contains("AKIAIOSFODNN7EXAMPLE"));
+    assert!(workspace.store().list().unwrap().is_empty());
+}
+
+#[test]
 fn a_file_that_was_not_read_is_refused_with_its_name() {
     let workspace = Workspace::project("unread");
     let engine = workspace.engine();

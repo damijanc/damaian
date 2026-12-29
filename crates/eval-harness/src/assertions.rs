@@ -639,12 +639,15 @@ pub fn evaluate(
                 .and_then(|report| report.repair_stall.as_ref())
                 .map(|stall| stall.reason.as_str().to_string())
                 .unwrap_or_else(|| "none".to_string());
-            push(
-                "repair_stall_reason",
-                &actual == expected,
-                expected.clone(),
-                actual,
-            );
+            let passed = &actual == expected;
+            // This has failed once in a while on a busy machine. The attempts
+            // are what tells why, and nothing else keeps them.
+            let actual = if passed {
+                actual
+            } else {
+                format!("{actual}\n{}", run.verification_log.join("\n"))
+            };
+            push("repair_stall_reason", passed, expected.clone(), actual);
         }
 
         // Spec 102 Task 6: the baseline is the durable fact the classification
