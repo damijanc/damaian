@@ -7,7 +7,8 @@
 use super::code_memory::{NotesHere, note_event};
 use super::*;
 use crate::code_notes::{
-    CodeNote, NoteError, NotePlace, NoteStep, PlaceState, StoredNote, UndoOutcome, check_place,
+    CodeNote, NoteError, NotePlace, NoteStep, PlaceState, SeenNote, StoredNote, UndoOutcome,
+    check_place,
 };
 use crate::session::{CodeNoteEvent, CodeNoteEventKind, CodeNoteFile};
 use serde::Serialize;
@@ -65,6 +66,10 @@ pub struct CodeNoteContent {
     pub checked_at_ms: u128,
     pub steps: Vec<CodeNoteStepView>,
     pub open_questions: Vec<String>,
+    /// What a later edit or deletion names, so that it finds this content.
+    #[serde(skip)]
+    pub seen: SeenNote,
+    pub texts_hash: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -93,7 +98,10 @@ fn state_name(state: PlaceState) -> &'static str {
 
 impl NotesHere {
     fn view(&self, note: CodeNote) -> CodeNoteContent {
+        let seen = note.seen();
         CodeNoteContent {
+            texts_hash: seen.texts_hash.clone(),
+            seen,
             steps: note.steps.iter().map(|step| self.view_step(step)).collect(),
             id: note.id,
             version: note.version,
@@ -103,6 +111,14 @@ impl NotesHere {
             checked_at_ms: note.checked_at_ms,
             open_questions: note.open_questions,
         }
+    }
+
+    pub(super) fn view_note(&self, note_id: &str) -> Option<CodeNoteView> {
+        self.get(note_id).ok().map(|usable| CodeNoteView {
+            note: self.view(usable.note),
+            edited_by_user: usable.edited_by_user,
+            held: usable.held.map(|held| self.view(held)),
+        })
     }
 
     fn view_step(&self, step: &NoteStep) -> CodeNoteStepView {
@@ -154,22 +170,25 @@ impl ChatOrchestrator {
                     line.event.note_id != event.note_id || event.kind != CodeNoteEventKind::Held;
             }
             lines.push(CodeNoteLine {
-                can_choose: event.kind == CodeNoteEventKind::Held && self.still_holds(&event),
+                can_choose: event.kind == CodeNoteEventKind::Held && self.held_by(&event).is_some(),
                 event,
             });
         }
         Ok(lines)
     }
 
-    /// Whether the version that `event` is about still waits beside the user's.
-    /// The number alone does not tell: two versions held one after the other
-    /// have the same.
-    fn still_holds(&self, event: &CodeNoteEvent) -> bool {
-        matches!(
-            self.code_note_store().get(&event.note_id),
-            Ok(Some(StoredNote::Readable { held: Some(held), .. }))
-                if held.version == event.version && held.checked_at_ms == event.note_date_ms
-        )
+    /// The version that `event` is about, while it still waits beside the
+    /// user's. The number alone does not tell: two versions held one after the
+    /// other have the same.
+    fn held_by(&self, event: &CodeNoteEvent) -> Option<SeenNote> {
+        let Ok(Some(StoredNote::Readable {
+            held: Some(held), ..
+        })) = self.code_note_store().get(&event.note_id)
+        else {
+            return None;
+        };
+        (held.version == event.version && held.checked_at_ms == event.note_date_ms)
+            .then(|| held.seen())
     }
 
     /// A note with the state of each step, as it is now. `None` for one that this
@@ -181,11 +200,7 @@ impl ChatOrchestrator {
         note_id: &str,
     ) -> Result<Option<CodeNoteView>> {
         let notes = self.notes_here(repository_root, session_id)?;
-        Ok(notes.get(note_id).ok().map(|usable| CodeNoteView {
-            note: notes.view(usable.note),
-            edited_by_user: usable.edited_by_user,
-            held: usable.held.map(|held| notes.view(held)),
-        }))
+        Ok(notes.view_note(note_id))
     }
 
     /// Takes back the change that a line of this session is about. It says
@@ -237,12 +252,13 @@ impl ChatOrchestrator {
             .into_iter()
             .rfind(|event| event.kind == CodeNoteEventKind::Held && event.note_id == note_id)
             .ok_or_else(not_from_here)?;
-        if !self.still_holds(&held) {
+        let Some(seen) = self.held_by(&held) else {
             return Ok(CodeNoteChoice::ChangedSince);
-        }
-        let note = match self.code_note_store().resolve_held(note_id, use_new) {
+        };
+        let resolved = self.code_note_store().resolve_held(note_id, &seen, use_new);
+        let note = match resolved {
             Ok(note) => note,
-            Err(NoteError::NothingHeld | NoteError::NotFound) => {
+            Err(NoteError::NothingHeld | NoteError::NotFound | NoteError::Conflict { .. }) => {
                 return Ok(CodeNoteChoice::ChangedSince);
             }
             Err(error) => return Err(store_failed(error)),
@@ -279,6 +295,6 @@ fn not_from_here() -> ClientError {
     ClientError::InvalidInput("This conversation saved no such version of a note.".to_string())
 }
 
-fn store_failed(error: NoteError) -> ClientError {
+pub(super) fn store_failed(error: NoteError) -> ClientError {
     ClientError::Io(error.to_string())
 }

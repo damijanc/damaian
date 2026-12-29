@@ -107,6 +107,34 @@ pub struct NewNote {
     pub branch: Option<String>,
 }
 
+/// The texts of a note, as a person edits them. Each step has what it hands on
+/// beside it, and there are as many as the note has places.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NoteTexts {
+    pub title: String,
+    pub summary: String,
+    pub steps: Vec<(String, Option<String>)>,
+    pub open_questions: Vec<String>,
+}
+
+/// What a note was when somebody saw it. The version alone does not tell, since
+/// an edit by hand keeps it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SeenNote {
+    pub version: u32,
+    pub texts_hash: String,
+}
+
+impl CodeNote {
+    pub fn seen(&self) -> SeenNote {
+        SeenNote {
+            version: self.version,
+            texts_hash: body_hash(self),
+        }
+    }
+}
+
 /// Why a note was not saved. It never carries the refused text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoteRefusal {
@@ -360,6 +388,44 @@ impl CodeNoteStore {
         Ok(self.redacted(note))
     }
 
+    /// Replaces the texts with the user's. The hash of the body stays the one of
+    /// Damaian's last version, which is what makes the note count as the user's
+    /// (D14), and a version that waits beside it goes on waiting.
+    pub fn edit(&self, id: &str, seen: &SeenNote, texts: NoteTexts) -> NoteResult<CodeNote> {
+        let _lock = self.lock()?;
+        let current = self.current(id)?;
+        self.expect_seen(&current, seen)?;
+        if texts.steps.len() != current.note.steps.len() {
+            return Err(self.refused(Some(id), NoteRefusal::StepCount));
+        }
+        let mut new = from_note(current.note.clone());
+        new.title = texts.title;
+        new.summary = texts.summary;
+        new.open_questions = texts.open_questions;
+        for (step, (text, hands_on)) in new.steps.iter_mut().zip(texts.steps) {
+            step.text = text;
+            step.hands_on = hands_on;
+        }
+        let new = self.screen(Some(id), new)?;
+        let held = match self.load(&held_file(id), id) {
+            Loaded::Note(held) => held.note.version,
+            Loaded::Missing | Loaded::Broken(_) => 0,
+        };
+        let version = current.next_version().max(held.saturating_add(1));
+        let mut note = into_note(new, id.to_string(), version, current.note.created_at_ms);
+        note.checked_at_ms = current.note.checked_at_ms;
+        let body = render_body(
+            &note.title,
+            &note.summary,
+            &note.steps,
+            &note.open_questions,
+        );
+        let content = render_parts(&note, version, &current.body_hash, &format!("\n{body}"));
+        self.write_after(&current, &note, &content)?;
+        self.record("code_note_edited", &note)?;
+        Ok(self.redacted(note))
+    }
+
     /// Takes back the last change: the previous version returns, or a note that
     /// never had another one is removed. A note that the user edited since is
     /// [`UndoOutcome::ChangedSince`], because no version holds that edit.
@@ -394,10 +460,12 @@ impl CodeNoteStore {
         })
     }
 
-    /// Removes a note, its versions and the held one.
-    pub fn delete(&self, id: &str) -> NoteResult<()> {
+    /// Removes a note, its versions and the held one, if it still is what the
+    /// user saw.
+    pub fn delete(&self, id: &str, seen: &SeenNote) -> NoteResult<()> {
         let _lock = self.lock()?;
         let current = self.current(id)?;
+        self.expect_seen(&current, seen)?;
         self.remove(id)?;
         self.record("code_note_deleted", &current.note)
     }
@@ -423,9 +491,14 @@ impl CodeNoteStore {
         Ok(self.redacted(held))
     }
 
-    /// The user's choice between their text and the held version. Returns the
-    /// note as it is afterwards.
-    pub fn resolve_held(&self, id: &str, use_new: bool) -> NoteResult<CodeNote> {
+    /// The user's choice between their text and the held version, which must be
+    /// the one they saw. Returns the note as it is afterwards.
+    pub fn resolve_held(
+        &self,
+        id: &str,
+        seen_held: &SeenNote,
+        use_new: bool,
+    ) -> NoteResult<CodeNote> {
         let _lock = self.lock()?;
         let current = self.current(id)?;
         let held_file = held_file(id);
@@ -433,6 +506,7 @@ impl CodeNoteStore {
             return Err(NoteError::NothingHeld);
         }
         let held = self.expect_note(&held_file, id)?;
+        self.expect_seen(&held, seen_held)?;
         let note = if use_new {
             // Screened again, because the held file could be edited by hand too.
             let new = self.screen(Some(id), from_note(held.note))?;
@@ -505,24 +579,43 @@ impl CodeNoteStore {
         self.write(file, &content)
     }
 
-    /// Writes `new` as the next version of `current`, which joins the kept ones.
-    /// The copy is written first, so a crash in between loses nothing.
+    /// A caller saw the redacted texts, so these are compared.
+    fn expect_seen(&self, current: &NoteFile, seen: &SeenNote) -> NoteResult<()> {
+        if self.redacted(current.note.clone()).seen() == *seen {
+            return Ok(());
+        }
+        Err(NoteError::Conflict {
+            current: current.note.version,
+        })
+    }
+
+    /// Writes `new` as the next version of `current`.
     fn write_next(&self, current: &NoteFile, new: NewNote) -> NoteResult<CodeNote> {
         self.refuse_full_repository(Some(&current.note), &new)?;
         let id = current.note.id.clone();
-        self.write(&version_file(&id, current.note.version), &current.content)?;
         let version = current.next_version();
         let note = into_note(new, id, version, current.note.created_at_ms);
-        self.write(&note_file(&note.id), &render_file(&note, version))?;
-        let kept = self.kept_versions(&note)?;
-        for old in &kept[..kept.len().saturating_sub(NOTE_KEPT_VERSIONS)] {
-            fs::remove_file(self.path(&version_file(&note.id, *old)))?;
-        }
+        self.write_after(current, &note, &render_file(&note, version))?;
         let held_file = held_file(&note.id);
         if matches!(self.load(&held_file, &note.id), Loaded::Note(_)) {
             fs::remove_file(self.path(&held_file))?;
         }
         Ok(note)
+    }
+
+    /// Writes `content`, which is `note`, after `current`, which joins the kept
+    /// versions. The copy is written first, so a crash in between loses nothing.
+    fn write_after(&self, current: &NoteFile, note: &CodeNote, content: &str) -> NoteResult<()> {
+        self.write(
+            &version_file(&note.id, current.note.version),
+            &current.content,
+        )?;
+        self.write(&note_file(&note.id), content)?;
+        let kept = self.kept_versions(note)?;
+        for old in &kept[..kept.len().saturating_sub(NOTE_KEPT_VERSIONS)] {
+            fs::remove_file(self.path(&version_file(&note.id, *old)))?;
+        }
+        Ok(())
     }
 
     /// Checks every text and returns the note as it will be stored.
@@ -1507,6 +1600,15 @@ impl OpenRepositories {
         repositories(&note.steps)
             .into_iter()
             .any(|repository| !self.matching_tops(repository).is_empty())
+    }
+
+    /// The names of the note's repositories that are not in the opened folder.
+    pub fn closed_repositories_of(&self, note: &CodeNote) -> Vec<String> {
+        repositories(&note.steps)
+            .into_iter()
+            .filter(|repository| self.matching_tops(repository).is_empty())
+            .map(|repository| repository.name.clone())
+            .collect()
     }
 
     /// Whether the note must be left out, because one of its places is restricted,

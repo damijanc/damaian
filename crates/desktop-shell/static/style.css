@@ -2777,6 +2777,15 @@ body.terminal-resizing {
   content: "";
 }
 
+.memory-icon::before {
+  position: absolute;
+  inset: 1px 3px 4px;
+  border: 2px solid currentColor;
+  border-bottom-width: 5px;
+  border-radius: 3px;
+  content: "";
+}
+
 .sliders-icon::before,
 .sliders-icon::after {
   position: absolute;
@@ -4585,6 +4594,58 @@ body.review-panel-resizing {
 
 .memory-note-status:empty {
   display: none;
+}
+
+/* The form for the texts of a note or a sentence. Only its fields scroll, so
+   the message and the buttons stay in view. */
+.memory-editor {
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.memory-editor-fields {
+  display: grid;
+  gap: 12px;
+  /* Room for the focus ring, which the scrolling edge would cut. */
+  padding: 2px;
+}
+
+.memory-editor-fields textarea {
+  font-family: inherit;
+  resize: vertical;
+}
+
+.memory-editor-fields [aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.memory-switch {
+  gap: 6px;
+}
+
+.memory-switch .field-checkbox {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.memory-switch .settings-page-hint {
+  margin: 0;
+}
+
+/* A cut title or sentence would hide what is remembered. */
+.settings-row.memory-entry strong {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.settings-row.memory-entry button {
+  min-width: 0;
+}
+
+#memory-show-all-btn {
+  justify-self: start;
 }
 
 .app-dialog-backdrop {

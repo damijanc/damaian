@@ -4136,3 +4136,54 @@ fn a_memory_removed_in_the_review_is_absent_from_the_resumed_request() {
 
     fs::remove_dir_all(root).unwrap();
 }
+
+/// Settings › Memory lists what counts now, and reading it changes nothing.
+#[test]
+fn the_current_entries_are_active_not_expired_and_the_last_changed_first() {
+    let root = temp_dir("current-entries");
+    let store = memory_store(&root, false);
+    let identity = project_identity("root_current_entries");
+    let target = MemoryTarget::Project(&identity);
+    let insert = |statement: &str, created: u64| {
+        let entry = tampered(
+            project_entry(&identity.key, statement),
+            serde_json::json!({ "createdAtMs": created, "updatedAtMs": created }),
+        );
+        store.insert(&root, Some(&identity), entry).unwrap()
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    insert("Prices are in cents.", now - 2_000);
+    insert("Orders are never deleted.", now - 1_000);
+    let deleted = insert("Docker runs the shop.", now);
+    store
+        .mark_state(target, &deleted.id, MemoryState::Deleted)
+        .unwrap();
+    let expired =
+        project_entry(&identity.key, "The staging URL is temporary.").with_expiry(MemoryExpiry {
+            expires_at_ms: Some(u128::from(now - 1)),
+            revalidate_on_evidence_change: false,
+        });
+    store.insert(&root, Some(&identity), expired).unwrap();
+
+    let listed: Vec<String> = store
+        .current_entries(target)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.statement)
+        .collect();
+    assert_eq!(
+        listed,
+        ["Orders are never deleted.", "Prices are in cents."]
+    );
+    let other = project_identity("root_another_project");
+    assert_eq!(
+        store
+            .current_entries(MemoryTarget::Project(&other))
+            .unwrap(),
+        []
+    );
+    assert_eq!(store.current_entries(MemoryTarget::User).unwrap(), []);
+}

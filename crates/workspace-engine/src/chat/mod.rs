@@ -129,6 +129,10 @@ mod ask;
 mod code_memory;
 pub(crate) use code_memory::OpenCodeNoteInput;
 use code_memory::*;
+mod code_memory_page;
+pub use code_memory_page::{
+    CodeMemoryPage, CodeNoteChange, CodeNoteRow, DeletableCodeNotes, UnreadableCodeNote,
+};
 mod code_memory_view;
 pub use code_memory_view::{
     CodeNoteChoice, CodeNoteContent, CodeNoteLine, CodeNoteStepView, CodeNoteUndo, CodeNoteView,

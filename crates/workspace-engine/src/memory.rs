@@ -1804,6 +1804,20 @@ impl MemoryStore {
         Ok(entries)
     }
 
+    /// The entries that count now, for the page that lists them: active, not
+    /// expired, redacted, the last changed first. Unlike [`Self::recall`] it
+    /// writes nothing, so an expired entry is left out and not marked.
+    pub fn current_entries(&self, target: MemoryTarget<'_>) -> MemoryResult<Vec<MemoryEntry>> {
+        let now = now_millis();
+        let mut entries = self.target_entries(target)?;
+        entries.retain(|entry| entry.state == MemoryState::Active && !self.expiry_due(entry, now));
+        for entry in &mut entries {
+            entry.statement = self.scanner.redact(&entry.statement).text;
+        }
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.updated_at_ms));
+        Ok(entries)
+    }
+
     /// The one write path for every scope.
     ///
     /// `identity` is required for a project entry and must match the entry's

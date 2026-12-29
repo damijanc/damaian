@@ -709,6 +709,7 @@ function showAppDialog({
   inputValue = null,
   confirmLabel = "OK",
   danger = false,
+  cautious = false,
   dismissOnly = false,
 }) {
   return new Promise((resolve) => {
@@ -748,7 +749,11 @@ function showAppDialog({
     const onConfirm = () => cleanup(usesInput ? inputEl.value : true);
     const onCancel = () => cleanup(usesInput ? null : false);
     const onKeydown = (event) => {
-      if (event.key === "Escape") onCancel();
+      if (event.key === "Escape") {
+        // It answers this question and does not close Settings behind it too.
+        event.stopPropagation();
+        onCancel();
+      }
       if (event.key === "Enter" && usesInput) onConfirm();
     };
 
@@ -760,7 +765,8 @@ function showAppDialog({
       inputEl.focus();
       inputEl.select();
     } else {
-      confirmBtn.focus();
+      // What cannot be undone must not follow from Enter alone.
+      (cautious ? cancelBtn : confirmBtn).focus();
     }
   });
 }
@@ -769,8 +775,12 @@ function promptDialog(title, initialValue) {
   return showAppDialog({ title, inputValue: initialValue ?? "" });
 }
 
-function confirmDialog(title, message, { danger = false, confirmLabel = "Delete" } = {}) {
-  return showAppDialog({ title, message, confirmLabel, danger });
+function confirmDialog(
+  title,
+  message,
+  { danger = false, cautious = false, confirmLabel = "Delete" } = {},
+) {
+  return showAppDialog({ title, message, confirmLabel, danger, cautious });
 }
 
 function noticeDialog(title, message) {
@@ -5348,6 +5358,7 @@ function setSettingsPage(page) {
     "mcp",
     "hooks",
     "skills",
+    "memory",
     "providers",
     "models",
   ].includes(page)
@@ -5363,6 +5374,10 @@ function setSettingsPage(page) {
   if (target === "checkpoints") void renderCheckpointList();
   if (target === "hooks") void renderSettingsHooks();
   if (target === "skills") void renderSettingsSkills();
+  if (target === "memory") {
+    allMemoryNotesShown = false;
+    void renderSettingsMemory();
+  }
   if (target === "commands") void refreshCommandRules();
   if (target === "general") void refreshLanguageServers().catch(() => {});
   document.querySelectorAll(".settings-nav-item").forEach((button) => {
@@ -18996,7 +19011,7 @@ function memoryLineText(event) {
     case "undone":
       return `Taken back: ${event.title}`;
     case "limit_reached":
-      return `Memory is full for ${event.title}.`;
+      return `Memory is full for ${event.title}. Delete something in Settings to save more.`;
     default:
       return "";
   }
@@ -19165,8 +19180,6 @@ const MEMORY_PLACE_STATES = {
   not_checked_yet: "not checked yet",
 };
 
-// One note in a dialog of the browser's own: it holds the focus, closes with
-// Escape and gives the focus back.
 async function viewMemoryNote(line) {
   const noteRepo = patchRepoFor(line.sessionId) || repo();
   const query = new URLSearchParams({
@@ -19174,9 +19187,15 @@ async function viewMemoryNote(line) {
     session_id: line.sessionId,
     id: line.event.noteId,
   });
-  const { note, editedByUser, held } = await api(`/api/code-notes?${query}`);
+  const view = await api(`/api/code-notes?${query}`);
   // The user went elsewhere while it was read.
-  if (!line.element.isConnected) return;
+  if (line.element.isConnected) showMemoryNote(noteRepo, view);
+}
+
+// One note in a dialog of the browser's own: it holds the focus, closes with
+// Escape and gives the focus back. A choice returns what went wrong, or nothing
+// when it is done.
+function showMemoryNote(noteRepo, { note, editedByUser, held }, choices = []) {
   const dialog = document.createElement("dialog");
   dialog.className = "app-dialog memory-note-dialog";
   dialog.setAttribute("aria-labelledby", "memory-note-title");
@@ -19209,6 +19228,28 @@ async function viewMemoryNote(line) {
   if (held) body.append(memoryNoteContent(held, "My new version", openPlace));
   const actions = document.createElement("div");
   actions.className = "app-dialog-actions";
+  let busy = false;
+  for (const { label, run } of choices) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "app-dialog-btn";
+    button.textContent = label;
+    button.addEventListener("click", async () => {
+      if (busy) return;
+      busy = true;
+      status.textContent = "";
+      try {
+        const problem = await run();
+        if (problem) status.textContent = problem;
+        else dialog.close();
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        busy = false;
+      }
+    });
+    actions.append(button);
+  }
   const close = document.createElement("button");
   close.type = "button";
   close.className = "app-dialog-btn";
@@ -19217,6 +19258,14 @@ async function viewMemoryNote(line) {
   close.addEventListener("click", () => dialog.close());
   actions.append(close);
   dialog.append(title, body, status, actions);
+  openMemoryDialog(dialog);
+}
+
+function openMemoryDialog(dialog) {
+  // Escape closes the dialog, not Settings behind it as well.
+  dialog.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") event.stopPropagation();
+  });
   dialog.addEventListener("close", () => dialog.remove());
   document.body.append(dialog);
   dialog.showModal();
@@ -19283,6 +19332,532 @@ function memoryNoteStep(step, openPlace) {
   where.append(place, state);
   item.append(where);
   return item;
+}
+
+// Settings › Memory (spec 124 Task 7): the notes about the selected project and
+// the sentences the user confirmed. A project has up to 200 notes, so the first
+// ones are drawn and the second list stays within reach.
+const MEMORY_NOTES_FIRST = 20;
+let allMemoryNotesShown = false;
+let memoryPageLoad = 0;
+// What the page shows: `repoPath`, `sessionId` and the answer of `/api/memory`.
+let memoryPage = null;
+
+const MEMORY_SCOPE_LABELS = {
+  project: "This project",
+  user: "All your projects",
+  session: "This conversation",
+};
+
+const MEMORY_LOCKED_BY = {
+  repository: "This repository's configuration turned memory off. You cannot turn it on here.",
+  profile: "Your permission profile turned memory off. Choose another one to turn it on.",
+  admin: "Your administrator set this. You cannot change it here.",
+};
+
+const MEMORY_EDITED_ELSEWHERE =
+  "It has changed since you opened it, so nothing was done. Close this and open it again.";
+
+async function renderSettingsMemory() {
+  const load = ++memoryPageLoad;
+  const repoPath = repo();
+  const sessionId = currentSessionId || "";
+  const query = new URLSearchParams({ repo: repoPath, session_id: sessionId });
+  let payload;
+  try {
+    payload = await api(`/api/memory?${query}`);
+  } catch (error) {
+    if (load !== memoryPageLoad) return;
+    memoryPage = null;
+    // Nothing of an earlier project may stay on the page.
+    for (const id of ["memory-delete-all-btn", "memory-show-all-btn"]) $(id).hidden = true;
+    for (const id of ["memory-withheld-note", "memory-unreadable"]) $(id).hidden = true;
+    $("code-memory-input").disabled = true;
+    const problem = `Memory could not be loaded: ${error.message}`;
+    drawMemoryList($("memory-note-list"), [], problem);
+    drawMemoryList($("memory-entry-list"), [], problem);
+    return;
+  }
+  // Another project or another load took its place.
+  if (load !== memoryPageLoad || repo() !== repoPath) return;
+  memoryPage = { repoPath, sessionId, ...payload };
+  const { on, setBy } = payload.switch;
+  $("code-memory-input").checked = on;
+  $("code-memory-input").disabled = Boolean(setBy);
+  $("code-memory-locked").hidden = !setBy;
+  $("code-memory-locked").textContent = MEMORY_LOCKED_BY[setBy] || "";
+  drawMemoryNotes();
+  drawMemoryList(
+    $("memory-entry-list"),
+    (payload.entries || []).map(memoryEntryRow),
+    payload.entriesError
+      ? `This list could not be loaded: ${payload.entriesError}`
+      : repoPath
+        ? "Nothing yet. When you ask Damaian to remember something and confirm it, it appears here."
+        : "Open a folder to see what you confirmed for it.",
+  );
+}
+
+function drawMemoryList(list, rows, emptyText) {
+  if (rows.length) {
+    list.replaceChildren(...rows);
+    return;
+  }
+  const row = document.createElement("div");
+  row.className = "provider-empty-row";
+  row.textContent = emptyText;
+  list.replaceChildren(row);
+}
+
+function drawMemoryNotes() {
+  const { repoPath, code, codeError } = memoryPage;
+  const notes = code?.notes || [];
+  const shown = allMemoryNotesShown ? notes : notes.slice(0, MEMORY_NOTES_FIRST);
+  drawMemoryList(
+    $("memory-note-list"),
+    shown.map(memoryNoteRow),
+    codeError
+      ? `This list could not be loaded: ${codeError}`
+      : repoPath
+        ? "Nothing yet. When Damaian finds out how a part of your code works, its note appears here."
+        : "Open a folder to see what Damaian saved about its code.",
+  );
+  $("memory-show-all-btn").hidden = shown.length === notes.length;
+  $("memory-show-all-btn").textContent = `Show all ${notes.length}`;
+  $("memory-delete-all-btn").hidden = !code?.deletable.count;
+  const withheld = code?.withheld || 0;
+  $("memory-withheld-note").hidden = !withheld;
+  $("memory-withheld-note").textContent =
+    withheld === 1
+      ? "1 more note is not shown and not used, because it names a file that Damaian may not read."
+      : `${withheld} more notes are not shown and not used, because they name files that Damaian may not read.`;
+  const unreadable = code?.unreadable || [];
+  $("memory-unreadable").hidden = !unreadable.length;
+  $("memory-unreadable-list").replaceChildren(
+    ...unreadable.map(({ file, reason }) =>
+      memorySettingsRow(
+        file,
+        file,
+        [`Damaian cannot read it: ${reason}.`],
+        [
+          {
+            label: "Show in Finder",
+            run: () => api("/api/code-notes/reveal", form({ file })),
+          },
+        ],
+      ),
+    ),
+  );
+}
+
+// `key` finds the row again after the list was drawn anew.
+function memorySettingsRow(key, name, lines, actions) {
+  const row = document.createElement("div");
+  row.className = "settings-row skill-entry memory-entry";
+  row.dataset.key = key;
+  const copy = document.createElement("div");
+  copy.className = "hook-row-copy";
+  const title = document.createElement("strong");
+  title.textContent = name;
+  copy.append(title);
+  for (const text of lines.filter(Boolean)) {
+    const line = document.createElement("p");
+    line.textContent = text;
+    copy.append(line);
+  }
+  const buttons = document.createElement("div");
+  buttons.className = "provider-row-actions hook-row-actions";
+  for (const { label, danger, run } of actions) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = danger ? "btn-sm btn-danger" : "btn-sm";
+    button.textContent = label;
+    button.setAttribute("aria-label", `${label}: ${name}`);
+    button.addEventListener("click", () => void runMemoryAction(button, run));
+    buttons.append(button);
+  }
+  row.append(copy, buttons);
+  return row;
+}
+
+let memoryActionRuns = false;
+
+// One at a time. `disabled` would take the keyboard focus from the button.
+async function runMemoryAction(button, run) {
+  if (memoryActionRuns) return;
+  memoryActionRuns = true;
+  try {
+    await run(button);
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    memoryActionRuns = false;
+  }
+}
+
+// Draws the page again and puts the focus where the user was: on the same button
+// of the same row, or on the row that took its place.
+async function refreshMemoryPage(listId, key) {
+  const list = $(listId);
+  const rows = () => [...list.querySelectorAll(".memory-entry")];
+  const at = rows().findIndex((row) => row.dataset.key === key);
+  const pressed = [...(rows()[at]?.querySelectorAll("button") || [])].indexOf(
+    document.activeElement,
+  );
+  await renderSettingsMemory();
+  const now = rows();
+  const same = now.find((entry) => entry.dataset.key === key);
+  const buttons = (same || now[Math.min(at, now.length - 1)])?.querySelectorAll("button") || [];
+  ((same && buttons[pressed]) || buttons[0] || $("memory-page-title")).focus();
+}
+
+function memoryNoteRow(note) {
+  return memorySettingsRow(
+    note.id,
+    note.title,
+    [
+      [note.repositories.join(", "), note.age, note.state].filter(Boolean).join(" · "),
+      note.alsoIn.length && `Also belongs to another project: ${note.alsoIn.join(", ")}.`,
+      note.hasNewer
+        ? "You edited it. My new version waits beside yours. Press View to choose."
+        : note.editedByUser && "You edited it.",
+    ],
+    [
+      { label: "View", run: () => viewSavedMemoryNote(note) },
+      { label: "Edit", run: () => editMemoryNote(note) },
+      { label: "Delete", danger: true, run: (button) => deleteMemoryNote(note, button) },
+    ],
+  );
+}
+
+// Reads the note anew, so what is shown, edited or deleted is what is there now.
+function readMemoryNote(repoPath, id) {
+  return api(`/api/code-notes?${new URLSearchParams({ repo: repoPath, id })}`);
+}
+
+function changeMemoryNote(action, repoPath, id, seen, more = {}) {
+  return api(
+    `/api/code-notes/${action}`,
+    form({
+      repo: repoPath,
+      note_id: id,
+      version: seen.version,
+      texts_hash: seen.textsHash,
+      ...more,
+    }),
+  );
+}
+
+async function viewSavedMemoryNote({ id }) {
+  const { repoPath } = memoryPage;
+  const view = await readMemoryNote(repoPath, id);
+  const choose = (useNew) => async () => {
+    const answer = await changeMemoryNote("resolve", repoPath, id, view.held, { use_new: useNew });
+    if (answer.outcome !== "done") return answer.message || MEMORY_EDITED_ELSEWHERE;
+    toast(useNew ? "The new version is in memory" : "Your version stays");
+    // After the dialog closed, which gives the focus back to a row that goes.
+    setTimeout(() => void refreshMemoryPage("memory-note-list", id));
+    return "";
+  };
+  showMemoryNote(
+    repoPath,
+    view,
+    view.held
+      ? [
+          { label: "Use new version", run: choose(true) },
+          { label: "Keep mine", run: choose(false) },
+        ]
+      : [],
+  );
+}
+
+async function deleteMemoryNote({ id, title, alsoIn }, button) {
+  const { repoPath } = memoryPage;
+  const { note } = await readMemoryNote(repoPath, id);
+  const elsewhere = alsoIn.length
+    ? ` It also belongs to another project (${alsoIn.join(", ")}) and is deleted there too.`
+    : "";
+  const confirmed = await confirmDialog(
+    "Delete this note?",
+    `“${title}” is removed from memory.${elsewhere} This cannot be undone.`,
+    { danger: true, cautious: true },
+  );
+  if (!confirmed) {
+    button.focus();
+    return;
+  }
+  const { outcome } = await changeMemoryNote("delete", repoPath, id, note);
+  toast(
+    outcome === "done"
+      ? "Deleted from memory"
+      : outcome === "gone"
+        ? "It was not in memory any more"
+        : "It has just changed, so it was not deleted. Look at it again.",
+  );
+  await refreshMemoryPage("memory-note-list", id);
+}
+
+async function deleteAllMemoryNotes(button) {
+  const { repoPath, code } = memoryPage;
+  const { count, alsoElsewhere, token } = code.deletable;
+  const notes = count === 1 ? "1 note" : `${count} notes`;
+  let elsewhere = "";
+  if (alsoElsewhere) {
+    const which = count === 1 ? "It" : `${alsoElsewhere} of them`;
+    const verbs = alsoElsewhere === 1 ? ["belongs", "is"] : ["belong", "are"];
+    elsewhere = ` ${which} also ${verbs[0]} to another project and ${verbs[1]} deleted there too.`;
+  }
+  const confirmed = await confirmDialog(
+    `Delete ${notes} about this project?`,
+    `Damaian forgets how the code works.${elsewhere} This cannot be undone. Things you confirmed stay.`,
+    { danger: true, cautious: true, confirmLabel: `Delete ${notes}` },
+  );
+  if (!confirmed) {
+    button.focus();
+    return;
+  }
+  const { outcome, deleted } = await api(
+    "/api/code-notes/delete-all",
+    form({ repo: repoPath, token }),
+  );
+  toast(
+    outcome === "done"
+      ? `Deleted ${deleted === 1 ? "1 note" : `${deleted} notes`}`
+      : "The notes have just changed, so nothing was deleted. Look at the list again.",
+  );
+  await renderSettingsMemory();
+  $("memory-page-title").focus();
+}
+
+async function editMemoryNote({ id }) {
+  const { repoPath } = memoryPage;
+  const { note, held } = await readMemoryNote(repoPath, id);
+  const steps = note.steps.flatMap((step, index) => [
+    {
+      name: `step ${index + 1}`,
+      label: `Step ${index + 1}`,
+      hint: step.place,
+      value: step.text,
+      rows: 2,
+    },
+    {
+      name: `step ${index + 1} hands_on`,
+      label: `What step ${index + 1} hands on (can be empty)`,
+      value: step.handsOn || "",
+    },
+  ]);
+  openMemoryEditor({
+    title: "Edit this note",
+    intro: held
+      ? "You edit your version. My new version stays beside it."
+      : "The places in the code stay as they are.",
+    fields: [
+      { name: "title", label: "Title", value: note.title },
+      { name: "summary", label: "Summary", value: note.summary, rows: 4 },
+      ...steps,
+      {
+        name: "open questions",
+        label: "Open questions, one on each line",
+        value: note.openQuestions.join("\n"),
+        rows: 3,
+      },
+    ],
+    save: async (values) => {
+      const texts = {
+        title: values.title,
+        summary: values.summary,
+        steps: note.steps.map((_, index) => [
+          values[`step ${index + 1}`],
+          values[`step ${index + 1} hands_on`].trim() || null,
+        ]),
+        openQuestions: values["open questions"]
+          .split("\n")
+          .map((question) => question.trim())
+          .filter(Boolean),
+      };
+      const answer = await changeMemoryNote("edit", repoPath, id, note, {
+        texts: JSON.stringify(texts),
+      });
+      if (answer.outcome === "done") return null;
+      return { field: answer.field, message: answer.message || MEMORY_EDITED_ELSEWHERE };
+    },
+    saved: () => refreshMemoryPage("memory-note-list", id),
+  });
+}
+
+function memoryEntryRow(entry) {
+  return memorySettingsRow(
+    entry.id,
+    entry.statement,
+    [`${MEMORY_SCOPE_LABELS[entry.scope]} · ${entry.source}`],
+    [
+      { label: "Edit", run: () => editMemoryEntry(entry) },
+      { label: "Delete", danger: true, run: (button) => deleteMemoryEntry(entry, button) },
+    ],
+  );
+}
+
+function memoryEntryForm({ id, scope }, more = {}) {
+  const { repoPath, sessionId } = memoryPage;
+  return form({ repo: repoPath, session_id: sessionId, id, scope, ...more });
+}
+
+function editMemoryEntry(entry) {
+  openMemoryEditor({
+    title: "Edit what you confirmed",
+    fields: [{ name: "statement", label: "One sentence", value: entry.statement, rows: 3 }],
+    save: async ({ statement }) => {
+      if (!statement.trim()) return { field: "statement", message: "The sentence is empty." };
+      try {
+        await api("/api/memory/edit", memoryEntryForm(entry, { statement: statement.trim() }));
+        return null;
+      } catch (error) {
+        return { field: "statement", message: error.message };
+      }
+    },
+    saved: () => refreshMemoryPage("memory-entry-list", entry.id),
+  });
+}
+
+async function deleteMemoryEntry(entry, button) {
+  const everywhere = entry.scope === "user" ? " It counts in all your projects." : "";
+  const confirmed = await confirmDialog(
+    "Delete what you confirmed?",
+    `“${entry.statement}” is not used any more.${everywhere} This cannot be undone.`,
+    { danger: true, cautious: true },
+  );
+  if (!confirmed) {
+    button.focus();
+    return;
+  }
+  await api("/api/memory/delete", memoryEntryForm(entry));
+  toast("Deleted from memory");
+  await refreshMemoryPage("memory-entry-list", entry.id);
+}
+
+// A form for the texts of one note or sentence. `save` returns the problem and
+// the field it is about, and what the user typed stays until it is saved.
+function openMemoryEditor({ title, intro = "", fields, save, saved }) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "app-dialog memory-note-dialog";
+  dialog.setAttribute("aria-labelledby", "memory-editor-title");
+  const heading = document.createElement("h1");
+  heading.id = "memory-editor-title";
+  heading.className = "app-dialog-title";
+  heading.textContent = title;
+  const editor = document.createElement("form");
+  editor.className = "memory-editor";
+  editor.noValidate = true;
+  const body = document.createElement("div");
+  body.className = "memory-note-body memory-editor-fields";
+  if (intro) {
+    const text = document.createElement("p");
+    text.className = "memory-note-date";
+    text.textContent = intro;
+    body.append(text);
+  }
+  const inputs = new Map();
+  fields.forEach(({ name, label, hint, value, rows }, index) => {
+    const field = document.createElement("label");
+    field.className = "field";
+    const caption = document.createElement("span");
+    caption.textContent = label;
+    const input = document.createElement(rows ? "textarea" : "input");
+    if (rows) input.rows = rows;
+    else input.type = "text";
+    input.value = value;
+    input.autofocus = index === 0;
+    field.append(caption);
+    if (hint) {
+      const place = document.createElement("span");
+      place.className = "memory-note-place";
+      place.textContent = hint;
+      field.append(place);
+    }
+    field.append(input);
+    body.append(field);
+    inputs.set(name, input);
+  });
+  const status = document.createElement("p");
+  status.id = "memory-editor-status";
+  status.className = "memory-note-status";
+  status.setAttribute("role", "status");
+  const say = (message, input) => {
+    status.textContent = message;
+    for (const other of inputs.values()) {
+      other.removeAttribute("aria-invalid");
+      other.removeAttribute("aria-describedby");
+    }
+    if (!input) return;
+    input.setAttribute("aria-invalid", "true");
+    input.setAttribute("aria-describedby", status.id);
+    input.focus();
+  };
+  const texts = () => [...inputs.values()].map((input) => input.value).join("\0");
+  const before = texts();
+  let warned = false;
+  let busy = false;
+  // The first try to leave says what would be lost, the second one leaves.
+  const mayClose = () => {
+    if (busy) return false;
+    if (warned || texts() === before) return true;
+    warned = true;
+    say("Your changes are not saved. Cancel again to drop them.");
+    return false;
+  };
+  editor.addEventListener("input", () => {
+    warned = false;
+    if (status.textContent) say("");
+  });
+  dialog.addEventListener("cancel", (event) => {
+    if (!mayClose()) event.preventDefault();
+  });
+  editor.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    if (texts() === before) {
+      dialog.close();
+      return;
+    }
+    busy = true;
+    try {
+      const values = Object.fromEntries([...inputs].map(([name, input]) => [name, input.value]));
+      const problem = await save(values);
+      if (problem) {
+        say(problem.message, memoryEditorField(inputs, problem.field));
+        return;
+      }
+      dialog.close();
+      toast("Saved");
+      await saved();
+    } catch (error) {
+      say(error.message);
+    } finally {
+      busy = false;
+    }
+  });
+  const actions = document.createElement("div");
+  actions.className = "app-dialog-actions";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "app-dialog-btn";
+  cancel.textContent = "Cancel";
+  cancel.addEventListener("click", () => {
+    if (mayClose()) dialog.close();
+  });
+  const submit = document.createElement("button");
+  submit.type = "submit";
+  submit.className = "app-dialog-btn app-dialog-confirm";
+  submit.textContent = "Save";
+  actions.append(cancel, submit);
+  editor.append(body, status, actions);
+  dialog.append(heading, editor);
+  openMemoryDialog(dialog);
+}
+
+// "open question 2" is a line of the one field for all of them.
+function memoryEditorField(inputs, name) {
+  return inputs.get(name) || (name?.startsWith("open question") && inputs.get("open questions"));
 }
 
 // The review panel (spec 120): code changes are reviewed beside the
@@ -21565,6 +22140,31 @@ $("pause-for-context-review-input").addEventListener("change", async (event) => 
     event.target.checked = !enabled;
     toast(error.message);
   }
+});
+
+$("code-memory-input").addEventListener("change", async (event) => {
+  const enabled = event.target.checked;
+  try {
+    await api("/api/config-set", form({ key: "code_memory_enabled", value: String(enabled) }));
+    toast(enabled ? "Memory is on" : "Memory is off. What is saved stays.");
+    await loadConfigFile();
+  } catch (error) {
+    toast(error.message);
+  }
+  // What counts now, also when it could not be saved.
+  await renderSettingsMemory();
+});
+
+$("memory-delete-all-btn").addEventListener("click", (event) => {
+  const button = event.currentTarget;
+  void runMemoryAction(button, () => deleteAllMemoryNotes(button));
+});
+
+$("memory-show-all-btn").addEventListener("click", () => {
+  allMemoryNotesShown = true;
+  drawMemoryNotes();
+  // The button is gone, so the focus goes to the first row it added.
+  $("memory-note-list").children[MEMORY_NOTES_FIRST]?.querySelector("button").focus();
 });
 
 $("composer-attach-btn").addEventListener("click", (event) => {

@@ -645,6 +645,13 @@ fn dispatch(
         Route::CodeNote => handle_code_note(stream, request),
         Route::CodeNoteUndo => handle_code_note_undo(stream, request),
         Route::CodeNoteResolve => handle_code_note_resolve(stream, request),
+        Route::CodeNoteEdit => handle_code_note_edit(stream, request),
+        Route::CodeNoteDelete => handle_code_note_delete(stream, request),
+        Route::CodeNoteDeleteAll => handle_code_note_delete_all(stream, request),
+        Route::CodeNoteReveal => handle_code_note_reveal(stream, request),
+        Route::MemoryPage => handle_memory_page(stream, request),
+        Route::MemoryEntryEdit => handle_memory_entry_edit(stream, request),
+        Route::MemoryEntryDelete => handle_memory_entry_delete(stream, request),
         // Spec 22 Task 10. Each findings route is its own function, so the
         // engine it builds lives in that frame rather than this one: every
         // arm's locals share this function's frame, and inlining three more

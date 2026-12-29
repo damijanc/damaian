@@ -216,6 +216,20 @@ pub(crate) fn open_folder_in_finder(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Shows a file in its folder. It is not opened, so nothing in it can run.
+pub(crate) fn select_in_finder(path: &Path) -> Result<(), String> {
+    let status = Command::new("open")
+        .arg("-R")
+        .arg(path)
+        .status()
+        .map_err(|error| format!("failed to open Finder: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("Finder launch failed with status {status}"))
+    }
+}
+
 /// Spec 58 requirement 13. Only `repo` is read from the form: the URL is
 /// rebuilt from the validated `origin` (`GitHubRepo::url`), never taken from
 /// the client or from the raw remote. `open` is injected so tests can see the

@@ -108,12 +108,13 @@ pub use chat::{
     AgentCheckBatch, AgentCommandProposal, AgentContextReview, AgentFallbackProposal,
     AgentFetchProposal, AgentPatchProposal, AgentPlanProposal, AgentPullRequestProposal,
     AgentQuestionProposal, AgentRoundBudgetProposal, BUILD_CHECK_CARD_TITLE, ChatOrchestrator,
-    ChatTurnOptions, ChatTurnResult, CheckBatchHeading, CodeNoteChoice, CodeNoteContent,
-    CodeNoteLine, CodeNoteStepView, CodeNoteUndo, CodeNoteView, ContextDecision,
-    FetchComponentFlag, FetchDecision, McpTokenResolver, MemoryDisplayEntry, PausedTurns,
-    PendingFetchCall, PhaseKind, PlanRevisionCheck, PlanRevisionStep, PlanWorkerPrompt,
-    PullRequestProposalOutcome, ResumeDecisionOptions, RoundBudgetDecision, RoundBudgetPause,
-    TurnPhase, TurnProgress, TurnSink, load_pull_request_proposal,
+    ChatTurnOptions, ChatTurnResult, CheckBatchHeading, CodeMemoryPage, CodeNoteChange,
+    CodeNoteChoice, CodeNoteContent, CodeNoteLine, CodeNoteRow, CodeNoteStepView, CodeNoteUndo,
+    CodeNoteView, ContextDecision, DeletableCodeNotes, FetchComponentFlag, FetchDecision,
+    McpTokenResolver, MemoryDisplayEntry, PausedTurns, PendingFetchCall, PhaseKind,
+    PlanRevisionCheck, PlanRevisionStep, PlanWorkerPrompt, PullRequestProposalOutcome,
+    ResumeDecisionOptions, RoundBudgetDecision, RoundBudgetPause, TurnPhase, TurnProgress,
+    TurnSink, UnreadableCodeNote, load_pull_request_proposal,
 };
 pub use chat_commands::{
     ChatCommandRun, ChatCommandState, Playable, STORED_OUTPUT_CHARS, playable, runs_for_turn,
@@ -131,8 +132,8 @@ pub use clarification::{
 };
 pub use code_notes::{
     CodeNote, CodeNoteStore, NewNote, NoteCheck, NoteError, NotePlace, NoteRefusal, NoteRepository,
-    NoteResult, NoteStep, OpenRepositories, PlaceProtection, PlaceState, ProtectionRules,
-    StoredNote, UndoOutcome, check_place,
+    NoteResult, NoteStep, NoteTexts, OpenRepositories, PlaceProtection, PlaceState,
+    ProtectionRules, SeenNote, StoredNote, UndoOutcome, check_place,
 };
 pub use command_policy::{
     ApprovalCause, CommandClassification, CommandPolicy, CommandRisk, PROJECT_MANIFESTS,

@@ -581,6 +581,10 @@
               <span class="settings-nav-icon skill-icon" aria-hidden="true"></span>
               <span>Skills</span>
             </button>
+            <button class="settings-nav-item" type="button" data-settings-page="memory">
+              <span class="settings-nav-icon memory-icon" aria-hidden="true"></span>
+              <span>Memory</span>
+            </button>
             <button class="settings-nav-item active" type="button" data-settings-page="providers">
               <span class="settings-nav-icon provider-icon" aria-hidden="true"></span>
               <span>Providers</span>
@@ -1158,6 +1162,53 @@
             </p>
             <div id="popular-skill-list" class="settings-list-card">
               <div class="provider-empty-row">Loading skills…</div>
+            </div>
+          </section>
+        </section>
+
+        <section id="settings-page-memory" class="settings-page" data-page="memory">
+          <h2 id="memory-page-title" class="settings-page-title" tabindex="-1">Memory</h2>
+          <section class="settings-section memory-switch">
+            <label class="field-checkbox">
+              <input
+                id="code-memory-input"
+                type="checkbox"
+                aria-describedby="code-memory-hint code-memory-locked"
+                disabled
+              />
+              <span>Memory</span>
+            </label>
+            <p id="code-memory-hint" class="settings-page-hint">
+              Damaian saves notes about how your code works and uses them later. The notes stay on
+              this computer; the ones it uses are sent to your model provider with your request.
+            </p>
+            <p id="code-memory-locked" class="skills-off-note" hidden></p>
+          </section>
+          <section class="settings-section">
+            <div class="section-heading">
+              <h3>How the code works</h3>
+              <button id="memory-delete-all-btn" class="btn-danger" type="button" hidden>
+                Delete all for this project…
+              </button>
+            </div>
+            <div id="memory-note-list" class="settings-list-card">
+              <div class="provider-empty-row">Loading…</div>
+            </div>
+            <button id="memory-show-all-btn" class="btn-quiet" type="button" hidden></button>
+            <p id="memory-withheld-note" class="settings-page-hint" hidden></p>
+          </section>
+          <section id="memory-unreadable" class="settings-section" hidden>
+            <h3>Files Damaian cannot read</h3>
+            <p class="settings-page-hint">
+              Damaian does not use these files and does not change them. They can belong to any
+              project.
+            </p>
+            <div id="memory-unreadable-list" class="settings-list-card"></div>
+          </section>
+          <section class="settings-section">
+            <h3>Things you confirmed</h3>
+            <div id="memory-entry-list" class="settings-list-card">
+              <div class="provider-empty-row">Loading…</div>
             </div>
           </section>
         </section>

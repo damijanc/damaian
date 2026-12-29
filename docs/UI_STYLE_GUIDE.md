@@ -570,6 +570,19 @@ answer, every other line after it. **View** opens `.memory-note-dialog`, a nativ
 `<dialog>` with `showModal()`: the browser holds the focus, closes it with Escape and
 gives the focus back. A toast would be hidden behind it, so an error is written inside.
 
+**Settings › Memory** (spec 124) lists notes and confirmed sentences as
+`.settings-row.memory-entry`. Titles wrap. The first 20 notes are drawn, and a button
+shows the rest, so the second list stays within reach. After an action the focus returns
+to the same button, or to the row that took its place.
+
+- **Editing** happens in `.memory-editor`, a form in the same native `<dialog>`. Only its
+  fields scroll. A refusal names the field, marks it with `aria-invalid` and moves the
+  focus to it. What the user typed stays. The first **Cancel** or Escape with unsaved
+  changes says so, and the second one leaves.
+- **Deleting for good** uses `confirmDialog` with `cautious: true`, which puts the focus on
+  **Cancel**. The question gives the number and says what else is affected.
+- **Escape** in a dialog closes the dialog only, never Settings behind it.
+
 ### Hook review
 
 Spec 32 lets a repository ship a hook. It does not run until the user approves

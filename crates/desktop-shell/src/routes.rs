@@ -82,6 +82,13 @@ pub(crate) enum Route {
     CodeNote,
     CodeNoteUndo,
     CodeNoteResolve,
+    CodeNoteEdit,
+    CodeNoteDelete,
+    CodeNoteDeleteAll,
+    CodeNoteReveal,
+    MemoryPage,
+    MemoryEntryEdit,
+    MemoryEntryDelete,
     Findings,
     FindingStatus,
     FindingsRepair,
@@ -294,6 +301,17 @@ pub(crate) const ROUTES: &[(&str, &str, Route)] = &[
     ("GET", "/api/code-notes", Route::CodeNote),
     ("POST", "/api/code-notes/undo", Route::CodeNoteUndo),
     ("POST", "/api/code-notes/resolve", Route::CodeNoteResolve),
+    ("POST", "/api/code-notes/edit", Route::CodeNoteEdit),
+    ("POST", "/api/code-notes/delete", Route::CodeNoteDelete),
+    (
+        "POST",
+        "/api/code-notes/delete-all",
+        Route::CodeNoteDeleteAll,
+    ),
+    ("POST", "/api/code-notes/reveal", Route::CodeNoteReveal),
+    ("GET", "/api/memory", Route::MemoryPage),
+    ("POST", "/api/memory/edit", Route::MemoryEntryEdit),
+    ("POST", "/api/memory/delete", Route::MemoryEntryDelete),
     ("GET", "/api/findings", Route::Findings),
     ("POST", "/api/finding-status", Route::FindingStatus),
     ("POST", "/api/findings-repair", Route::FindingsRepair),
@@ -584,6 +602,13 @@ impl Route {
             | Route::CodeNote
             | Route::CodeNoteUndo
             | Route::CodeNoteResolve
+            | Route::CodeNoteEdit
+            | Route::CodeNoteDelete
+            | Route::CodeNoteDeleteAll
+            | Route::CodeNoteReveal
+            | Route::MemoryPage
+            | Route::MemoryEntryEdit
+            | Route::MemoryEntryDelete
             | Route::Findings
             | Route::FindingStatus
             // Builds a repair prompt; the repair itself is an ask.

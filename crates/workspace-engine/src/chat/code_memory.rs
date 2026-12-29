@@ -250,7 +250,7 @@ fn line_range(value: &serde_json::Value) -> Option<LineRange> {
 /// The notes one request may use. It holds the open repositories, which can
 /// change, so it is made anew for each request.
 pub(super) struct NotesHere {
-    store: CodeNoteStore,
+    pub(super) store: CodeNoteStore,
     pub(super) repositories: OpenRepositories,
     root: PathBuf,
     ignore_patterns: Vec<String>,
@@ -264,7 +264,7 @@ pub(super) struct UsableNote {
 }
 
 impl NotesHere {
-    fn withholds(&self, note: &CodeNote) -> bool {
+    pub(super) fn withholds(&self, note: &CodeNote) -> bool {
         let rules = self.rules();
         self.repositories.withholds(note, &rules)
     }
@@ -278,7 +278,7 @@ impl NotesHere {
 
     /// `None` for a note of another project, one that is withheld and one whose
     /// file cannot be read. The model learns of none of them.
-    fn usable(&self, stored: StoredNote) -> Option<UsableNote> {
+    pub(super) fn usable(&self, stored: StoredNote) -> Option<UsableNote> {
         let StoredNote::Readable {
             note,
             edited_by_user,
@@ -301,7 +301,7 @@ impl NotesHere {
             .ok_or_else(|| NO_SUCH_NOTE.to_string())
     }
 
-    fn list(&self) -> Answer<Vec<UsableNote>> {
+    pub(super) fn list(&self) -> Answer<Vec<UsableNote>> {
         let stored = self.store.list().map_err(|error| error.to_string())?;
         Ok(stored
             .into_iter()
@@ -541,13 +541,18 @@ fn render_index(
     Some(index)
 }
 
-fn index_line(note: &CodeNote, open: &OpenRepositories, now_ms: u128, deadline: Instant) -> String {
+/// How long ago a note was last checked.
+pub(super) fn age(note: &CodeNote, now_ms: u128) -> String {
     const DAY_MS: u128 = 24 * 60 * 60 * 1000;
-    let age = match now_ms.saturating_sub(note.checked_at_ms) / DAY_MS {
+    match now_ms.saturating_sub(note.checked_at_ms) / DAY_MS {
         0 => "less than a day old".to_string(),
         1 => "1 day old".to_string(),
         days => format!("{days} days old"),
-    };
+    }
+}
+
+fn index_line(note: &CodeNote, open: &OpenRepositories, now_ms: u128, deadline: Instant) -> String {
+    let age = age(note, now_ms);
     let names: Vec<&str> = repositories(&note.steps)
         .into_iter()
         .map(|repository| repository.name.as_str())
@@ -568,7 +573,7 @@ fn index_line(note: &CodeNote, open: &OpenRepositories, now_ms: u128, deadline: 
 
 /// Such as "1 of 4 steps changed". Whatever was not looked at is named too, so
 /// silence never reads as unchanged.
-fn describe_states(states: &[PlaceState]) -> String {
+pub(super) fn describe_states(states: &[PlaceState]) -> String {
     let count = |wanted: fn(&PlaceState) -> bool| states.iter().filter(|s| wanted(s)).count();
     let not_yet = count(|state| matches!(state, PlaceState::NotCheckedYet));
     if not_yet == states.len() {
@@ -597,7 +602,7 @@ fn describe_states(states: &[PlaceState]) -> String {
     }
 }
 
-fn has_changed(state: &PlaceState) -> bool {
+pub(super) fn has_changed(state: &PlaceState) -> bool {
     matches!(state, PlaceState::Changed | PlaceState::Missing)
 }
 
@@ -710,10 +715,20 @@ impl ChatOrchestrator {
     }
 
     pub(super) fn notes_here(&self, repository_root: &Path, session_id: &str) -> Result<NotesHere> {
+        let restriction = self.session_store.context_restriction(session_id)?;
+        self.notes_in(repository_root, restriction)
+    }
+
+    /// `restriction` holds the paths a session is restricted to. `None` is the
+    /// whole project, as in Settings.
+    pub(super) fn notes_in(
+        &self,
+        repository_root: &Path,
+        restriction: Option<Vec<String>>,
+    ) -> Result<NotesHere> {
         let index = crate::index_cache::IndexCache::get_or_build(&self.indexer, repository_root)?;
         let (map, _) = RepositoryMapStore::new(&self.config.data_dir, self.audit_log.clone())
             .load_or_build(&index, self.validation_orchestrator.command_policy())?;
-        let restriction = self.session_store.context_restriction(session_id)?;
         Ok(NotesHere {
             store: self.code_note_store(),
             repositories: OpenRepositories::resolve(repository_root, &map, &self.git)?,

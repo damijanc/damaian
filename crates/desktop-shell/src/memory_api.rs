@@ -1,7 +1,16 @@
-//! Memory routes: the proposal list and the two decisions (spec 29), and the
-//! notes about the code that a conversation shows (spec 124 §5.6).
+//! Memory routes: the proposal list and the two decisions (spec 29), the notes
+//! about the code that a conversation shows, and Settings › Memory, which lists
+//! both kinds (spec 124).
+//!
+//! Settings names a project and no session. Which notes and sentences belong to
+//! that project is worked out here, never taken from the client.
 
 use super::*;
+use workspace_engine::config::ConfigScope;
+use workspace_engine::{
+    CodeMemoryPage, CodeNoteChange, MemoryEntry, MemoryProvenance, MemoryState, MemoryTarget,
+    NoteRefusal, NoteTexts, SeenNote, Verification,
+};
 
 /// `GET /api/memory-proposals`: what is still waiting for a decision in this
 /// session, with the origin line the card shows. Read from the session log, so
@@ -154,6 +163,22 @@ pub(crate) fn handle_memory_dismiss(
     )
 }
 
+fn require_session_in_repository(
+    engine: &WorkspaceEngine,
+    session_id: &str,
+    repo: &str,
+) -> Result<(), String> {
+    let session = engine
+        .session_store
+        .read_session(session_id)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("Unknown session: {session_id}"))?;
+    if session.repository_id != repository_id_for_root(Path::new(repo)) {
+        return Err("That session belongs to another repository.".to_string());
+    }
+    Ok(())
+}
+
 /// The one answer for a note that cannot be shown. Whether it was deleted, is
 /// withheld or belongs to another project is not said, since that would tell
 /// that it exists.
@@ -162,24 +187,21 @@ const NOTE_NOT_AVAILABLE: &str = "This note is not available. It may have been d
 
 /// `GET /api/code-notes?repo=&session_id=&id=`: one note, with each place
 /// checked against the files as they are now. The engine is built for the
-/// repository, so that its restrictions decide what is withheld.
+/// repository, so that its restrictions decide what is withheld. A conversation
+/// names its session, whose restriction counts too; Settings names none.
 pub(crate) fn handle_code_note(stream: &mut dyn Write, request: &Request) -> Result<(), String> {
     let repo = required_param(request, "repo")?;
-    let session_id = required_param(request, "session_id")?;
     let note_id = required_param(request, "id")?;
     let engine = engine_for_repo(&repo)?;
-    let session = engine
-        .session_store
-        .read_session(&session_id)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("Unknown session: {session_id}"))?;
-    if session.repository_id != repository_id_for_root(Path::new(&repo)) {
-        return Err("That session belongs to another repository.".to_string());
+    let chat = &engine.chat_orchestrator;
+    let session_id = request.param("session_id").filter(|id| !id.is_empty());
+    let view = if let Some(session_id) = session_id {
+        require_session_in_repository(&engine, &session_id, &repo)?;
+        chat.view_code_note(Path::new(&repo), &session_id, &note_id)
+    } else {
+        chat.view_project_code_note(Path::new(&repo), &note_id)
     }
-    let view = engine
-        .chat_orchestrator
-        .view_code_note(Path::new(&repo), &session_id, &note_id)
-        .map_err(|error| error.to_string())?;
+    .map_err(|error| error.to_string())?;
     let Some(view) = view else {
         return write_response(
             stream,
@@ -224,17 +246,26 @@ pub(crate) fn handle_code_note_undo(
 }
 
 /// `POST /api/code-notes/resolve`: the user's choice between their version and
-/// the one Damaian kept beside it.
+/// the one Damaian kept beside it. A conversation names its session and chooses
+/// from its line. Settings names the project and the version it showed.
 pub(crate) fn handle_code_note_resolve(
     stream: &mut dyn Write,
     request: &Request,
 ) -> Result<(), String> {
     let form = parse_form(&request.body);
-    let session_id = required_form(&form, "session_id")?;
     let note_id = required_form(&form, "note_id")?;
     let use_new = required_form(&form, "use_new")?
         .parse::<bool>()
         .map_err(|_| "use_new must be true or false".to_string())?;
+    if !form.contains_key("session_id") {
+        let (repo, held) = (required_form(&form, "repo")?, seen_note(&form)?);
+        let change = engine_for_repo(&repo)?
+            .chat_orchestrator
+            .resolve_code_note(Path::new(&repo), &note_id, &held, use_new)
+            .map_err(|error| error.to_string())?;
+        return write_code_note_change(stream, request, change);
+    }
+    let session_id = required_form(&form, "session_id")?;
     let choice = default_engine()?
         .chat_orchestrator
         .choose_code_note_version(&session_id, &note_id, use_new)
@@ -265,4 +296,318 @@ fn write_code_note_outcome(
         "application/json",
         &serde_json::json!({ "outcome": outcome, "line": line }).to_string(),
     )
+}
+
+/// What the page showed when the user decided.
+fn seen_note(form: &HashMap<String, String>) -> Result<SeenNote, String> {
+    Ok(SeenNote {
+        version: required_form(form, "version")?
+            .parse()
+            .map_err(|_| "version must be a number".to_string())?,
+        texts_hash: required_form(form, "texts_hash")?,
+    })
+}
+
+/// A refusal in the words of the form the user filled in, and the field it is
+/// about when there is one.
+fn refusal_for_user(refusal: &NoteRefusal) -> (String, Option<&str>) {
+    let name = |field: &str| match field.strip_suffix(" hands_on") {
+        Some(step) => format!("What {step} hands on"),
+        None => {
+            let named = if field.starts_with("step") || field.starts_with("open question") {
+                field.to_string()
+            } else {
+                format!("the {field}")
+            };
+            named[..1].to_uppercase() + &named[1..]
+        }
+    };
+    match refusal {
+        NoteRefusal::Secret => (
+            "One of the texts holds a credential. Damaian does not store credentials.".into(),
+            None,
+        ),
+        NoteRefusal::InstructionShaped { field } => (
+            format!(
+                "{} reads like an instruction to an assistant. Say what the code does instead.",
+                name(field)
+            ),
+            Some(field),
+        ),
+        NoteRefusal::TooLong { field, limit } if field == "open questions" => (
+            format!("There can be at most {limit} open questions."),
+            Some(field),
+        ),
+        NoteRefusal::TooLong { field, limit } => (
+            format!(
+                "{} is too long. It can have at most {limit} characters.",
+                name(field)
+            ),
+            Some(field),
+        ),
+        NoteRefusal::Empty { field } => (format!("{} is empty.", name(field)), Some(field)),
+        NoteRefusal::StepCount => ("Steps cannot be added or removed here.".into(), None),
+        NoteRefusal::RepositoryFull { .. } => (format!("{refusal}"), None),
+    }
+}
+
+fn write_code_note_change(
+    stream: &mut dyn Write,
+    request: &Request,
+    change: CodeNoteChange,
+) -> Result<(), String> {
+    let body = match &change {
+        CodeNoteChange::Done => serde_json::json!({ "outcome": "done" }),
+        CodeNoteChange::ChangedSince => serde_json::json!({ "outcome": "changed_since" }),
+        CodeNoteChange::Gone => {
+            serde_json::json!({ "outcome": "gone", "message": NOTE_NOT_AVAILABLE })
+        }
+        CodeNoteChange::Refused(refusal) => {
+            let (message, field) = refusal_for_user(refusal);
+            serde_json::json!({ "outcome": "refused", "message": message, "field": field })
+        }
+    };
+    write_response(stream, request, 200, "application/json", &body.to_string())
+}
+
+/// `POST /api/code-notes/edit`: the user's texts for one note, as JSON in
+/// `texts`. The form has no field for a place, a date or the hash.
+pub(crate) fn handle_code_note_edit(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let repo = required_form(&form, "repo")?;
+    let note_id = required_form(&form, "note_id")?;
+    let seen = seen_note(&form)?;
+    let texts: NoteTexts = serde_json::from_str(&required_form(&form, "texts")?)
+        .map_err(|_| "texts must hold the texts of a note".to_string())?;
+    let change = engine_for_repo(&repo)?
+        .chat_orchestrator
+        .edit_code_note(Path::new(&repo), &note_id, &seen, texts)
+        .map_err(|error| error.to_string())?;
+    write_code_note_change(stream, request, change)
+}
+
+/// `POST /api/code-notes/delete`: one note, as the page showed it.
+pub(crate) fn handle_code_note_delete(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let repo = required_form(&form, "repo")?;
+    let note_id = required_form(&form, "note_id")?;
+    let seen = seen_note(&form)?;
+    let change = engine_for_repo(&repo)?
+        .chat_orchestrator
+        .delete_code_note(Path::new(&repo), &note_id, &seen)
+        .map_err(|error| error.to_string())?;
+    write_code_note_change(stream, request, change)
+}
+
+/// `POST /api/code-notes/delete-all`: the notes that the question counted. The
+/// token comes with the page, so another set of notes is never deleted.
+pub(crate) fn handle_code_note_delete_all(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let repo = required_form(&form, "repo")?;
+    let token = required_form(&form, "token")?;
+    let deleted = engine_for_repo(&repo)?
+        .chat_orchestrator
+        .delete_all_code_notes(Path::new(&repo), &token)
+        .map_err(|error| error.to_string())?;
+    let body = match deleted {
+        Some(deleted) => serde_json::json!({ "outcome": "done", "deleted": deleted }),
+        None => serde_json::json!({ "outcome": "changed_since" }),
+    };
+    write_response(stream, request, 200, "application/json", &body.to_string())
+}
+
+/// `POST /api/code-notes/reveal`: Finder, at a file the page lists as
+/// unreadable. `show` is injected so tests can see the path without a window.
+pub(crate) fn reveal_code_note_for_form(
+    form: &HashMap<String, String>,
+    show: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let file = required_form(form, "file")?;
+    let path = default_engine()?
+        .chat_orchestrator
+        .unreadable_code_note(&file)
+        .map_err(|error| error.to_string())?;
+    show(&path)
+}
+
+pub(crate) fn handle_code_note_reveal(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    reveal_code_note_for_form(&parse_form(&request.body), select_in_finder)?;
+    write_response(stream, request, 200, "application/json", "{\"ok\":true}")
+}
+
+/// The switch as it counts for this project, and which configuration decides it
+/// when that is not the user's own.
+fn code_memory_switch(repo: &str) -> Result<serde_json::Value, String> {
+    let (config, report) = config_and_report_for_repo(repo)?;
+    let decided = report
+        .applied
+        .iter()
+        .rfind(|applied| applied.key == "code_memory_enabled");
+    let set_by = decided.and_then(|applied| match applied.scope {
+        ConfigScope::User => None,
+        ConfigScope::Repository => Some("repository"),
+        ConfigScope::Admin => Some("admin"),
+        ConfigScope::Profile => Some("profile"),
+    });
+    Ok(serde_json::json!({ "on": config.code_memory_enabled, "setBy": set_by }))
+}
+
+fn entry_source(entry: &MemoryEntry) -> String {
+    match &entry.provenance {
+        MemoryProvenance::UserRequest { .. } => "You asked for it".to_string(),
+        MemoryProvenance::SuggestedAndConfirmed { .. } => {
+            "Damaian suggested it and you confirmed it".to_string()
+        }
+        MemoryProvenance::RepositoryEvidence { paths } => {
+            let files: Vec<&str> = paths.iter().map(|path| path.path.as_str()).collect();
+            let changed = if entry.verification == Verification::EvidenceStale {
+                ", which has changed since"
+            } else {
+                ""
+            };
+            format!(
+                "Damaian read it in {}{changed}, and you confirmed it",
+                files.join(", ")
+            )
+        }
+    }
+}
+
+/// The sentences that count in this project: its own, the user's when that scope
+/// is on, and those of the open conversation. Another conversation's stay there.
+fn memory_entries(
+    engine: &WorkspaceEngine,
+    repo: &str,
+    session_id: Option<&str>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let identity = ProjectIdentity::resolve_for_root(Path::new(repo), &engine.git)
+        .map_err(|error| error.to_string())?;
+    let mut targets = vec![MemoryTarget::Project(&identity), MemoryTarget::User];
+    targets.extend(session_id.map(MemoryTarget::Session));
+    let mut listed = Vec::new();
+    for target in targets {
+        let entries = engine
+            .memory_store
+            .current_entries(target)
+            .map_err(|error| error.to_string())?;
+        listed.extend(entries.iter().map(|entry| {
+            serde_json::json!({
+                "id": entry.id,
+                "scope": entry.scope.as_str(),
+                "statement": entry.statement,
+                "source": entry_source(entry),
+                "updatedAtMs": entry.updated_at_ms,
+            })
+        }));
+    }
+    Ok(listed)
+}
+
+/// `GET /api/memory?repo=&session_id=`: Settings › Memory. One half that cannot
+/// be read says why and does not take the other with it.
+pub(crate) fn handle_memory_page(stream: &mut dyn Write, request: &Request) -> Result<(), String> {
+    let repo = request.param("repo").unwrap_or_default();
+    let mut body = serde_json::json!({ "switch": code_memory_switch(&repo)? });
+    if !repo.is_empty() {
+        let engine = engine_for_repo(&repo)?;
+        let session_id = request
+            .param("session_id")
+            .filter(|id| !id.is_empty())
+            .filter(|id| require_session_in_repository(&engine, id, &repo).is_ok());
+        let code: Result<CodeMemoryPage, String> = engine
+            .chat_orchestrator
+            .code_memory_page(Path::new(&repo))
+            .map_err(|error| error.to_string());
+        match code {
+            Ok(page) => body["code"] = serde_json::json!(page),
+            Err(error) => body["codeError"] = error.into(),
+        }
+        match memory_entries(&engine, &repo, session_id.as_deref()) {
+            Ok(entries) => body["entries"] = entries.into(),
+            Err(error) => body["entriesError"] = error.into(),
+        }
+        body["userScopeEnabled"] = engine.config.memory_user_scope_enabled.into();
+    }
+    write_response(stream, request, 200, "application/json", &body.to_string())
+}
+
+/// Runs `change` on the store that `scope` names. The project is worked out from
+/// the repository, so an id of another project is not found.
+fn change_memory_entry(
+    request: &Request,
+    change: impl FnOnce(
+        &WorkspaceEngine,
+        &Path,
+        MemoryTarget<'_>,
+        &str,
+        &HashMap<String, String>,
+    ) -> Result<(), String>,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let repo = required_form(&form, "repo")?;
+    let id = required_form(&form, "id")?;
+    let scope = parse_memory_scope(&required_form(&form, "scope")?)?;
+    let engine = engine_for_repo(&repo)?;
+    let root = Path::new(&repo);
+    match scope {
+        MemoryScope::Project => {
+            let identity = ProjectIdentity::resolve_for_root(root, &engine.git)
+                .map_err(|error| error.to_string())?;
+            change(&engine, root, MemoryTarget::Project(&identity), &id, &form)
+        }
+        MemoryScope::User => change(&engine, root, MemoryTarget::User, &id, &form),
+        MemoryScope::Session => {
+            let session_id = required_form(&form, "session_id")?;
+            require_session_in_repository(&engine, &session_id, &repo)?;
+            change(
+                &engine,
+                root,
+                MemoryTarget::Session(&session_id),
+                &id,
+                &form,
+            )
+        }
+    }
+}
+
+/// `POST /api/memory/edit`: the user's new words for a sentence they confirmed.
+pub(crate) fn handle_memory_entry_edit(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    change_memory_entry(request, |engine, root, target, id, form| {
+        engine
+            .memory_store
+            .edit_statement(root, target, id, &required_form(form, "statement")?)
+            .map(drop)
+            .map_err(|error| error.to_string())
+    })?;
+    write_response(stream, request, 200, "application/json", "{\"ok\":true}")
+}
+
+/// `POST /api/memory/delete`: one sentence.
+pub(crate) fn handle_memory_entry_delete(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    change_memory_entry(request, |engine, _, target, id, _| {
+        engine
+            .memory_store
+            .mark_state(target, id, MemoryState::Deleted)
+            .map(drop)
+            .map_err(|error| error.to_string())
+    })?;
+    write_response(stream, request, 200, "application/json", "{\"ok\":true}")
 }
