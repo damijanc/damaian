@@ -48,7 +48,8 @@ API keys under your control.
 - **Hooks** run your own programs at fixed points in a session, to block an
   action or ask you first: "never touch `migrations/`".
 - **Memory** keeps short facts you confirmed about a project, so you don't
-  explain them again in every session.
+  explain them again in every session. It also keeps notes about how your code
+  works, which Damaian saves by itself and checks before using them.
 - **MCP servers** give the assistant more tools. The other way round, an editor
   or another assistant can read your repository through Damaian, read-only and
   with secrets redacted.

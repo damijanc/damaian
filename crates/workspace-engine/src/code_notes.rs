@@ -38,9 +38,6 @@ pub const NOTE_SUMMARY_MAX_CHARS: usize = 500;
 pub const NOTE_STEP_MAX_CHARS: usize = 300;
 pub const NOTE_MAX_STEPS: usize = 20;
 pub const NOTE_MAX_OPEN_QUESTIONS: usize = 5;
-/// Whether users have notes about the code. On since a saved one can be seen and
-/// undone (spec 124 Task 5); the user's switch is `code_memory_enabled`.
-pub(crate) const CODE_MEMORY_RELEASED: bool = true;
 /// The most lines one place may name.
 pub const NOTE_PLACE_MAX_LINES: usize = 40;
 pub const NOTES_PER_REPOSITORY: usize = 200;
@@ -1978,9 +1975,22 @@ fn lines_hash(lines: &[&str]) -> String {
     sha256(lines.join("\n"))
 }
 
+/// Whether the last check found one of its places restricted or ignored.
+pub(crate) fn has_protected_place(note: &CodeNote) -> bool {
+    note.steps.iter().any(|step| {
+        matches!(
+            step.place,
+            NotePlace::Lines {
+                protected: true,
+                ..
+            }
+        )
+    })
+}
+
 /// Whether anything changed. One place can be found more than once, in different
 /// clones, and is protected when any of them is.
-fn set_protection(note: &mut CodeNote, found: &[PlaceProtection]) -> bool {
+pub(crate) fn set_protection(note: &mut CodeNote, found: &[PlaceProtection]) -> bool {
     let mut changed = false;
     for step in &mut note.steps {
         let NotePlace::Lines {

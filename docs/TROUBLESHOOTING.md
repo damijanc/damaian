@@ -67,6 +67,8 @@ coding agents are in [AGENTS.md](../AGENTS.md).
 | A setting will not stick, or a repository config key has no effect | [Configuration layers](#configuration-layers), [Why a rule is in force](#why-a-rule-is-in-force) |
 | Memory will not save, a project's memory is missing (including a shallow clone), or the store was refused | [Memory](#memory) |
 | A memory was or was not recalled, is marked "may be out of date", or disappeared from recall | [Memory](#memory) |
+| Damaian did not remember how the code works, a note is not shown, or a note file cannot be read | [Notes about how the code works](#notes-about-how-the-code-works) |
+| A sentence I deleted or edited in Settings is still in a file | [The old text of a sentence is still on disk](#the-old-text-of-a-sentence-is-still-on-disk) |
 | A permission profile key has no effect | [A permission profile key had no effect](#a-permission-profile-key-had-no-effect) |
 | A file read or search result was cut short | [A file read or search result was truncated](#a-file-read-or-search-result-was-truncated) |
 | A page the agent tried to read was not fetched, or a fetch approval did not appear after a reload | [A fetch was refused](#a-fetch-was-refused) |
@@ -206,6 +208,9 @@ isolated tree — that is the intended way to test without touching real data.
 | `memory/schema.conf` | The memory store's own schema version (`schema_version=1`), separate from the data-directory marker | `MemoryStore` ([memory.rs](../crates/workspace-engine/src/memory.rs)) |
 | `memory/project/<project-key>.jsonl` | Append-only project memory, one record per line. **Not safe to share** | `MemoryStore` ([memory.rs](../crates/workspace-engine/src/memory.rs)) |
 | `memory/user.jsonl` | User-scope memory, present only after the scope is enabled. **Not safe to share** | `MemoryStore` ([memory.rs](../crates/workspace-engine/src/memory.rs)) |
+| `memory/notes/<note-id>.md` | A note about how the code works. **Not safe to share** | `CodeNoteStore` ([code_notes.rs](../crates/workspace-engine/src/code_notes.rs)) |
+| `memory/notes/versions/<note-id>/<n>.md` | Up to five earlier versions of a note, for **Undo** | `CodeNoteStore` ([code_notes.rs](../crates/workspace-engine/src/code_notes.rs)) |
+| `memory/notes/held/<note-id>.md` | Damaian's newer version of a note you edited, until you choose | `CodeNoteStore` ([code_notes.rs](../crates/workspace-engine/src/code_notes.rs)) |
 | `patches/pending/` | Proposed patches awaiting approval | `PatchStore::save` ([edit.rs](../crates/workspace-engine/src/edit.rs)) |
 | `patches/rejected/` | Rejected patches, kept for inspection | `PatchStore::mark_rejected` ([edit.rs](../crates/workspace-engine/src/edit.rs)) |
 | `rollback/<patch-id>/` | Pre-edit file copies backing patch rollback, **unredacted** | `PatchEngine::apply_patch` ([patch_engine.rs](../crates/workspace-engine/src/patch_engine.rs)) |
@@ -394,6 +399,9 @@ Either way the repository's own file is left exactly as it is.
 
 ### Memory
 
+This section is about the sentences you confirmed. The notes that Damaian saves by
+itself have [their own section](#notes-about-how-the-code-works).
+
 Memory is a small, local, append-only store of confirmed one-sentence facts. It
 lives under `<data dir>/memory/`, and the directory and its `project/`
 subdirectory are mode `0700`.
@@ -415,16 +423,16 @@ that does not parse is skipped and the count is recorded in the
 because the record's intent is unreadable. That is how a corrupted delete record
 brings the entry it deleted back as active. Re-appending a complete record with
 the same `id` and the intended `state` restores the decision, since replay is
-last-wins. To see the current project entries:
+last-wins. **Settings › Memory** lists the current entries under **Things you
+confirmed**. To see those of all projects at once:
 
 ```bash
-jq -r 'select(.state=="active") | "\(.category)\t\(.created_at_ms)\t\(.statement)"' \
-  "$DATA_DIR"/memory/project/*.jsonl | sort -t $'\t' -k2
+jq -rs 'reduce .[] as $e ({}; .[$e.id] = $e) | .[] | select(.state=="active") | "\(.category)\t\(.statement)"' "$DATA_DIR"/memory/project/*.jsonl
 ```
 
-The fields are the entry `id`, `scope`, `project_key`, `session_id`, `category`,
+The fields are the entry `id`, `scope`, `projectKey`, `sessionId`, `category`,
 `statement`, `provenance`, `verification`, `sensitivity`, `state`,
-`created_at_ms`, `updated_at_ms`, `supersedes` and `expiry`. `provenance` is
+`createdAtMs`, `updatedAtMs`, `supersedes` and `expiry`. `provenance` is
 one of `userRequest`, `suggestedAndConfirmed` or `repositoryEvidence`; there is
 no provenance for an unconfirmed model inference, so one cannot be stored.
 
@@ -533,10 +541,8 @@ events, so a missed watcher event cannot leave a stale entry looking current. A
 stale entry is still recalled, with *may be out of date — that file has changed
 since* in the text the model reads and a **stale** count on the panel's Memory
 line. If the fact is still true, nothing needs doing; if it is not, remove it
-from the turn in the pre-send review and delete or replace the entry. Editing
-and deleting entries from the app arrive with the memory management view; until
-then, append a record with the same `id` and `"state":"deleted"` to the project
-file, as described under *Read one* above.
+from the turn in the pre-send review, and edit or delete the entry in
+**Settings › Memory**.
 
 **Withdrawn, not stale.** An evidence path that becomes protected or ignored is
 a different event: you told Damaian to stay out of that file, so a statement
@@ -566,6 +572,144 @@ statement in a retained audit line is the exposure this rule prevents.
 **Memory files are not safe to share.** They can name a machine, a path, a port
 or a personal preference, exactly like a session log. Do not attach them to a
 bug report or a shared diagnostic bundle.
+
+#### The old text of a sentence is still on disk
+
+When you delete or edit a sentence in **Settings › Memory**, Damaian stops using the
+old text. The text itself stays on your Mac, because the memory file only grows: the
+change is a new line, and the old lines stay above it.
+
+The old text can be in these places:
+
+| Place | When |
+|---|---|
+| `memory/project/<project-key>.jsonl` | The sentence was for a project |
+| `memory/user.jsonl` | The sentence was for all your projects |
+| `sessions/<session-id>.jsonl` | Always for the conversation where you confirmed it, and for a sentence that belonged to that conversation |
+| `audit/events.jsonl` | When the sentence names nothing personal and nothing about your Mac |
+
+To remove it:
+
+1. Quit Damaian.
+2. Find the files, with some words of the old sentence in place of `old words`:
+
+   ```bash
+   grep -rlF "old words" "$DATA_DIR"/memory "$DATA_DIR"/sessions "$DATA_DIR"/audit
+   ```
+
+3. For a memory file, open it in a text editor and find the line with the old text. Note
+   its `"id"`.
+4. If you **deleted** the sentence, delete **every** line with that `id`. The last line is
+   the one that says the sentence is deleted. If you remove only that one, the sentence
+   is back.
+5. If you **edited** the sentence, delete the lines with that `id` that hold the old text.
+   Keep the last line: it holds the new text.
+6. For a session file, delete the conversation in Damaian. That removes its file.
+7. For the audit log, delete the lines that hold the old text in a text editor.
+
+Then start Damaian again.
+
+### Notes about how the code works
+
+These are the notes that Damaian saves by itself
+([User Guide](USER_GUIDE.md#notes-about-how-your-code-works)). They are not the
+sentences you confirmed, and not the
+[assistant's notes within a conversation](#notes-what-the-assistant-kept-and-why-a-later-turn-knows-something).
+
+**Where they are.** All projects share one folder, `memory/notes/` in the data
+directory. Each note is one text file:
+
+```text
+memory/notes/n_3f2a91c0.md                 the note
+memory/notes/versions/n_3f2a91c0/1.md      up to five earlier versions, for Undo
+memory/notes/held/n_3f2a91c0.md            Damaian's newer version beside one you edited
+```
+
+The part between the two `---` lines belongs to Damaian: dates, repositories, files,
+line numbers, and a hash of the lines. Below it is the text for you. It holds no code.
+The files can name your projects and files, so do not share them.
+
+**Remove a note completely.** Use **Delete** in **Settings › Memory**. It also removes the
+earlier versions and the one beside it. If you delete the file by hand, remove
+`versions/<note-id>/` and `held/<note-id>.md` too, since Damaian leaves them. The
+conversations that saved or used the note keep their lines and answers.
+
+#### Why did it not remember
+
+| Check | What it means |
+|---|---|
+| **Settings › Memory**, the switch | Off means that no note is saved or used. The page says when the opened folder, a profile or an administrator turned it off. |
+| **Settings › Memory**, *Memory is full* in the conversation | A repository can have 200 notes. Delete some to make room. |
+| Is the note in the list? | If not, Damaian did not save one. It saves a note only when it had to read several files, and at most three new ones for each task. |
+| The note is listed but was not used | Name its subject in your message, or ask Damaian to look in its memory. Notes that share words with your message come first. |
+| You pressed **Undo** | Damaian does not save the same again in that session. A new session can. |
+| You work in a worker | A worker uses notes and saves none. |
+| The model has no tool support | Damaian cannot save or open notes with such a model. |
+| You opened another folder | A note is shown when the folder holds at least one of its repositories. For files that are in no Git repository, the note depends on the folder's path: after you move or rename that folder, it is not found. |
+
+Damaian also refuses to save some notes. The conversation then shows *Attempted to save
+to memory* with the reason, for example that a file was not read in this session. When
+the text itself was refused, the audit log has the reason too, never the text:
+
+```bash
+jq -c 'select(.eventType=="code_note_refused")' "$DATA_DIR/audit/events.jsonl"
+```
+
+| `reason` | Why |
+|---|---|
+| `secret` | A text holds a detected credential. |
+| `instruction_shaped` | A text reads like an instruction to an assistant. |
+| `too_long`, `empty`, `step_count` | The note does not fit the limits. Damaian usually tries again with a shorter one. |
+| `repository_full` | The repository has 200 notes. |
+
+The other events are `code_note_created`, `code_note_updated`, `code_note_edited`,
+`code_note_undone`, `code_note_deleted`, `code_note_held`, `code_note_held_resolved` and
+`code_note_protection_changed`. They carry the note's id and counts.
+
+#### Notes that are not shown
+
+**Settings › Memory** can say *1 more note is not shown and not used, because it names a
+file that Damaian may not read.* At least one file in that note is now protected: it
+matches `restricted_patterns`, or a `.gitignore` or `ignore_patterns` excludes it.
+Damaian then leaves out the whole note, since its text came from that file. The note is
+kept, and comes back when the rule is gone.
+
+To see which files these are:
+
+```bash
+grep -rh -B5 '"protected": true' "$DATA_DIR"/memory/notes/*.md | grep '"path"' | sort -u
+```
+
+The paths start at the top of their repository. The list covers all projects. Then
+either narrow the rule, or delete the note's file by hand.
+
+A conversation that is limited to some paths also leaves out notes about other files.
+That holds in this conversation only, and Settings does not count it.
+
+A note can cover a repository that is not in the opened folder. For that one, Damaian
+uses the result of its last check. After you add or remove a rule, open the folder that
+holds all the repositories and look at **Settings › Memory** once. Damaian then checks
+again.
+
+#### Files Damaian cannot read
+
+**Settings › Memory** lists such files under **Files Damaian cannot read**, for all
+projects, since nobody can tell which project they belong to. Damaian does not use them
+and does not change them. Usually the file was edited by hand.
+
+| Reason on the page | What to do |
+|---|---|
+| *its head cannot be read* | The part between the `---` lines is damaged. |
+| *its title is missing* | The text must begin with `# ` and a title. |
+| *its steps are not numbered in order* | The headings must be `## 1`, `## 2` and so on. |
+| *its steps do not match its head* | A step was added or removed. Only the texts can be changed. |
+| *its name is not one Damaian gives*, *its name and its id differ* | The file was renamed or copied. Give it the name from `"id"` in the file, with `.md`. |
+| *it is a link*, *its folder is a link* | Damaian follows no links here. Put the file itself in the folder. |
+| *another version of Damaian wrote it* | Update Damaian. |
+| *it is not text*, *it is too large*, *it cannot be opened* | The file is not a note, or its permissions are wrong. |
+
+If you cannot repair it, press **Show in Finder** and delete it. For a note that has
+earlier versions, you can also copy the newest file from `versions/<note-id>/` over it.
 
 ### Secrets
 
@@ -1103,7 +1247,7 @@ Inside the manifest:
 | `limit` | The token limit categories divided, and where it came from — see [Declared and observed limits](#declared-and-observed-limits). |
 | `totalTokens` | Sum of the included items' estimated tokens. |
 | `categories` | One entry per category **in budget order**: `category`, `allocated` (after redistribution from earlier categories, plus anything the end-of-pass backfill gave its dropped items), `used`, `items`, `truncated`, `estimated`. `estimated` is always `true` for assembly: the figure is the estimator's, never a provider measurement. |
-| `included` | One entry per item: `category`, `kind`, `path`, `lineRange`, `tokens`, `rootPath`, `provenance`. `kind` is the source label the prompt header shows (`explicit_file`, `retrieved_file`, `agent_instruction`, `project_rule`, `hook_context`, `repository_map`, `symbols`, `plan_state`, `memory`); your own message is listed as `user_prompt` with no path. `category` is the budget bucket, which is not always the same thing: a search hit is `kind: retrieved_file` but `category: search_results`. The entry records where the item came from and how big it was, never its text. |
+| `included` | One entry per item: `category`, `kind`, `path`, `lineRange`, `tokens`, `rootPath`, `provenance`. `kind` is the source label the prompt header shows (`explicit_file`, `retrieved_file`, `agent_instruction`, `project_rule`, `hook_context`, `repository_map`, `symbols`, `plan_state`, `code_note_index`, `memory`); your own message is listed as `user_prompt` with no path. `category` is the budget bucket, which is not always the same thing: a search hit is `kind: retrieved_file` but `category: search_results`. The entry records where the item came from and how big it was, never its text. |
 | `excluded` | One entry per item left out or shortened: `reason`, `path`, `lineRange`, `category`, `detail`. |
 | `conversationSummary` | The #55 summary this turn sent, when it has one: `tokens`, `messages`, `throughSeq`, `factsOnly`. It is not an `included` item because it travels inside `Recent conversation:`; `null` when there is no summary. |
 | `symbolProvenance` | For the symbols block, `total`, `languageServer` and `heuristic`. The one `included` entry for the block can only carry the weakest provenance; these are the counts behind "12 symbols (4 heuristic)". |

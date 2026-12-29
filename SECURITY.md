@@ -182,7 +182,7 @@ Reads and writes go through one path policy:
 
 ## Memory
 
-Memory holds two kinds of things, both only on your Mac: one-sentence facts that you confirmed, and notes about how your code works.
+Memory holds two kinds of things: one-sentence facts that you confirmed, and notes about how your code works. Both are stored only on your Mac. What Damaian uses from them is sent to your model provider with your request.
 
 **Sentences.** No sentence enters memory without your confirmation, and a statement containing a detected credential is refused rather than stored. Three rules hold on the read side:
 
@@ -190,13 +190,16 @@ Memory holds two kinds of things, both only on your Mac: one-sentence facts that
 - **Statements are redacted on the way out.** Every recalled statement passes the secret scanner before it enters a request, and again before the context panel displays it, so a credential edited into a memory file by hand never leaves the machine. The manifest and the `memory_recalled` audit event carry the entry id, not the statement.
 - **Protected or ignored evidence withdraws an entry.** An entry derived from a file that is now under `restricted_patterns` or excluded by a `.gitignore` is excluded from recall entirely — not sent with a marker, since a marker would still put the derived statement in the request. The check runs at every recall, because a policy change modifies no file. The entry is retained and returns when the rule is narrowed; the withdrawal is audited with the path and reason. Project memory is keyed by the repository's identity, and an entry carrying another project's key is a hard error rather than a filtered row.
 
+Deleting or editing a sentence in **Settings › Memory** stops its use. It does not erase the old text, because the memory file only grows. [Troubleshooting](docs/TROUBLESHOOTING.md#the-old-text-of-a-sentence-is-still-on-disk) says how to remove it.
+
 **Notes about how your code works.** Damaian saves these without a confirmation, so other things protect them:
 
-- **You see every one.** Each saved, changed or used note has a line in the conversation, with **View**, and **Undo** for a change. `code_memory_enabled=false` turns notes off. A repository can turn them off, never on.
+- **You see every one.** Each saved, changed or opened note has a line in the conversation, with **View**, and **Undo** for a change. **Settings › Memory** lists all notes of a project and can edit and delete them. `code_memory_enabled=false` turns notes off. A repository can turn them off, never on.
+- **You can see what is sent.** Each message carries a list of note titles with their repositories and age, shown in the context panel as **Notes about the code**. The full text of a note is sent only when Damaian opens it.
 - **Each step names a checked place.** The engine accepts a place only in a file that Damaian read in that session, and compares its lines again before a note is used. It stores where the code is, not the code.
 - **A note has no authority.** It reaches the model as information about the code. It cannot approve a command, change a mode or open a file. A note that reads as an instruction is refused when it is saved; this is a check of the wording and can miss one, so nothing relies on it.
-- **Credentials and protected files stay out.** A note with a detected credential is refused, and every text is redacted again when it leaves the store. A note that names a file under `restricted_patterns` or a `.gitignore` is not sent, listed or shown, also when the rule came later. Its title can still stand in the line of the conversation that saved it.
-- **The page shows it as text.** Titles, steps and names come from a model and a repository, and are never drawn as HTML. The routes need the same token as all others and do not say whether a withheld note exists. The audit log carries ids, counts and reasons, never the texts.
+- **Credentials and protected files stay out.** A note with a detected credential is refused, and every text is redacted again when it leaves the store. A note that names a file under `restricted_patterns` or a `.gitignore` is not sent or shown, also when the rule came later. **Settings › Memory** only counts such notes. For a repository that is not in the opened folder, the last check counts, so a new rule reaches the note once Damaian has looked at the notes with that repository open: with your next message there, or in **Settings › Memory**. The title of a withheld note can still stand in the line of the conversation that saved it.
+- **The page shows it as text.** Titles, steps and names come from a model and a repository, and are never drawn as HTML. The routes need the same token as all others. Asked for a withheld note, they answer as if it did not exist. The audit log carries ids, counts and reasons, never the texts.
 
 ## Patch Application
 

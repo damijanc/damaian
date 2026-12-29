@@ -540,9 +540,6 @@ pub struct Scenario {
     /// The session's working mode, set before the turn. `None` keeps the
     /// default, Code (spec 20 §5.4).
     pub mode: Option<SessionMode>,
-    /// Turns notes about the code on, which are off until they are released
-    /// (spec 124).
-    pub code_memory: bool,
     /// Seeded memory statements deleted after context assembly and before the
     /// resumed send. Requires `pause_for_context_review`; used by the
     /// deleted-before-send scenario.
@@ -642,9 +639,6 @@ struct RawScenario {
     /// The session's working mode before the turn.
     #[serde(default)]
     mode: Option<SessionMode>,
-    /// Turns notes about the code on (spec 124).
-    #[serde(default)]
-    code_memory: bool,
     #[serde(default)]
     delete_recalled_memory_before_send: Vec<String>,
     #[serde(default)]
@@ -940,7 +934,6 @@ pub fn load(path: &Path) -> Result<Scenario> {
             .modify_after_memory_seed
             .map(|change| (change.path, change.content)),
         mode: raw.mode,
-        code_memory: raw.code_memory,
         delete_recalled_memory_before_send: raw.delete_recalled_memory_before_send,
         remove_recalled_memory_before_send: raw.remove_recalled_memory_before_send,
         compact_before_prompt: raw.compact_before_prompt,

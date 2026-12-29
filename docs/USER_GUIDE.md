@@ -347,7 +347,7 @@ Your message is secret-scanned before it is sent, and so is every earlier messag
 | `findings` | 2% | Reserved for the [findings](#the-findings-list) repair flow. The assistant still receives only the findings you select for a repair request, so nothing fills this automatically today and its share is released. |
 | `conversation_summary` | 5% | The summary shown in the inspector's **Summary** row. It travels inside `Recent conversation:` rather than as a context item, so this share is released. |
 | `external_reference` | 5% | Pages read with `fetch_url`, shown in the turn **after** the fetch. It comes after every repository-content category, so a crowded context drops a fetched page before it drops repository content. |
-| `memory` | 3% | Entries recalled from [memory](#how-memory-reaches-the-model). It is the last category declared, so memory is the first thing dropped. |
+| `memory` | 3% | The list of [notes about your code](#notes-about-how-your-code-works), then entries recalled from [memory](#how-memory-reaches-the-model). It is the last category declared, so memory is the first thing dropped. |
 
 A category that uses less than its share releases the remainder to the categories after it. In a repository with no hook context, no carried plan, no pinned context, no findings, no conversation summary, no fetched page and no recalled memory, the seven unused shares add up to 40% of the budget released to the categories that do have content. A category that wants more than its share is shortened within itself — an item too large for what is left is dropped and the smaller items after it are still tried, or the map or symbols block is re-rendered smaller — and it never takes from another category's share. Budget that is still unspent after every category has had its turn is then offered to the dropped items, in the same order as the table, so an `AGENTS.md` slightly over its share is included when the rest of the context left room for it. A category with its share set to `0` stays off.
 
@@ -610,14 +610,13 @@ redacted on its way into a request.
 share**: a project memory can name a machine, a path or a preference. The audit
 trail records lifecycle events without a personal or environmental statement.
 
-**In this build.** Memory can be proposed, confirmed and recalled. An explicit
-"remember that …" in your message, or a suggestion from the assistant, appears
-as a card showing the exact sentence. Nothing is stored until you press
-**Remember**; **Dismiss** records the decision and stores nothing. A confirmed
-entry is recalled into later turns when it is relevant. Listing, editing and
-deleting stored entries from the app is not built yet; see
-[Troubleshooting](TROUBLESHOOTING.md#memory) for reading and deleting them in
-the store.
+**Seeing, editing and deleting them.** Open **Settings › Memory** and look under
+**Things you confirmed**. It lists the sentences for the selected project, for all your
+projects when user scope is on, and for the open conversation. Each one shows where it
+came from. **Edit** changes the sentence, with the same rules as for a new one.
+**Delete** asks first and cannot be undone. Damaian then stops using the old text, but
+the text stays in a file on your Mac. See
+[how to remove it](TROUBLESHOOTING.md#the-old-text-of-a-sentence-is-still-on-disk).
 
 **How a memory gets created.** There are two paths, and both end at the same
 card:
@@ -630,6 +629,9 @@ card:
   card.
 - The assistant suggests one while it works. The card says it was suggested, and
   names the file, issue or other source when there is one.
+
+The card shows the exact sentence. Nothing is stored until you press **Remember**.
+**Dismiss** records the decision and stores nothing.
 
 Even your own request is confirmed rather than written directly. The reason is
 not ceremony: the sentence that persists is shown to you first, and the scope is
@@ -677,6 +679,10 @@ Each step names the lines of code that show it. In a later session Damaian opens
 the note, checks each place, and reads again what has changed. A note can cover
 several repositories in one opened folder.
 
+You do not have to ask for a note. To get one, ask how something works, for example
+"How does a price get from the import to the shop?". To correct one, say in the
+conversation what is wrong. Damaian looks again and updates it.
+
 **Damaian saves these without asking, and always shows it.** A line in the
 conversation says what happened:
 
@@ -686,7 +692,7 @@ conversation says what happened:
 | *From memory, 27 Dec. 1 of 4 steps had changed.* | The answer used a note. **View** opens it. |
 | *You edited this one, so I kept my new version beside it* | **View** shows both. Choose **Use new version** or **Keep mine**. |
 | *Taken back* | The change is gone. Damaian does not save the same again in this session. |
-| *Memory is full* | A repository can have 200 notes. Damaian saves no new one for it until some are deleted. |
+| *Memory is full* | A repository can have 200 notes. Damaian saves no new one for it until you delete some in Settings. |
 
 **View** shows the note as it is now, and for each place whether it is unchanged.
 Select a place to open it in Visual Studio Code.
@@ -695,19 +701,73 @@ Select a place to open it in Visual Studio Code.
 **Undo** does nothing and says so. When you go back to an earlier point in the
 conversation, the line goes away but the note stays.
 
+**What is sent to your model provider.** The notes are stored only on this computer.
+Damaian sends parts of them to the model provider you chose:
+
+- With each message you send, a list of the notes about the opened project: title,
+  repositories, age, and how many steps have changed. The list has at most about 30
+  notes. Those that fit your message come first.
+- When Damaian opens a note to answer you, its whole text: the summary, the steps, the
+  file names and line numbers, and the open questions.
+
+Notes are sent nowhere else. In the [context panel](#inspecting-and-controlling-context)
+the list appears as **Notes about the code**. An opened note does not appear there; the
+line *From memory* shows it.
+
 **What is not saved.** A note holds no code, only where it is. Damaian refuses a note
 that contains a detected credential, reads as an instruction, or names a file it may
 not read. If such a file is protected later, the note is no longer used or shown.
 
-**Turning it off.** Set `code_memory_enabled=false` in your user configuration, or in
-a repository's `.damaian/config.conf` for that repository only. Damaian then neither
-saves nor uses notes. Those you have stay on your Mac and work again when you
-turn it back on.
+#### The Memory page
 
-**Where they are.** Each note is a text file in `<data dir>/memory/notes/`. You can edit
-its text. Damaian replaces what you wrote only when you say that the note is wrong or
-choose its new version. You can also delete the file.
-A list in Settings is not built yet.
+**Settings › Memory** shows what Damaian remembers about the selected project.
+
+**Memory** at the top is the switch. Turn it off, and Damaian neither saves nor uses
+notes. The notes you have stay, and you can still see, edit and delete them here. The
+switch does not affect **Things you confirmed**. Sometimes the page says that something
+else decided it:
+
+- The configuration of the opened folder can turn notes off for that folder, never on.
+- A permission profile or an administrator can decide it too.
+
+In a configuration file the switch is `code_memory_enabled`.
+
+**How the code works** lists the notes. Each shows its title, its repositories, its age,
+and whether its steps still match the code. The first 20 are shown; **Show all** shows
+the rest.
+
+| Button | What it does |
+|---|---|
+| **View** | Opens the note, as in the conversation. |
+| **Edit** | Changes the texts. The places in the code stay, and you cannot add or remove steps. |
+| **Delete** | Removes this note after a question. |
+| **Delete all for this project…** | Removes all listed notes. The question says how many there are. |
+
+Deleting cannot be undone, and **Undo** in a conversation does not take back an edit you
+made here. A note that covers several repositories belongs to each of them. If one of
+them is not in the opened folder, the page says so, and deleting the note deletes it
+there too.
+
+**Your edits are safe.** Damaian does not overwrite a note you edited. When it learns
+something newer, it keeps its own version beside yours, and the page says so. Press
+**View** and choose:
+
+- **Use new version** replaces your text with Damaian's.
+- **Keep mine** drops Damaian's version.
+
+You do not have to choose. Until you do, Damaian uses your version. For a step whose code
+has changed, it also sees its own newer text. If you tell Damaian
+in a conversation that the note is wrong, it updates the note directly.
+
+**Notes that are not shown.** The page can say that some notes are not shown and not
+used, because they name files that Damaian may not read. You cannot open, edit or delete
+those here, and **Delete all for this project…** leaves them. See
+[why a note is withheld](TROUBLESHOOTING.md#notes-that-are-not-shown).
+
+**Files Damaian cannot read.** Each note is a text file in `<data dir>/memory/notes/`,
+which you can also edit or delete yourself. If an edit breaks a file, the page lists it
+with the reason. Damaian does not use or change such a file. **Show in Finder** takes you
+to it. See [how to repair it](TROUBLESHOOTING.md#files-damaian-cannot-read).
 
 ### How memory reaches the model
 
@@ -719,7 +779,9 @@ category of [context assembly](#what-goes-into-context), the last category in
 the budget order. Memory is the first thing dropped when context is short, and
 it can never push out your message, `AGENTS.md`, a plan or a file. There is no
 other path: no system-prompt line, no hidden prefix. If an entry is not in the
-context panel, it was not sent.
+context panel, it was not sent. The list of
+[notes about your code](#notes-about-how-your-code-works) shares this category and
+comes before the entries.
 
 Each entry is framed as a claim, with its origin and date:
 
@@ -765,7 +827,8 @@ context_budget.memory=0.0300
 `memory_max_entries` is the most entries recalled per turn; a repository or a
 profile may lower it, not raise it. `context_budget.memory` is the category's
 share of the context budget, lower-only from a repository like every share;
-`0` keeps every memory out of the request. `memory_retention_days=0` keeps
+`0` keeps every entry and the list of notes out of the request; Damaian can still
+search and open a note, which `code_memory_enabled=false` prevents. `memory_retention_days=0` keeps
 entries until you delete them; any other value expires an entry that many days after it was created, the
 next time recall reads it. A repository and a permission profile cannot set it.
 Every recall that reaches a request is audited as `memory_recalled`, so "when

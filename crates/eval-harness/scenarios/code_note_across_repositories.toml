@@ -3,7 +3,6 @@ fixture = "several-repositories"
 tier = "deterministic"
 prompt = "How does the total of an invoice get to the screen?"
 follow_up_prompt = "Where is the tax added?"
-code_memory = true
 
 # Specification 124 requirements 1, 6 and 11: one note holds the way through
 # three repositories, needs no approval, and is found again in a later turn.

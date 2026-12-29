@@ -10,7 +10,8 @@ use crate::code_notes::{
     CodeNote, CodeNoteStore, NOTE_PLACE_MAX_LINES, NOTE_STEP_MAX_CHARS, NOTE_SUMMARY_MAX_CHARS,
     NOTE_TITLE_MAX_CHARS, NOTES_PER_REPOSITORY, NewNote, NoteCheck, NoteError, NotePlace,
     NoteRefusal, NoteRepository, NoteStep, OpenRepositories, PlaceState, ProtectionRules,
-    StoredNote, check_place, check_place_again, is_same_repository, one_line, repositories,
+    StoredNote, check_place, check_place_again, has_protected_place, is_same_repository, one_line,
+    repositories, set_protection,
 };
 use crate::context_manager::{ContextKind, TokenEstimate};
 use crate::external_reference::utc_date;
@@ -255,6 +256,8 @@ pub(super) struct NotesHere {
     root: PathBuf,
     ignore_patterns: Vec<String>,
     restriction: Option<Vec<String>>,
+    /// False for a worker, whose checkout may hold rules that are never merged.
+    stores_protection: bool,
 }
 
 pub(super) struct UsableNote {
@@ -287,11 +290,43 @@ impl NotesHere {
         else {
             return None;
         };
-        (self.repositories.holds_any_of(&note) && !self.withholds(&note)).then(|| UsableNote {
-            held: held.filter(|held| !self.withholds(held)),
+        if !self.repositories.holds_any_of(&note) {
+            return None;
+        }
+        let is_withheld = self.withholds(&note);
+        let withholds_held = held.as_ref().is_some_and(|held| self.withholds(held));
+        self.store_protection(&note, is_withheld);
+        if let Some(held) = &held {
+            self.store_protection(held, withholds_held);
+        }
+        (!is_withheld).then(|| UsableNote {
+            held: held.filter(|_| !withholds_held),
             note,
             edited_by_user,
         })
+    }
+
+    /// Requirement 27: stores which places are protected now, since that counts
+    /// while their repository is not open. A withheld note is never opened, so
+    /// opening one cannot be what stores it.
+    fn store_protection(&self, note: &CodeNote, is_withheld: bool) {
+        // Asking costs reads, and for nearly every note there is nothing to store.
+        if !self.stores_protection || !(is_withheld || has_protected_place(note)) {
+            return;
+        }
+        let protections = self.repositories.protections(note, &self.rules());
+        if !set_protection(&mut note.clone(), &protections) {
+            return;
+        }
+        let check = NoteCheck {
+            protections,
+            ..NoteCheck::default()
+        };
+        // `note` can be the held one, which has a version of its own. One that
+        // cannot be stored is withheld here all the same.
+        if let Ok(Some(StoredNote::Readable { note: current, .. })) = self.store.get(&note.id) {
+            let _ = self.store.record_check(&note.id, current.version, &check);
+        }
     }
 
     pub(super) fn get(&self, id: &str) -> Answer<UsableNote> {
@@ -615,7 +650,7 @@ fn ids_in_index(index: &str) -> impl Iterator<Item = &str> {
 
 impl ChatOrchestrator {
     pub(super) fn code_memory_is_on(&self) -> bool {
-        self.code_memory && self.config.code_memory_enabled
+        self.config.code_memory_enabled
     }
 
     /// Whether this session may save notes. A worker's checkout holds unfinished
@@ -716,7 +751,10 @@ impl ChatOrchestrator {
 
     pub(super) fn notes_here(&self, repository_root: &Path, session_id: &str) -> Result<NotesHere> {
         let restriction = self.session_store.context_restriction(session_id)?;
-        self.notes_in(repository_root, restriction)
+        Ok(NotesHere {
+            stores_protection: self.session_store.worker_record(session_id)?.is_none(),
+            ..self.notes_in(repository_root, restriction)?
+        })
     }
 
     /// `restriction` holds the paths a session is restricted to. `None` is the
@@ -738,6 +776,7 @@ impl ChatOrchestrator {
                 self.context_manager
                     .normalise_restriction(repository_root, &paths)
             }),
+            stores_protection: true,
         })
     }
 
@@ -1339,12 +1378,11 @@ mod tests {
         let root = base.join("shop");
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join("a.rs"), "fn price() {}\n").unwrap();
-        let mut engine = crate::workspace_engine::WorkspaceEngine::new(crate::config::Config {
+        let engine = crate::workspace_engine::WorkspaceEngine::new(crate::config::Config {
             data_dir: base.join("data"),
             enable_index_watcher: false,
             ..crate::config::Config::default()
         });
-        engine.chat_orchestrator.enable_code_memory_for_tests();
         let chat = &engine.chat_orchestrator;
         let session = engine
             .session_store

@@ -3,7 +3,6 @@ fixture = "several-repositories"
 tier = "deterministic"
 prompt = "How does the total of an invoice get to the screen?"
 follow_up_prompt = "Open what you know about the invoice total. Is it still right?"
-code_memory = true
 
 # Specification 124 requirements 10 and 12: after a named line was edited, the
 # index of the next turn says so, and the opened note tells the model to read that

@@ -122,7 +122,7 @@ Each share is the part of the context budget one category may use, as a decimal.
 | `context_budget.findings` | `0.02` | A share | [Findings](USER_GUIDE.md#findings) | Lower only |
 | `context_budget.conversation_summary` | `0.05` | A share | The summary of older conversation | Lower only |
 | `context_budget.external_reference` | `0.05` | A share | Pages fetched in earlier turns ([Reading an external page](USER_GUIDE.md#reading-an-external-page)) | Lower only |
-| `context_budget.memory` | `0.03` | A share | Remembered facts ([Memory](USER_GUIDE.md#memory)) | Lower only |
+| `context_budget.memory` | `0.03` | A share | The list of notes about your code, and remembered facts ([Memory](USER_GUIDE.md#memory)) | Lower only |
 | `context_budget.safety_margin` | `0.10` | A share | Part of a measured provider window held back for estimate error | Raise only |
 
 ## Agent rounds and budgets
@@ -215,7 +215,7 @@ See [Memory](USER_GUIDE.md#memory) and [How memory reaches the model](USER_GUIDE
 
 | Key | Default | Values | What it does | Repository may change it? |
 |---|---|---|---|---|
-| `code_memory_enabled` | `true` | `true`, `false` | Whether Damaian saves notes about how your code works and uses them later ([Memory](USER_GUIDE.md#notes-about-how-your-code-works)) | Turn off only |
+| `code_memory_enabled` | `true` | `true`, `false` | Whether Damaian saves notes about how your code works and uses them later. The switch is in **Settings › Memory** ([Memory](USER_GUIDE.md#notes-about-how-your-code-works)) | Turn off only |
 | `memory_user_scope_enabled` | `false` | `true`, `false` | Let memory hold facts that apply across projects | No |
 | `memory_max_entries` | `5` | 0 or more; `0` recalls nothing | Most remembered entries recalled into one turn | Lower only |
 | `memory_retention_days` | `0` (no expiry) | Days | Days after which a remembered entry expires | No |

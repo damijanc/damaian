@@ -228,8 +228,6 @@ pub struct ChatOrchestrator {
     mcp_server_mode: bool,
     /// See [`Self::enable_chat_commands`].
     chat_commands: bool,
-    /// See [`Self::enable_code_memory_for_tests`].
-    code_memory: bool,
     /// See [`Self::enable_setup_step_for_tests`].
     setup_step: bool,
 }
@@ -286,7 +284,6 @@ impl ChatOrchestrator {
             allow_loopback_fetch: false,
             mcp_server_mode: false,
             chat_commands: false,
-            code_memory: crate::code_notes::CODE_MEMORY_RELEASED,
             setup_step: SETUP_STEP_RELEASED,
         }
     }
@@ -304,14 +301,6 @@ impl ChatOrchestrator {
     /// so its requests stay as they were.
     pub fn enable_chat_commands(&mut self) {
         self.chat_commands = true;
-    }
-
-    /// Turns notes about the code on where `CODE_MEMORY_RELEASED` is off (spec
-    /// 124). It is on now, so this changes nothing. `code_memory_enabled` still
-    /// turns them off.
-    #[doc(hidden)]
-    pub fn enable_code_memory_for_tests(&mut self) {
-        self.code_memory = true;
     }
 
     /// Turns the step that works out a project's setup on before it is released

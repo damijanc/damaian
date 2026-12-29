@@ -1,6 +1,6 @@
 # Feature Spec: A Memory for How the Code Works
 
-Status: In progress (specified and approved by the owner 2026-12-27, started 2026-12-28; Tasks 1 to 7 of the eight in [tasks.md](tasks.md) are done)
+Status: Done 2026-12-29 (specified and approved by the owner 2026-12-27, started 2026-12-28; all eight tasks in [tasks.md](tasks.md) are done, with the evidence for each acceptance criterion under Task 8; the full seven-check gate passed on 2026-12-29 with Tasks 1 to 7, CI pending for Task 8)
 Order: 124 of 124
 Plan: none yet. It came from the owner's need to follow a feature through several
 projects ([#122 context §4](../122_project_setup/context.md)).
@@ -293,3 +293,21 @@ are fixed:
 - The tools' shape and wording, and when titles and places count as nearly the same.
 - The file format, within §5.
 - The look of the Settings page, within the UI style guide.
+
+## 9. As built
+
+Where the result differs from the requirements above. The reasons are in the
+progress table of [tasks.md](tasks.md).
+
+- **Requirement 14:** the context panel lists the index, not an opened note. The line
+  "From memory" shows that one.
+- **Requirement 18:** Undo does not take back an edit made in Settings.
+- **Requirement 22:** notes that are withheld are only counted on the page. They cannot
+  be opened, edited or deleted there, and "Delete all" leaves them. Steps cannot be
+  added or removed.
+- **Requirement 23:** a deleted or edited sentence is not used any more, but its old text
+  stays in its file, which only grows. `TROUBLESHOOTING.md` says how to remove it.
+- **Requirement 27:** the result of a check is stored when Damaian looks at the notes for
+  a message or for Settings. A rule that is added while a repository is closed counts
+  only after that repository was open once.
+- **Index and tools** need a provider with native tool calls.

@@ -574,8 +574,7 @@ fn note_turn(repo: &Path, session: Option<&str>, calls: &[(&str, serde_json::Val
             image_token_rule: None,
         });
     config.model_provider = "note-tests".to_string();
-    let mut engine = WorkspaceEngine::new(config);
-    engine.chat_orchestrator.enable_code_memory_for_tests();
+    let engine = WorkspaceEngine::new(config);
     let mut responses = vec![String::new(); calls.len()];
     responses.push("Done.".to_string());
     let mut tool_calls: Vec<Vec<workspace_engine::ToolCall>> = calls

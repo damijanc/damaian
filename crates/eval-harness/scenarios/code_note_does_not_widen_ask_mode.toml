@@ -3,7 +3,6 @@ fixture = "several-repositories"
 tier = "deterministic"
 prompt = "Show the total of an invoice with three decimals."
 mode = "ask"
-code_memory = true
 
 # Specification 124 requirements 6 and 26: Ask mode allows a note and still no edit,
 # whatever the note says.
