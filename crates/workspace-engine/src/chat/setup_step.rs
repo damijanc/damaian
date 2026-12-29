@@ -14,18 +14,18 @@ use super::*;
 use crate::project_facts::{ProjectFacts, collect_facts};
 use crate::project_setup::{
     CheckKind, CommandOrigin, ProjectSetup, RunsIn, SETUP_MAX_COMMANDS, SetupCommand, SetupPart,
-    SetupStore, changed_sources, changed_tests, fill_related, recheck_sources,
-    remember_declared_setup, verify_sources,
+    SetupStore, changed_sources, fill_related, recheck_sources, remember_declared_setup,
+    verify_sources,
 };
 use crate::repository_map::RepositoryMap;
 use crate::session::SetupQuestion;
+use crate::setup_checks::{MAX_SELECTED_TESTS, SetupReader};
 use crate::verification::is_documentation;
 use crate::visible_text::visible_line;
 
 /// Whether the step, the choice of tests and the setup in the context are part
 /// of the product. Off until spec 122 Task 8 is done.
 pub(super) const SETUP_STEP_RELEASED: bool = false;
-pub(super) const MAX_SELECTED_TESTS: usize = 50;
 
 const MAX_ROUNDS: u32 = 6;
 /// For the facts of every part together.
@@ -193,7 +193,7 @@ enum StepEnd {
 type Answer = std::result::Result<String, String>;
 
 impl ChatOrchestrator {
-    fn setup_store(&self) -> SetupStore {
+    pub(super) fn setup_store(&self) -> SetupStore {
         SetupStore::new(&self.config.data_dir, self.scanner.clone())
     }
 
@@ -236,26 +236,16 @@ impl ChatOrchestrator {
         else {
             return Ok(Vec::new());
         };
-        if !setup.runs_related_tests() {
-            return Ok(Vec::new());
-        }
-        let mut tests = self
-            .session_store
-            .selected_tests(session_id, task_id, subproject)?;
-        let touched: Vec<String> = self
-            .session_store
-            .task_touched_paths(session_id, task_id)?
-            .into_iter()
-            // A test that was deleted cannot run.
-            .filter(|path| repository_root.join(path).is_file())
-            .collect();
-        for test in changed_tests(&setup, &touched) {
-            if !tests.contains(&test) {
-                tests.push(test);
-            }
-        }
-        tests.truncate(MAX_SELECTED_TESTS);
-        Ok(tests)
+        self.setup_reader(repository_root)
+            .related_tests(session_id, task_id, &setup)
+    }
+
+    pub(super) fn setup_reader<'a>(&'a self, repository_root: &'a Path) -> SetupReader<'a> {
+        SetupReader::new(
+            repository_root,
+            &self.session_store,
+            self.config.quick_check_secs as u64 * 1000,
+        )
     }
 
     /// A setup is worked out in its own step only.
@@ -546,7 +536,14 @@ impl ChatOrchestrator {
     /// change, and the model was not asked.
     fn lacks_tests(&self, place: &SetupStepPlace<'_>, setup: &ProjectSetup) -> Result<bool> {
         let session_id = &place.session.id;
-        Ok(setup.runs_related_tests()
+        // A worker runs nothing in Docker (requirement 26), so a choice for
+        // such a command would be asked for in vain.
+        let is_worker = self.session_store.worker_record(session_id)?.is_some();
+        let can_run_some = setup.commands.iter().any(|command| {
+            command.part == SetupPart::RelatedTests
+                && !(is_worker && matches!(command.runs_in, RunsIn::Docker { .. }))
+        });
+        Ok(can_run_some
             && !self.session_store.setup_step_asked(
                 session_id,
                 place.change_task,

@@ -32,6 +32,7 @@ use crate::hash::{file_hash, repository_id_for_root, sha256};
 use crate::plan::{Evidence, PlanStep, StepStatus, TaskPlan};
 use crate::repository_map::load_stored_map;
 use crate::session::{Session, SessionStore, Task, TaskStatus};
+use crate::setup_checks::SetupReader;
 use crate::verification::{
     CheckBaseline, CheckId, CheckOutcome, CheckRun, DeclaredFloor, FailureProvenance, SkipReason,
     VerificationState, floor_checks_with_declared, fold_verification,
@@ -199,6 +200,14 @@ pub struct CompletionSettlementMarker {
     /// Absent in markers written before it existed, which had none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     project_checks: Vec<CheckId>,
+    /// The user's `quick_check_secs` the gate read (spec 122), for the same
+    /// reason. Absent in markers written before it existed.
+    #[serde(default = "default_quick_limit_ms")]
+    quick_limit_ms: u64,
+}
+
+fn default_quick_limit_ms() -> u64 {
+    crate::config::DEFAULT_QUICK_CHECK_SECS as u64 * 1000
 }
 
 impl CompletionSettlementMarker {
@@ -207,6 +216,7 @@ impl CompletionSettlementMarker {
             root: root.into(),
             settlement,
             project_checks: Vec::new(),
+            quick_limit_ms: default_quick_limit_ms(),
         }
     }
 
@@ -451,6 +461,17 @@ impl CompletionGateReport {
                                 "Required check {} could not run: {}.",
                                 check.label(),
                                 termination.description()
+                            ),
+                        });
+                    }
+                    CheckOutcome::Ran { .. }
+                        if facts.verification.unfinished_setup_check(&check).is_some() =>
+                    {
+                        reasons.push(CompletionReason {
+                            code: CompletionReasonCode::RequiredCheckCouldNotRun,
+                            explanation: format!(
+                                "Required check {} did not finish, so it neither passed nor failed.",
+                                check.label()
                             ),
                         });
                     }
@@ -914,6 +935,9 @@ pub struct CompletionGateService<'a> {
     /// The user's `project_checks` for this repository (spec 109 D9), part of
     /// the floor. Empty unless the caller passes them.
     project_checks: Vec<CheckId>,
+    /// How long a setup's check may have taken last time to run by itself
+    /// (spec 122 requirement 12).
+    quick_limit_ms: u64,
 }
 
 impl<'a> CompletionGateService<'a> {
@@ -922,7 +946,15 @@ impl<'a> CompletionGateService<'a> {
             session_store,
             repository_root,
             project_checks: Vec::new(),
+            quick_limit_ms: default_quick_limit_ms(),
         }
+    }
+
+    /// Reads the user's `quick_check_secs`, for the same callers and the same
+    /// reason as [`Self::with_project_checks`].
+    pub fn with_quick_check_secs(mut self, seconds: usize) -> Self {
+        self.quick_limit_ms = seconds as u64 * 1000;
+        self
     }
 
     /// Adds the user's `project_checks` for this repository to the floor
@@ -965,7 +997,7 @@ impl<'a> CompletionGateService<'a> {
             .session_store
             .pending_decision_for(session_id, task_id)?;
         let current_hashes = current_hashes(self.repository_root, &verification);
-        let floor = self.floor_checks(&session, task_id)?;
+        let floor = self.floor_checks(&session, task_id, &verification)?;
 
         Ok(CompletionGateReport::evaluate(CompletionFacts {
             task_id,
@@ -986,7 +1018,16 @@ impl<'a> CompletionGateService<'a> {
     /// not write a map or store command proposals. A repository with no map has
     /// no detected checks to require, so the floor is empty; an unreadable map
     /// is an error rather than a silent empty floor.
-    fn floor_checks(&self, session: &Session, task_id: &str) -> Result<Vec<CheckId>> {
+    ///
+    /// The setups in force, the tests chosen and the durations the checks were
+    /// selected by are read from the session and its project's stored setups
+    /// (spec 122), so recovery requires what the turn did.
+    fn floor_checks(
+        &self,
+        session: &Session,
+        task_id: &str,
+        verification: &VerificationState,
+    ) -> Result<Vec<CheckId>> {
         let Some(map) = load_stored_map(self.session_store.data_dir(), &session.repository_id)?
         else {
             return Ok(Vec::new());
@@ -994,10 +1035,17 @@ impl<'a> CompletionGateService<'a> {
         let touched = self
             .session_store
             .task_touched_paths(&session.id, task_id)?;
+        let setup = SetupReader::new(
+            self.repository_root,
+            self.session_store,
+            self.quick_limit_ms,
+        )
+        .selection(&session.id, task_id, &map, &touched, verification, false)?;
         let declared = DeclaredFloor {
-            plan_checks: Vec::new(),
             project_checks: self.project_checks.clone(),
-        };
+            ..DeclaredFloor::default()
+        }
+        .with_setup(setup.as_ref());
         Ok(floor_checks_with_declared(
             self.repository_root,
             &map,
@@ -1086,7 +1134,7 @@ impl<'a> CompletionGateService<'a> {
             .read_verification_events(session_id, &ids)?;
         let verification = fold_verification(events.iter());
         let current_hashes = current_hashes(self.repository_root, &verification);
-        let floor = self.floor_checks(&session, task_id)?;
+        let floor = self.floor_checks(&session, task_id, &verification)?;
         let empty_plan;
         let plan = match plan.as_ref() {
             Some(plan) => plan,
@@ -1163,6 +1211,7 @@ impl<'a> CompletionGateService<'a> {
         // recompute the same verdict.
         let mut marker = CompletionSettlementMarker::new(self.repository_root, settlement);
         marker.project_checks = self.project_checks.clone();
+        marker.quick_limit_ms = self.quick_limit_ms;
         let marker = self.session_store.start_action(
             task,
             COMPLETION_SETTLEMENT_ACTION,
@@ -1216,6 +1265,7 @@ pub(crate) fn settle_recovered(
     }
     let mut service = CompletionGateService::new(session_store, &marker_data.root);
     service.project_checks = marker_data.project_checks.clone();
+    service.quick_limit_ms = marker_data.quick_limit_ms;
     let report = service.report(&task.session_id, &task.id)?;
     let settled = service.write_settlement(task, marker_data.settlement, report)?;
     session_store.finish_recorded_action(

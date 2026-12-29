@@ -75,6 +75,7 @@ use crate::session::{
     PendingApprovalRef, Session, SessionStore, Task, TaskStatus, TaskUsage, continuable_status,
     message_kind, validate_plan_approval,
 };
+use crate::setup_checks::{CheckScope, SetupSelection, files_with_setup_checks};
 use crate::stagnation::{RepairStall, detect_repair_stall, repair_state_entry};
 use crate::steering::TurnSteering;
 use crate::task_budget::{
@@ -103,8 +104,9 @@ use crate::verification::{
     BuildErrors, BuildRecord, CheckId, CheckOutcome, CheckReuse, CheckTermination, DeclaredFloor,
     FailureProvenance, FindingEvidence, Selection, SkipReason, VerificationEvent,
     VerificationOutcome, VerificationReport, build_checks_for_change, detected_checks_of_roots,
-    environment_termination, fold_verification, plan_floor_of_roots, propose_checks_exactly,
-    propose_completion_checks, propose_scoped_checks, scoped_selection, with_plan_checks,
+    environment_termination, floor_checks, floor_checks_with_declared, fold_verification,
+    plan_floor_of_roots, propose_checks_exactly, propose_completion_checks, propose_scoped_checks,
+    scoped_selection, with_plan_checks, with_setup_checks,
 };
 use crate::web_diagnostics::{
     WEB_SCENARIO_ACTIONS, WebDiagnosticCall, WebDiagnosticKind, WebDiagnosticRecord,

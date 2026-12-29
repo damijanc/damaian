@@ -70,6 +70,7 @@ pub mod request_preparation;
 pub mod secret_scanner;
 pub mod session;
 pub mod session_approval;
+pub mod setup_checks;
 pub mod shared_file;
 pub mod shell_path;
 pub mod skills;
@@ -367,6 +368,10 @@ pub use session::{
     validate_plan_approval,
 };
 pub use session::{CodeNoteEvent, CodeNoteEventKind, CodeNoteFile, SetupQuestion};
+pub use setup_checks::{
+    CheckScope, KnownDuration, OfferedCheck, SetupCheck, SetupPartSelection, SetupSelection,
+    plan_setup_checks,
+};
 pub use skills::{
     ALLOWED_TOOLS_NOTE, DeclaredNeedNotice, DeclaredNeeds, InvalidSkill, MemoryNeed, NetworkNeed,
     SKILL_BUNDLED_FILE_MAX_BYTES, SKILL_CATALOGUE_DESCRIPTION_MAX_CHARS, SKILL_CATALOGUE_INTRO,

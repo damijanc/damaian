@@ -379,6 +379,7 @@ pub fn split_profile_keys(overlay: ConfigOverlay) -> (ConfigOverlay, Vec<Rejecte
         context_budget_safety_margin,
         max_command_output_bytes,
         command_timeout_secs,
+        quick_check_secs,
         allowed_roots,
         ignore_patterns,
         restricted_patterns,
@@ -474,6 +475,9 @@ pub fn split_profile_keys(overlay: ConfigOverlay) -> (ConfigOverlay, Vec<Rejecte
         ("block_generated_secrets", block_generated_secrets.is_some()),
         ("audit_enabled", audit_enabled.is_some()),
         ("enable_worker_sessions", enable_worker_sessions.is_some()),
+        // Spec 122 requirement 12: which checks run by themselves is the
+        // user's own choice, and neither direction narrows anything.
+        ("quick_check_secs", quick_check_secs.is_some()),
         // Spec 55 §5.5: neither direction is a restriction, so a profile may
         // not decide whether the user's money is spent on a summarisation call.
         (

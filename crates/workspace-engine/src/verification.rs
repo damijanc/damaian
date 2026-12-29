@@ -27,10 +27,12 @@ use crate::completion::{CommandEvidence, current_command_evidence};
 use crate::error::{ClientError, Result};
 use crate::finding::{Finding, FindingSource, Severity};
 use crate::plan::{PlanReport, TaskPlan};
+use crate::project_setup::CheckKind;
 use crate::provenance::{
     ProvenanceCheck, baseline_line, build_partitions, provenance_reason, repair_targets,
 };
 use crate::repository_map::RepositoryMap;
+use crate::setup_checks::{CheckScope, OfferedCheck, SetupCheck, SetupSelection};
 use crate::validation::{CommandProposal, ValidationOrchestrator};
 
 /// The command prefix that distinguishes a browser behaviour check from a
@@ -1372,6 +1374,13 @@ pub enum VerificationEvent {
         rename_all = "camelCase"
     )]
     DeferredToCompletion { task_id: String, check: CheckId },
+    /// What the project's setups in force decided for this verification (spec
+    /// 122). Written after its `Started`, and only while a setup is in force.
+    #[serde(rename = "verification_setup", rename_all = "camelCase")]
+    Setup {
+        task_id: String,
+        selection: SetupSelection,
+    },
     /// A build check's result (spec 109 D10), run (or reused) before anything
     /// else in a per-change verification. Never a `Check`: no `CheckRun` is
     /// written, so the completion gate, `complete_step`, a plan step's later
@@ -1473,6 +1482,7 @@ impl VerificationEvent {
             | Self::Reused { task_id, .. }
             | Self::Deferred { task_id, .. }
             | Self::DeferredToCompletion { task_id, .. }
+            | Self::Setup { task_id, .. }
             | Self::Build { task_id, .. }
             | Self::Finished { task_id, .. }
             | Self::Baseline { task_id, .. }
@@ -1593,6 +1603,8 @@ pub struct VerificationState {
     /// a plan check covers their root and the change's step has none (spec 109
     /// D4); cleared like `deferred`. Never evidence.
     pub deferred_to_completion: BTreeSet<CheckId>,
+    /// What the setups in force decided for the latest attempt that had any.
+    pub setup: Option<SetupSelection>,
     /// The latest run of each build check (spec 109 D10), for reuse. Kept
     /// apart from `checks`: a build is never a check run.
     pub builds: BTreeMap<CheckId, BuildRecord>,
@@ -1610,6 +1622,24 @@ pub struct VerificationState {
 }
 
 impl VerificationState {
+    /// How a setup's check was stopped, when its latest run did not end by
+    /// itself. Such a run is neither passed nor failed (spec 122 requirement
+    /// 14).
+    pub(crate) fn unfinished_setup_check(&self, check: &CheckId) -> Option<CheckTermination> {
+        self.setup.as_ref()?.check(check)?;
+        let CheckOutcome::Ran { .. } = &self.checks.get(check)?.outcome else {
+            return None;
+        };
+        self.checks[check].outcome.termination().filter(|ending| {
+            matches!(
+                ending,
+                CheckTermination::Signalled
+                    | CheckTermination::TimedOut
+                    | CheckTermination::Cancelled
+            )
+        })
+    }
+
     /// The provenance record classifying `check`'s latest run, or `None` when
     /// the check has no classification or ran again after its latest one.
     pub fn current_provenance(&self, check: &CheckId) -> Option<&CheckProvenanceRecord> {
@@ -1694,6 +1724,13 @@ impl VerificationState {
             }
             VerificationEvent::DeferredToCompletion { check, .. } => {
                 self.deferred_to_completion.insert(check.clone());
+            }
+            VerificationEvent::Setup { selection, .. } => {
+                self.selected
+                    .retain(|check| !selection.dropped.contains(check));
+                self.checks
+                    .retain(|check, _| !selection.dropped.contains(check));
+                self.setup = Some(selection.clone());
             }
             VerificationEvent::Build {
                 check,
@@ -2061,6 +2098,24 @@ pub struct VerificationReport {
     /// report says nothing about subprojects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subprojects: Vec<SubprojectResult>,
+    /// Checks of the project's setup that did not run by themselves (spec 122
+    /// requirement 14). Not run, never evidence, and no reason to hold the task
+    /// back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offered: Vec<OfferedCheck>,
+    /// The checks above that ran some of the tests only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub related: Vec<CheckId>,
+    /// Checks left for the end of the task because they ask every time
+    /// (requirement 12).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<CheckId>,
+    /// A worker's checks that run in Docker (requirement 26).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<CheckId>,
+    /// Checks in `failed` that were stopped, so they neither passed nor failed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_finished: Vec<CheckId>,
 }
 
 impl VerificationReport {
@@ -2140,7 +2195,44 @@ impl VerificationReport {
             verdict: None,
             baselines: Vec::new(),
             subprojects: Vec::new(),
+            offered: Vec::new(),
+            related: Vec::new(),
+            waiting: Vec::new(),
+            left_out: Vec::new(),
+            not_finished: Vec::new(),
         };
+        if let Some(setup) = &state.setup {
+            // A check that ran after all, as the plan's, the user's or the
+            // model's own command, is no offer any more.
+            report.offered = setup
+                .offered()
+                .filter(|offer| {
+                    !state.selected.contains(&offer.check)
+                        && !matches!(
+                            current_command_evidence(plan, &offer.check),
+                            Some(CommandEvidence::Exit(Some(_)))
+                        )
+                })
+                .cloned()
+                .collect();
+            report.related = state
+                .selected
+                .iter()
+                .filter(|check| {
+                    setup
+                        .check(check)
+                        .is_some_and(|known| known.scope == CheckScope::Related)
+                })
+                .cloned()
+                .collect();
+            report.waiting = setup
+                .waiting
+                .iter()
+                .filter(|check| !state.selected.contains(check))
+                .cloned()
+                .collect();
+            report.left_out = setup.left_out().cloned().collect();
+        }
         for check in &state.selected {
             let Some(run) = state.checks.get(check) else {
                 // Selected, but the log holds no result — an interrupted
@@ -2183,6 +2275,9 @@ impl VerificationReport {
                         // would describe a command that never ran.
                         let reason = if check.is_browser() {
                             "the page reported errors".to_string()
+                        } else if let Some(ending) = state.unfinished_setup_check(check) {
+                            report.not_finished.push(check.clone());
+                            format!("not finished: {}", ending.description())
                         } else {
                             failure_reason(*exit_code)
                         };
@@ -2203,7 +2298,10 @@ impl VerificationReport {
             let Some(run) = state.checks.get(check) else {
                 continue;
             };
-            if passing(&run.outcome) || run.is_stale(current_hashes, current_generation) {
+            if passing(&run.outcome)
+                || run.is_stale(current_hashes, current_generation)
+                || report.not_finished.contains(check)
+            {
                 continue;
             }
             let Some(termination) = run.outcome.termination() else {
@@ -2426,7 +2524,9 @@ impl VerificationReport {
                         count(not_run, "check")
                     )
                 }),
-                if self.skipped.is_empty() {
+                if self.only_unfinished() {
+                    "A stopped check neither passed nor failed. Run the verification again, or run the check yourself."
+                } else if self.skipped.is_empty() {
                     "Run the verification again to check the current files."
                 } else {
                     "Approve or allow the skipped checks, then run the verification again."
@@ -2458,10 +2558,17 @@ impl VerificationReport {
             _ => {}
         }
         if self.passed.is_empty() {
-            let detail = if self.deferred.is_empty() && self.deferred_to_completion.is_empty() {
-                "Nothing has checked this task's changes yet."
-            } else {
+            let detail = if !self.deferred.is_empty()
+                || !self.deferred_to_completion.is_empty()
+                || !self.waiting.is_empty()
+            {
                 "The checks for this change run later, with their plan step or at task completion."
+            } else if !self.left_out.is_empty() {
+                "The checks for this change run in Docker, which uses the main checkout."
+            } else if !self.offered.is_empty() {
+                "Damaian does not run the checks for this change by itself, because they may take long. You can run them."
+            } else {
+                "Nothing has checked this task's changes yet."
             };
             return verdict(
                 VerdictKind::NotVerified,
@@ -2478,15 +2585,41 @@ impl VerificationReport {
                 "Damaian ran no check for part of the change; add a project check there if it needs one.",
             );
         }
+        let only_related = self.passed.iter().all(|check| self.related.contains(check));
         verdict(
             VerdictKind::Passed,
-            "Checks passed".to_string(),
-            if self.passed.len() == 1 {
+            if only_related {
+                "Related tests passed".to_string()
+            } else {
+                "Checks passed".to_string()
+            },
+            if self.leaves_the_full_suite() {
+                "The full test suite was not run."
+            } else if self.passed.len() == 1 {
                 "The selected check passed on the current files."
             } else {
                 "Every selected check passed on the current files."
             },
         )
+    }
+
+    /// Whether tests of the project were left out, so that nothing here speaks
+    /// for all of them (spec 122 requirement 14).
+    fn leaves_the_full_suite(&self) -> bool {
+        !self.related.is_empty()
+            || self
+                .offered
+                .iter()
+                .any(|offer| offer.kind == CheckKind::Tests)
+    }
+
+    /// Whether every check that did not pass was stopped before it could say.
+    pub(crate) fn only_unfinished(&self) -> bool {
+        !self.failed.is_empty()
+            && self
+                .failed
+                .iter()
+                .all(|failed| self.not_finished.contains(&failed.check))
     }
 
     /// " in api and web": the subprojects holding a check `wanted` accepts, to
@@ -2549,6 +2682,12 @@ impl VerificationReport {
         if self.due {
             return format!("Verification is due and has not run. {plan_note}");
         }
+        // A partial run says so in the same breath (spec 122 requirement 14).
+        let plan_note = if self.leaves_the_full_suite() && !self.passed.is_empty() {
+            format!("The full test suite was not run. {plan_note}")
+        } else {
+            plan_note
+        };
         let failed_in =
             self.in_subprojects(|check| self.failed.iter().any(|failed| failed.check == *check));
         if let Some(VerificationOutcome::BuildFailed) = self.outcome {
@@ -2584,6 +2723,17 @@ impl VerificationReport {
             return format!(
                 "Only failures that were already there before this task remain: {}. The task did not cause or change them. {plan_note}",
                 self.failure_phrase()
+            );
+        }
+        if self.only_unfinished() {
+            return format!(
+                "Verification did not finish: {} stopped before the end, so {} neither passed nor failed. {plan_note}",
+                if self.failed.len() == 1 {
+                    "1 check was".to_string()
+                } else {
+                    format!("{} checks were", self.failed.len())
+                },
+                if self.failed.len() == 1 { "it" } else { "they" }
             );
         }
         if !self.failed.is_empty() || matches!(self.outcome, Some(VerificationOutcome::Failed)) {
@@ -2631,7 +2781,25 @@ impl VerificationReport {
                     count(self.skipped.len(), "check")
                 );
             }
-            if !self.deferred.is_empty() || !self.deferred_to_completion.is_empty() {
+            if !self.left_out.is_empty() && self.waiting.is_empty() {
+                return format!(
+                    "No check ran for this change: what checks it runs in Docker, which uses the main checkout. {plan_note}"
+                );
+            }
+            if !self.offered.is_empty() && self.waiting.is_empty() && self.deferred.is_empty() {
+                return format!(
+                    "No check ran for this change: {}. {plan_note}",
+                    self.offered
+                        .iter()
+                        .map(|offer| format!("{} is left to you", offer.check.label()))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                );
+            }
+            if !self.deferred.is_empty()
+                || !self.deferred_to_completion.is_empty()
+                || !self.waiting.is_empty()
+            {
                 return format!(
                     "No check ran for this change: {}. {plan_note}",
                     self.deferred_phrase()
@@ -2741,6 +2909,7 @@ impl VerificationReport {
             .chain(
                 self.deferred_to_completion
                     .iter()
+                    .chain(&self.waiting)
                     .map(|check| format!("{} is left to task completion", check.label())),
             )
             .collect::<Vec<_>>()
@@ -2837,7 +3006,7 @@ impl VerificationReport {
         let passed = if !self.passed.is_empty() {
             // "all ran" would be false for a reused result, which did not run
             // this time; the reused line below says which ones those are.
-            if self.reused.is_empty() {
+            if self.reused.is_empty() && !self.leaves_the_full_suite() {
                 format!("{}   (all ran, exit 0)", labels(&self.passed).join(", "))
             } else {
                 format!("{}   (exit 0)", labels(&self.passed).join(", "))
@@ -2914,11 +3083,35 @@ impl VerificationReport {
                     check.label()
                 )
             }))
+            .chain(self.waiting.iter().map(|check| {
+                format!(
+                    "{} — not run: left to task completion (it asks for approval every time)",
+                    check.label()
+                )
+            }))
             .collect();
         if !deferred.is_empty() {
             lines.push(section(
                 "Checks deferred",
                 &deferred.join("\n                     "),
+            ));
+        }
+
+        // Only while a setup is in force (spec 122), so every other report
+        // renders exactly as it did.
+        let not_run: Vec<String> = self.offered.iter().map(offered_line).collect();
+        if !not_run.is_empty() {
+            lines.push(section("Not run", &not_run.join("\n                     ")));
+        } else if !self.related.is_empty() {
+            lines.push(section("Not run", "The full test suite was not run"));
+        }
+        if !self.left_out.is_empty() {
+            lines.push(section(
+                "Left out",
+                &format!(
+                    "runs in Docker, which uses the main checkout: {}",
+                    labels(&self.left_out).join(", ")
+                ),
             ));
         }
 
@@ -3050,6 +3243,34 @@ impl VerificationReport {
     }
 }
 
+/// "The full test suite was not run: npm test (web), last run 47 min".
+fn offered_line(offer: &OfferedCheck) -> String {
+    let what = match offer.kind {
+        CheckKind::Tests => "The full test suite was not run",
+        CheckKind::Lint => "The lint was not run",
+        CheckKind::Types => "The type check was not run",
+        CheckKind::Build => "The build was not run",
+    };
+    let last = offer
+        .last_ms
+        .map(|ms| format!(", last run {}", duration_text(ms)))
+        .unwrap_or_default();
+    format!("{what}: {}{last}", offer.check.label())
+}
+
+/// "45 s", "3 min 5 s", "2 h 10 min".
+fn duration_text(ms: u64) -> String {
+    let seconds = ms.div_ceil(1000);
+    let (hours, minutes, rest) = (seconds / 3600, seconds % 3600 / 60, seconds % 60);
+    match (hours, minutes, rest) {
+        (0, 0, rest) => format!("{rest} s"),
+        (0, minutes, 0) => format!("{minutes} min"),
+        (0, minutes, rest) => format!("{minutes} min {rest} s"),
+        (hours, 0, _) => format!("{hours} h"),
+        (hours, minutes, _) => format!("{hours} h {minutes} min"),
+    }
+}
+
 /// Each touched part of a project of several repositories, with what its checks
 /// came to. Empty when `map` has no subprojects.
 ///
@@ -3077,6 +3298,14 @@ fn subproject_results(
         map.subproject_for(path)
             .map_or(String::new(), |root| root.path.clone())
     };
+    // A setup's check can run in a sibling of the subproject it checks.
+    let part_of_check = |check: &CheckId| {
+        state
+            .setup
+            .as_ref()
+            .and_then(|setup| setup.subproject_of(check))
+            .map_or_else(|| part_of(&check.working_directory), str::to_string)
+    };
     let mut parts: BTreeMap<String, Part> = BTreeMap::new();
     for file in files_changed.iter().filter(|file| !is_documentation(file)) {
         let part = parts.entry(part_of(file)).or_default();
@@ -3090,7 +3319,7 @@ fn subproject_results(
             .map_or(SubprojectState::NotFinished, |run| {
                 SubprojectState::of_run(run, run.is_stale(current_hashes, generation))
             });
-        let part = parts.entry(part_of(&check.working_directory)).or_default();
+        let part = parts.entry(part_of_check(check)).or_default();
         part.checks.push((check.clone(), result));
     }
     for build in &state.build_results {
@@ -3113,7 +3342,11 @@ fn subproject_results(
         .iter()
         .filter_map(|step| step.check.as_ref())
         .map(|check| CheckId::new(check.working_directory.as_str(), check.command.as_str()));
-    let known: BTreeSet<CheckId> = detected.chain(planned).collect();
+    let of_a_setup = state.setup.iter().flat_map(|setup| {
+        let checks = setup.checks().map(|check| check.check.clone());
+        checks.chain(setup.offered().map(|offer| offer.check.clone()))
+    });
+    let known: BTreeSet<CheckId> = detected.chain(planned).chain(of_a_setup).collect();
     for check in known {
         if state.selected.contains(&check) {
             continue;
@@ -3125,7 +3358,7 @@ fn subproject_results(
             Some(CommandEvidence::Declined) => SubprojectState::Declined,
             None => continue,
         };
-        let part = parts.entry(part_of(&check.working_directory)).or_default();
+        let part = parts.entry(part_of_check(&check)).or_default();
         part.checks.push((check, result));
     }
     parts
@@ -3324,6 +3557,12 @@ pub struct DeclaredFloor {
     /// when the task touched a non-documentation file inside its directory,
     /// whatever the manifests detect.
     pub project_checks: Vec<CheckId>,
+    /// The checks of the project's setups that run for the change (spec 122
+    /// requirement 12).
+    pub setup_checks: Vec<SetupCheck>,
+    /// The changed files those setups decide about, whether or not a check of
+    /// theirs runs. Damaian detects no check for them.
+    pub setup_files: Vec<String>,
 }
 
 /// Where a [`DeclaredFloor`] check came from, for the proposal's reason.
@@ -3331,9 +3570,30 @@ pub struct DeclaredFloor {
 pub enum DeclaredSource {
     Plan,
     Project,
+    Setup,
 }
 
 impl DeclaredFloor {
+    /// Adds what the setups in force decided.
+    pub fn with_setup(mut self, selection: Option<&SetupSelection>) -> Self {
+        for part in selection.iter().flat_map(|selection| &selection.parts) {
+            self.setup_checks.extend(part.checks.iter().cloned());
+            self.setup_files.extend(part.files.iter().cloned());
+        }
+        self
+    }
+
+    /// The files of `touched` that keep the checks Damaian detects: the ones no
+    /// setup decides about. Every selection of detected checks goes through
+    /// this one rule.
+    pub fn files_for_detection(&self, touched: &[String]) -> Vec<String> {
+        touched
+            .iter()
+            .filter(|path| !self.setup_files.contains(path))
+            .cloned()
+            .collect()
+    }
+
     /// The user's configured checks, as [`CheckId`]s.
     pub fn project_check_ids(checks: &[crate::config::ProjectCheck]) -> Vec<CheckId> {
         let mut ids = Vec::new();
@@ -3346,8 +3606,8 @@ impl DeclaredFloor {
         ids
     }
 
-    /// The declared checks `touched` brings into the floor, plan checks
-    /// first, de-duplicated by identity. Reads only the persisted map.
+    /// The declared checks `touched` brings into the floor: a setup's, then
+    /// the plan's, then the user's, de-duplicated by identity. Reads only the persisted map.
     pub fn checks_for(
         &self,
         map: &RepositoryMap,
@@ -3359,6 +3619,9 @@ impl DeclaredFloor {
                 checks.push((check.clone(), source));
             }
         };
+        for setup in &self.setup_checks {
+            push(&setup.check, DeclaredSource::Setup);
+        }
         for check in plan_floor_of_roots(map, &select_floor_roots(map, touched), &self.plan_checks)
         {
             push(&check, DeclaredSource::Plan);
@@ -3419,7 +3682,8 @@ pub fn floor_checks_with_declared(
     touched_paths: &[String],
     declared: &DeclaredFloor,
 ) -> Vec<CheckId> {
-    let mut checks: BTreeSet<CheckId> = floor_checks(repository_root, map, touched_paths)
+    let for_detection = declared.files_for_detection(touched_paths);
+    let mut checks: BTreeSet<CheckId> = floor_checks(repository_root, map, &for_detection)
         .into_iter()
         .collect();
     checks.extend(
@@ -3484,6 +3748,45 @@ pub struct ScopedSelection {
     /// stands in for them per change, and their detected checks wait for the
     /// completion floor.
     pub completion_roots: Vec<String>,
+    /// The setup's checks to run for this change (spec 122 requirement 12).
+    pub setup_checks: Vec<SetupCheck>,
+    /// Some changed file is decided by a setup, so a selection without checks
+    /// does not mean that none were available.
+    pub setup_decides: bool,
+}
+
+impl ScopedSelection {
+    /// Lets the setups in `declared` decide about the files they cover. A
+    /// setup's check stands where the detected checks of its files stood: it
+    /// runs when one of its roots still selects checks for itself. Returns the
+    /// setup's checks a plan's check stands in for, which wait for completion.
+    pub fn decided_by_setup(
+        &mut self,
+        map: &RepositoryMap,
+        changed: &[String],
+        declared: &DeclaredFloor,
+        selection: &SetupSelection,
+    ) -> Vec<CheckId> {
+        if declared.setup_files.is_empty() {
+            return Vec::new();
+        }
+        self.setup_decides = true;
+        let mut left = Vec::new();
+        for check in &declared.setup_checks {
+            let roots = select_roots(map, &selection.files_of(check));
+            if roots.iter().any(|root| self.detected_roots.contains(root)) {
+                self.setup_checks.push(check.clone());
+            } else {
+                left.push(check.check.clone());
+            }
+        }
+        let for_detection = select_roots(map, &declared.files_for_detection(changed));
+        self.detected_roots
+            .retain(|root| for_detection.contains(root));
+        self.completion_roots
+            .retain(|root| for_detection.contains(root));
+        left
+    }
 }
 
 /// Splits a change's owning roots ([`select_roots`]) between the plan's
@@ -3577,7 +3880,8 @@ pub fn propose_scoped_checks(
     deferred: &dyn Fn(&CheckId) -> bool,
     reuse: &mut CheckReuse,
 ) -> Result<Selection> {
-    if scoped.plan_checks.is_empty() && scoped.completion_roots.is_empty() {
+    if scoped.plan_checks.is_empty() && scoped.completion_roots.is_empty() && !scoped.setup_decides
+    {
         return propose_checks(orchestrator, repository_root, map, changed, reuse);
     }
     let detected = if scoped.detected_roots.is_empty() {
@@ -3607,6 +3911,13 @@ pub fn propose_scoped_checks(
         }
         proposed => proposed,
     };
+    let detected = with_setup_checks(
+        orchestrator,
+        repository_root,
+        detected,
+        &scoped.setup_checks,
+        reuse,
+    )?;
     append_plan_checks(
         orchestrator,
         repository_root,
@@ -3647,16 +3958,37 @@ pub fn propose_completion_checks(
         orchestrator,
         repository_root,
         map,
-        &select_floor_roots(map, changed),
+        &select_floor_roots(map, &declared.files_for_detection(changed)),
         false,
         reuse,
     )?;
-    let declared = declared.checks_for(map, changed);
-    let (plan, project): (Vec<_>, Vec<_>) = declared
-        .into_iter()
-        .partition(|(_, source)| *source == DeclaredSource::Plan);
-    let plan: Vec<CheckId> = plan.into_iter().map(|(check, _)| check).collect();
-    let project: Vec<CheckId> = project.into_iter().map(|(check, _)| check).collect();
+    let detected = match detected {
+        // A setup decides about some file, so what is empty here is its answer
+        // and not a lack of checks.
+        Selection::OnlyDocumentation | Selection::NoChecksAvailable { .. }
+            if !declared.setup_files.is_empty() =>
+        {
+            Selection::Proposed(Vec::new())
+        }
+        detected => detected,
+    };
+    let detected = with_setup_checks(
+        orchestrator,
+        repository_root,
+        detected,
+        &declared.setup_checks,
+        reuse,
+    )?;
+    let of_source = |wanted: DeclaredSource| -> Vec<CheckId> {
+        declared
+            .checks_for(map, changed)
+            .into_iter()
+            .filter(|(_, source)| *source == wanted)
+            .map(|(check, _)| check)
+            .collect()
+    };
+    let plan = of_source(DeclaredSource::Plan);
+    let project = of_source(DeclaredSource::Project);
     let selection = append_declared(
         orchestrator,
         repository_root,
@@ -3835,6 +4167,47 @@ pub fn with_plan_checks(
         reuse,
         PlanCheckReason::StaleRerun,
     )
+}
+
+/// Adds a setup's checks to a selection (spec 122 requirement 17). They go
+/// through the command policy as any command does; the setup only tells the card
+/// where the command comes from and that it runs in Docker.
+pub fn with_setup_checks(
+    orchestrator: &ValidationOrchestrator,
+    repository_root: &Path,
+    selection: Selection,
+    checks: &[SetupCheck],
+    reuse: &mut CheckReuse,
+) -> Result<Selection> {
+    if checks.is_empty() {
+        return Ok(selection);
+    }
+    let mut proposed = match selection {
+        Selection::Proposed(proposed) => proposed,
+        Selection::OnlyDocumentation | Selection::NoChecksAvailable { .. } => Vec::new(),
+    };
+    for check in checks {
+        if proposed
+            .iter()
+            .any(|(existing, _)| *existing == check.check)
+            || reuse.take(&check.check)
+        {
+            continue;
+        }
+        let working_directory = if check.check.working_directory.is_empty() {
+            repository_root.to_path_buf()
+        } else {
+            repository_root.join(&check.check.working_directory)
+        };
+        let proposal = orchestrator.propose_setup_command(
+            repository_root,
+            &working_directory,
+            &check.check.command,
+            &check.command,
+        )?;
+        proposed.push((check.check.clone(), proposal));
+    }
+    Ok(Selection::Proposed(proposed))
 }
 
 /// Why a plan check is proposed, for the proposal's stored reason.

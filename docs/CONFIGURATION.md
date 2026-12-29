@@ -166,6 +166,7 @@ Command rules (`command_rule`, spec 111) decide which commands run, ask or are b
 | `shell` | `$SHELL`, otherwise `/bin/zsh` | A path to a shell | The shell that runs commands | No |
 | `command_path_from_interactive_shell` | `true` | `true`, `false` | Commands find programs on the `PATH` your Terminal has ([Which programs a command finds](USER_GUIDE.md#which-programs-a-command-finds)) | No |
 | `command_timeout_secs` | `600` | 1 or more | Seconds a command may run before it is stopped and reported as timed out | Lower only |
+| `quick_check_secs` | `120` | 0 to 3600 | How long a check of a project's setup may have taken last time for Damaian to run it by itself (spec 122, being built). A check that took longer is offered instead, and so is a full test suite Damaian has not timed yet. With `0` Damaian never runs a full test suite by itself; it still runs the tests related to a change, and a lint, type check or build until it has timed it once. Checks you add under **Project checks** always run | No. A permission profile may not set it either |
 | `max_command_output_bytes` | `1048576` (1 MiB) | Bytes | Command output kept, per stream | Yes |
 | `require_approval_for_all_commands` | `false` | `true`, `false` | Ask before every command, read-only ones included | Turn on only |
 | `require_approval_for_risky_commands` | `true` | `true`, `false` | Ask before test, build and lint commands. Applies to commands no rule allows | Turn on only |

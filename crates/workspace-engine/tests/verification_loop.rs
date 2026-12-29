@@ -7370,6 +7370,7 @@ fn a_root_with_no_detected_check_takes_the_plans_covering_checks_as_its_floor() 
         let floor = workspace_engine::DeclaredFloor {
             plan_checks: vec![check("", command), check("docs", "make docs")],
             project_checks: Vec::new(),
+            ..workspace_engine::DeclaredFloor::default()
         };
 
         let without = workspace_engine::verification::propose_completion_checks(
@@ -7418,6 +7419,7 @@ fn a_root_with_a_detected_check_takes_no_plan_floor() {
     let floor = workspace_engine::DeclaredFloor {
         plan_checks: vec![check("", "make test")],
         project_checks: Vec::new(),
+        ..workspace_engine::DeclaredFloor::default()
     };
     assert!(
         floor
@@ -7443,6 +7445,7 @@ fn a_project_check_joins_the_floor_where_the_task_touched_its_directory() {
     let floor = workspace_engine::DeclaredFloor {
         plan_checks: Vec::new(),
         project_checks: vec![check("", "cargo clippy"), check("tools", "make lint")],
+        ..workspace_engine::DeclaredFloor::default()
     };
     let ids = |touched: &[&str]| -> Vec<CheckId> {
         let touched: Vec<String> = touched.iter().map(ToString::to_string).collect();

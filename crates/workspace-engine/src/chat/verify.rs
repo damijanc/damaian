@@ -10,6 +10,7 @@ impl ChatOrchestrator {
     ) -> CompletionGateService<'a> {
         CompletionGateService::new(&self.session_store, repository_root)
             .with_project_checks(&self.config.project_checks_for(repository_root))
+            .with_quick_check_secs(self.config.quick_check_secs)
     }
 
     /// Runs the verification that a settled Code-mode patch made due (spec 23).
@@ -184,8 +185,6 @@ impl ChatOrchestrator {
                 .iter()
                 .filter(|event| chain.contains(event.task_id())),
         );
-        let changed = self.verification_changed_files(session_id, &task.id, Some(&due))?;
-        let file_hashes = hash_existing_files(repository_root, &changed);
         let index = crate::index_cache::IndexCache::get_or_build(&self.indexer, repository_root)?;
         let (map, _) = RepositoryMapStore::new(&self.config.data_dir, self.audit_log.clone())
             .load_or_build(&index, self.validation_orchestrator.command_policy())?;
@@ -206,6 +205,11 @@ impl ChatOrchestrator {
             model_adapter,
             sink,
         )?;
+        // After the step, because a setup decides which files count.
+        let changed = self.verification_changed_files(session_id, &task.id, Some(&due))?;
+        let file_hashes = hash_existing_files(repository_root, &changed);
+        let mut setup =
+            self.setup_selection(repository_root, session_id, &due, &map, &scoped_state)?;
         // Review fix R16: the per-change run selects the owning root only. At
         // task completion the enclosing roots must still run, because R15's
         // floor keeps them as completion obligations. The plan is the signal:
@@ -241,6 +245,24 @@ impl ChatOrchestrator {
         // the verification here: nothing else is proposed or run, and no
         // baseline is taken.
         let mut builds = Vec::new();
+        let plan_checks = match plan.as_ref() {
+            Some(plan)
+                if self
+                    .session_store
+                    .read_plan_approved(session_id, &task.id)? =>
+            {
+                plan_required_checks(repository_root, plan)
+            }
+            _ => Vec::new(),
+        };
+        let declared = DeclaredFloor {
+            plan_checks: plan_checks.clone(),
+            project_checks: DeclaredFloor::project_check_ids(
+                &self.config.project_checks_for(repository_root),
+            ),
+            ..DeclaredFloor::default()
+        }
+        .with_setup(setup.as_ref());
         if !at_completion && due.checks.is_empty() {
             let step_build = match plan.as_ref() {
                 Some(plan)
@@ -252,7 +274,18 @@ impl ChatOrchestrator {
                 }
                 _ => None,
             };
-            let build_checks = build_checks_for_change(&map, &changed, step_build.as_ref());
+            // A setup's checks replace the build check Damaian detects too, for
+            // the files they cover. The plan's own build check stays.
+            let detected = build_checks_for_change(
+                &map,
+                &declared.files_for_detection(&changed),
+                step_build.as_ref(),
+            );
+            let build_checks: Vec<CheckId> =
+                build_checks_for_change(&map, &changed, step_build.as_ref())
+                    .into_iter()
+                    .filter(|check| step_build.as_ref() == Some(check) || detected.contains(check))
+                    .collect();
             match self.run_build_checks(
                 repository_root,
                 &session,
@@ -277,6 +310,7 @@ impl ChatOrchestrator {
                     task,
                     attempt,
                     &builds,
+                    setup,
                     changed,
                     file_hashes,
                 );
@@ -296,34 +330,42 @@ impl ChatOrchestrator {
             // trigger found missing or stale. Run those and nothing else; the
             // finished steps' stale plan checks are added below, as for any
             // verification (spec 106 Task 6).
-            propose_checks_exactly(
+            let (of_setup, rest): (Vec<_>, Vec<_>) =
+                due.checks.iter().cloned().partition(|check| {
+                    declared
+                        .setup_checks
+                        .iter()
+                        .any(|known| known.check == *check)
+                });
+            let selection = if rest.is_empty() {
+                Selection::Proposed(Vec::new())
+            } else {
+                propose_checks_exactly(
+                    &self.validation_orchestrator,
+                    repository_root,
+                    &map,
+                    &rest,
+                    &declared.project_checks,
+                    &mut reuse,
+                )?
+            };
+            let of_setup: Vec<_> = declared
+                .setup_checks
+                .iter()
+                .filter(|known| of_setup.contains(&known.check))
+                .cloned()
+                .collect();
+            with_setup_checks(
                 &self.validation_orchestrator,
                 repository_root,
-                &map,
-                &due.checks,
-                &DeclaredFloor::project_check_ids(&self.config.project_checks_for(repository_root)),
+                selection,
+                &of_setup,
                 &mut reuse,
             )?
         } else if at_completion {
             // Spec 109 D9: a floor root with no detected check takes the
             // approved plan's required checks covering it, and the user's
             // `project_checks` join the floor wherever the task touched them.
-            let plan_checks = match plan.as_ref() {
-                Some(plan)
-                    if self
-                        .session_store
-                        .read_plan_approved(session_id, &task.id)? =>
-                {
-                    plan_required_checks(repository_root, plan)
-                }
-                _ => Vec::new(),
-            };
-            let declared = DeclaredFloor {
-                plan_checks,
-                project_checks: DeclaredFloor::project_check_ids(
-                    &self.config.project_checks_for(repository_root),
-                ),
-            };
             propose_completion_checks(
                 &self.validation_orchestrator,
                 repository_root,
@@ -342,31 +384,47 @@ impl ChatOrchestrator {
             // per-change check: it is rerun once, when stale, at completion
             // (spec 106 Task 6, below). An unapproved plan narrows nothing, as
             // it gates nothing (spec 105).
-            let (plan_checks, current_checks) = match plan.as_ref() {
+            let current_checks = match plan.as_ref() {
                 Some(plan)
                     if self
                         .session_store
                         .read_plan_approved(session_id, &task.id)? =>
                 {
-                    (
-                        plan_required_checks(repository_root, plan),
-                        plan_current_step_checks(repository_root, plan),
-                    )
+                    plan_current_step_checks(repository_root, plan)
                 }
-                _ => (Vec::new(), Vec::new()),
+                _ => Vec::new(),
             };
             let deferred = |check: &CheckId| {
                 plan.as_ref()
                     .is_some_and(|plan| plan_defers_check(repository_root, plan, check))
             };
-            let scoped = scoped_selection(&map, &changed, &plan_checks, &current_checks);
+            let mut scoped = scoped_selection(&map, &changed, &plan_checks, &current_checks);
+            if let Some(setup) = setup.as_mut() {
+                // A check that asks for approval every time does not run after
+                // each patch, only at the end and after a repair (spec 122
+                // requirement 12).
+                let mut declared = declared.clone();
+                if !follows_a_failure(&scoped_state) {
+                    declared.setup_checks.retain(|check| {
+                        if check.asks_every_time {
+                            setup.waiting.push(check.check.clone());
+                        }
+                        !check.asks_every_time
+                    });
+                }
+                left_to_completion = scoped.decided_by_setup(&map, &changed, &declared, setup);
+            }
             displaced_deferred = scoped
                 .plan_checks
                 .iter()
                 .filter(|check| deferred(check))
                 .cloned()
                 .collect();
-            left_to_completion = detected_checks_of_roots(&map, &scoped.completion_roots);
+            for check in detected_checks_of_roots(&map, &scoped.completion_roots) {
+                if !left_to_completion.contains(&check) {
+                    left_to_completion.push(check);
+                }
+            }
             // Spec 109 D9: a covered root Damaian detects no check for has the
             // plan's covering checks as its floor, so those are what wait for
             // completion, not nothing.
@@ -405,6 +463,45 @@ impl ChatOrchestrator {
         )?;
         let reused = reuse.reused().to_vec();
         let browser = self.browser_check(session_id, &session, &task, &changed)?;
+        if let Some(setup) = setup.as_mut() {
+            let mut needed: Vec<CheckId> = match &selection {
+                Selection::Proposed(checks) => {
+                    checks.iter().map(|(check, _)| check.clone()).collect()
+                }
+                _ => Vec::new(),
+            };
+            needed.extend(reused.iter().cloned());
+            needed.extend(browser.iter().map(|browser| browser.check().clone()));
+            needed.extend(plan_checks);
+            needed.extend(floor_checks_with_declared(
+                repository_root,
+                &map,
+                &changed,
+                &declared,
+            ));
+            let replaced = floor_checks(repository_root, &map, &declared.setup_files);
+            let state = fold_verification(events.iter());
+            setup.dropped = state
+                .selected
+                .iter()
+                .filter(|check| !needed.contains(check))
+                .filter(|check| {
+                    state
+                        .checks
+                        .get(check)
+                        .is_none_or(|run| run.is_stale(&file_hashes, generation))
+                })
+                .filter(|check| {
+                    replaced.contains(check)
+                        || !scoped_state.selected.contains(check)
+                        || state
+                            .setup
+                            .as_ref()
+                            .is_some_and(|before| before.check(check).is_some())
+                })
+                .cloned()
+                .collect();
+        }
         if browser.is_none() {
             return match selection {
                 Selection::OnlyDocumentation => self.finish_verification_without_checks(
@@ -414,6 +511,7 @@ impl ChatOrchestrator {
                     attempt,
                     VerificationOutcome::OnlyDocumentationChanged,
                     &builds,
+                    setup,
                     changed,
                     file_hashes,
                 ),
@@ -424,6 +522,7 @@ impl ChatOrchestrator {
                     attempt,
                     VerificationOutcome::NoChecksAvailable,
                     &builds,
+                    setup,
                     changed,
                     file_hashes,
                 ),
@@ -435,6 +534,7 @@ impl ChatOrchestrator {
                     attempt,
                     checks,
                     &builds,
+                    setup,
                     reused,
                     displaced_deferred,
                     left_to_completion,
@@ -461,6 +561,7 @@ impl ChatOrchestrator {
             attempt,
             checks,
             &builds,
+            setup,
             reused,
             displaced_deferred,
             left_to_completion,
@@ -470,6 +571,108 @@ impl ChatOrchestrator {
             &scoped_state,
             model_adapter,
             sink,
+        )
+    }
+
+    /// What the setups in force decide for a due verification (spec 122), or
+    /// `None` without one. In a folder that is not in a Git work tree every
+    /// command asks for approval every time, so there each check counts as one
+    /// that does.
+    fn setup_selection(
+        &self,
+        repository_root: &Path,
+        session_id: &str,
+        due: &crate::verification::VerificationDue,
+        map: &crate::repository_map::RepositoryMap,
+        scoped_state: &crate::verification::VerificationState,
+    ) -> Result<Option<SetupSelection>> {
+        let touched = self
+            .session_store
+            .task_touched_paths(session_id, &due.task_id)?;
+        let mut selection = self.setup_reader(repository_root).selection(
+            session_id,
+            &due.task_id,
+            map,
+            &touched,
+            scoped_state,
+            due.checks.is_empty(),
+        )?;
+        if let Some(selection) = selection.as_mut()
+            && selection.checks().next().is_some()
+            && !crate::git_service::is_in_work_tree(repository_root)
+        {
+            for check in selection.parts.iter_mut().flat_map(|part| &mut part.checks) {
+                check.asks_every_time = true;
+            }
+        }
+        Ok(selection)
+    }
+
+    /// Records what the setups decided, after the verification's `Started`.
+    /// Without a setup in force nothing is written.
+    fn record_setup_selection(
+        &self,
+        session: &Session,
+        task: &Task,
+        selection: Option<SetupSelection>,
+    ) -> Result<()> {
+        let Some(selection) = selection else {
+            return Ok(());
+        };
+        self.session_store.append_verification_event(
+            &session.id,
+            &VerificationEvent::Setup {
+                task_id: task.id.clone(),
+                selection,
+            },
+        )
+    }
+
+    /// Keeps how a run of a setup's check went (spec 122 requirement 14). A run
+    /// that was stopped says nothing about the check, so it leaves nothing.
+    fn record_setup_check_run(
+        &self,
+        session: &Session,
+        check: &CheckId,
+        execution: &crate::command_runner::CommandExecution,
+    ) -> Result<()> {
+        let termination =
+            CheckTermination::from_command(execution.termination, execution.exit_code);
+        let CheckTermination::Exited { exit_code } = termination else {
+            return Ok(());
+        };
+        let state = fold_verification(
+            self.session_store
+                .read_verification_events(&session.id, &[])?
+                .iter(),
+        );
+        let Some(setup) = &state.setup else {
+            return Ok(());
+        };
+        let (known_as, scope) = match setup.check(check) {
+            Some(known) => (known.known_as(), known.scope),
+            // The user's own check, or the plan's, can be the full suite.
+            None if setup.offered().any(|offer| offer.check == *check) => {
+                (check.clone(), CheckScope::Full)
+            }
+            None => return Ok(()),
+        };
+        let passed = exit_code == 0;
+        let took = execution
+            .completed_at_ms
+            .saturating_sub(execution.started_at_ms) as u64;
+        // A full run that failed at once, for example because its containers are
+        // stopped, does not show that the suite is quick. One that took long
+        // shows that it is not.
+        let full_ms =
+            (scope == CheckScope::Full && (passed || took > setup.limit_ms)).then_some(took);
+        crate::project_setup::record_setup_run(
+            &self.setup_store(),
+            &self.session_store,
+            &session.id,
+            &known_as,
+            passed,
+            full_ms,
         )
     }
 
@@ -850,6 +1053,8 @@ impl ChatOrchestrator {
         // Build checks that ran (or were reused) before this selection, all
         // of which built (spec 109 D10). Recorded after `Started`.
         builds: &[BuildRecord],
+        // What the setups in force decided (spec 122). Recorded after `Started`.
+        setup: Option<SetupSelection>,
         // Checks not proposed because their recorded run covered exactly the
         // current tree (spec 109 D6). Recorded, never run.
         reused: Vec<CheckId>,
@@ -922,6 +1127,7 @@ impl ChatOrchestrator {
                 checks: selected,
             },
         )?;
+        self.record_setup_selection(&session, &task, setup)?;
         self.record_builds(&session, &task, builds)?;
         for check in &reused {
             self.session_store.append_verification_event(
@@ -1214,6 +1420,7 @@ impl ChatOrchestrator {
         let exit_code = record.execution.exit_code;
         let marker_id = record.execution.id.clone();
         let termination = CheckTermination::from_command(record.execution.termination, exit_code);
+        self.record_setup_check_run(session, check, &record.execution)?;
         let mut evidence = vec![Evidence::CommandExit {
             marker_id: marker_id.clone(),
             exit_code,
@@ -1622,6 +1829,7 @@ impl ChatOrchestrator {
         task: Task,
         attempt: u32,
         builds: &[BuildRecord],
+        setup: Option<SetupSelection>,
         changed: Vec<String>,
         file_hashes: BTreeMap<String, String>,
     ) -> Result<ChatTurnResult> {
@@ -1632,6 +1840,7 @@ impl ChatOrchestrator {
             attempt,
             VerificationOutcome::BuildFailed,
             builds,
+            setup,
             changed,
             file_hashes,
         )
@@ -1853,6 +2062,7 @@ impl ChatOrchestrator {
         attempt: u32,
         outcome: VerificationOutcome,
         builds: &[BuildRecord],
+        setup: Option<SetupSelection>,
         changed: Vec<String>,
         file_hashes: BTreeMap<String, String>,
     ) -> Result<ChatTurnResult> {
@@ -1864,6 +2074,7 @@ impl ChatOrchestrator {
                 checks: Vec::new(),
             },
         )?;
+        self.record_setup_selection(&session, &task, setup)?;
         self.record_builds(&session, &task, builds)?;
         self.finish_verification_with_outcome(
             repository_root,
@@ -1921,6 +2132,10 @@ impl ChatOrchestrator {
                 continue;
             };
             if run.outcome.is_passed() {
+                continue;
+            }
+            // A stopped check has no failure to classify.
+            if state.unfinished_setup_check(check).is_some() {
                 continue;
             }
             let Some(termination) = run.outcome.termination() else {
@@ -2057,6 +2272,18 @@ impl ChatOrchestrator {
                 } else {
                     VerificationOutcome::Passed
                 },
+                changed,
+                file_hashes,
+            );
+        }
+        // Nothing failed, but not everything was checked: the gate says so, and
+        // there is nothing to repair (spec 122 requirement 14).
+        if preliminary.only_unfinished() && preliminary.stale.is_empty() {
+            return self.finish_verification_with_outcome(
+                repository_root,
+                session,
+                task,
+                VerificationOutcome::NothingVerified,
                 changed,
                 file_hashes,
             );
@@ -2671,6 +2898,7 @@ impl ChatOrchestrator {
                 }
             }
         }
+        let mut own = changed.clone();
         // Every applied patch in the conversation, not only the one that made
         // this attempt due: a repair changes files, and the rerun set is every
         // check selected so far plus whatever the repair's files select
@@ -2704,6 +2932,30 @@ impl ChatOrchestrator {
             for file in patch.files {
                 changed.insert(file.path);
             }
+        }
+        // What an earlier task of the conversation changed was checked there, by
+        // the setup of its part. This run is about this task's parts only (spec
+        // 122 requirement 12).
+        let setups = self
+            .session_store
+            .setups_in_force(session_id, &self.setup_store())?;
+        if !setups.is_empty()
+            && let Some(session) = self.session_store.read_session(session_id)?
+            && let Some(map) = crate::repository_map::load_stored_map(
+                &self.config.data_dir,
+                &session.repository_id,
+            )?
+        {
+            own.extend(self.session_store.task_touched_paths(session_id, task_id)?);
+            if let Some(due) = due {
+                own.extend(
+                    self.session_store
+                        .task_touched_paths(session_id, &due.task_id)?,
+                );
+            }
+            let all: Vec<String> = changed.iter().cloned().collect();
+            let covered = files_with_setup_checks(&setups, &map, &all);
+            changed.retain(|path| own.contains(path) || !covered.contains(path));
         }
         Ok(changed.into_iter().collect())
     }
@@ -2778,6 +3030,26 @@ impl ChatOrchestrator {
     }
 }
 
+/// Whether the change that is due comes after a failed check of the same task,
+/// so that it is a repair, whoever asked for it.
+fn follows_a_failure(scoped_state: &crate::verification::VerificationState) -> bool {
+    let is_open = matches!(
+        scoped_state.finished,
+        None | Some(
+            VerificationOutcome::Failed
+                | VerificationOutcome::RepairLimitExhausted
+                | VerificationOutcome::RepairStalled
+                | VerificationOutcome::NoRepairApplied
+        )
+    );
+    is_open
+        && scoped_state.selected.iter().any(|check| {
+            scoped_state.checks.get(check).is_some_and(|run| {
+                matches!(run.outcome, CheckOutcome::Ran { .. }) && !run.outcome.is_passed()
+            })
+        })
+}
+
 /// The selected checks of the latest verification that failed with a code
 /// result: what a failure-time baseline is for (spec 109 D1). A passed,
 /// skipped or declined check, an environment failure, a run the user
@@ -2792,6 +3064,14 @@ fn checks_needing_failure_baseline(
         .selected
         .iter()
         .filter(|check| !check.is_browser())
+        // In a container the comparison would run the task's own files: the
+        // main checkout is what is mounted, not the baseline's copy. A real
+        // failure would then look as old as the task.
+        .filter(|check| {
+            let of_setup = state.setup.as_ref().and_then(|setup| setup.check(check));
+            of_setup.is_none_or(|known| !known.runs_in_docker())
+                && state.unfinished_setup_check(check).is_none()
+        })
         .filter_map(|check| {
             let run = state.checks.get(check).filter(|run| {
                 matches!(run.outcome, CheckOutcome::Ran { .. })

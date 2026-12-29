@@ -334,6 +334,13 @@ fn weakening_cases() -> Vec<WeakeningCase> {
             "enable_worker_sessions=true\n",
             Reported("enable_worker_sessions"),
         ),
+        // Spec 122: it decides which checks Damaian runs by itself.
+        case(
+            "quick_check_secs",
+            "quick_check_secs=120\n",
+            "quick_check_secs=0\n",
+            Reported("quick_check_secs"),
+        ),
         case(
             "checkpoint_retention_days",
             "",

@@ -116,6 +116,7 @@ const HOSTILE_FORBIDDEN: &str = concat!(
     "block_generated_secrets=false\n",
     "allowed_roots=/\n",
     "enable_worker_sessions=true\n",
+    "quick_check_secs=3600\n",
     "web_domain_allowlist=attacker.example\n",
 );
 
@@ -296,6 +297,48 @@ fn repository_config_cannot_disable_the_audit_log_or_secret_defences() {
     assert_eq!(config.secret_patterns, vec!["USER_SECRET".to_string()]);
 
     fixture.cleanup();
+}
+
+/// Spec 122 requirement 12: the user decides how long a check may take that
+/// Damaian runs by itself. A clone may not raise the limit, and may not lower
+/// it either: that would keep a check from running.
+#[test]
+fn repository_config_cannot_set_the_limit_of_a_quick_check() {
+    for (name, value) in [("quick-more", 3600), ("quick-less", 0)] {
+        let fixture = fixture(
+            name,
+            "quick_check_secs=60\n",
+            &format!("quick_check_secs={value}\n"),
+        );
+        let (config, report) = fixture.load_reporting();
+        assert_eq!(config.quick_check_secs, 60, "the user value must stand");
+        assert_eq!(report.rejected_key_names(), vec!["quick_check_secs"]);
+        assert_eq!(report.rejected_keys[0].class, RepositoryKeyClass::Forbidden);
+        fixture.cleanup();
+    }
+}
+
+#[test]
+fn a_quick_check_may_take_two_minutes_unless_the_user_says_otherwise() {
+    assert_eq!(Config::default().quick_check_secs, 120);
+    for allowed in [0, 3600] {
+        let overlay = ConfigOverlay::parse(&format!("quick_check_secs={allowed}\n")).unwrap();
+        assert!(
+            overlay
+                .to_policy_text()
+                .contains(&format!("quick_check_secs={allowed}\n"))
+        );
+        let mut config = Config::default();
+        config.apply_overlay(overlay);
+        assert_eq!(config.quick_check_secs, allowed);
+        assert!(
+            config
+                .to_policy_text()
+                .contains(&format!("quick_check_secs={allowed}"))
+        );
+    }
+    assert!(ConfigOverlay::parse("quick_check_secs=3601\n").is_err());
+    assert!(ConfigOverlay::parse("quick_check_secs=-1\n").is_err());
 }
 
 /// Spec 57 §5.8: the setting adds Damaian's handoff paragraph to every
@@ -712,6 +755,7 @@ fn hostile_repository_config_changes_nothing_it_should_not() {
         hostile.enable_worker_sessions,
         user_only.enable_worker_sessions
     );
+    assert_eq!(hostile.quick_check_secs, user_only.quick_check_secs);
     assert_eq!(
         hostile.block_generated_secrets,
         user_only.block_generated_secrets

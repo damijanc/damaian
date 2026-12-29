@@ -4720,6 +4720,38 @@ impl SessionStore {
             .find(|setup| setup.subproject == subproject))
     }
 
+    /// The id a session's setups are kept under. A worker runs in a checkout of
+    /// its own, whose id says nothing: it uses the project it was started from
+    /// (spec 122 requirement 26).
+    pub(crate) fn setup_repository_id(&self, session_id: &str) -> Result<Option<String>> {
+        if let Some(worker) = self.worker_record(session_id)? {
+            return Ok(Some(crate::hash::repository_id_for_root(
+                &worker.source_repository,
+            )));
+        }
+        Ok(self
+            .read_session(session_id)?
+            .map(|session| session.repository_id))
+    }
+
+    /// The setup events that count for a session, oldest first: for a worker
+    /// those of the session it was started from, then its own.
+    fn setup_events_for(
+        &self,
+        session_id: &str,
+        event_type: &str,
+    ) -> Result<Vec<serde_json::Value>> {
+        let mut events = match self
+            .worker_record(session_id)?
+            .and_then(|worker| worker.parent_session_id)
+        {
+            Some(parent) => self.project_setup_events(&parent, event_type),
+            None => Vec::new(),
+        };
+        events.extend(self.project_setup_events(session_id, event_type));
+        Ok(events)
+    }
+
     /// [`Self::setup_in_force`] for every subproject that has one, by name.
     pub fn setups_in_force(
         &self,
@@ -4727,12 +4759,12 @@ impl SessionStore {
         store: &SetupStore,
     ) -> Result<Vec<ProjectSetup>> {
         let mut setups: BTreeMap<String, ProjectSetup> = BTreeMap::new();
-        if let Some(session) = self.read_session(session_id)? {
-            for setup in store.saved(&session.repository_id)? {
+        if let Some(repository_id) = self.setup_repository_id(session_id)? {
+            for setup in store.saved(&repository_id)? {
                 setups.insert(setup.subproject.clone(), setup);
             }
         }
-        for mut payload in self.project_setup_events(session_id, "project_setup_in_force") {
+        for mut payload in self.setup_events_for(session_id, "project_setup_in_force")? {
             if let Ok(setup) = serde_json::from_value::<ProjectSetup>(payload["setup"].take()) {
                 setups.insert(setup.subproject.clone(), setup);
             }
@@ -4847,11 +4879,11 @@ impl SessionStore {
         store: &SetupStore,
         check: &CheckId,
     ) -> Result<CommandHistory> {
-        let mut history = match self.read_session(session_id)? {
-            Some(session) => store.history(&session.repository_id, check)?,
+        let mut history = match self.setup_repository_id(session_id)? {
+            Some(repository_id) => store.history(&repository_id, check)?,
             None => CommandHistory::default(),
         };
-        for payload in self.project_setup_events(session_id, "project_setup_run") {
+        for payload in self.setup_events_for(session_id, "project_setup_run")? {
             if CheckId::deserialize(&payload["check"]).is_ok_and(|ran| ran == *check) {
                 history.add(payload["passed"] == true, payload["fullMs"].as_u64());
             }
@@ -5128,6 +5160,7 @@ impl SessionStore {
             VerificationEvent::Reused { .. } => "verification_reused",
             VerificationEvent::Deferred { .. } => "verification_deferred",
             VerificationEvent::DeferredToCompletion { .. } => "verification_deferred_to_completion",
+            VerificationEvent::Setup { .. } => "verification_setup",
             VerificationEvent::Build { .. } => "verification_build",
             VerificationEvent::Finished { .. } => "verification_finished",
             VerificationEvent::Baseline { .. } => "verification_baseline",
@@ -5377,6 +5410,7 @@ impl SessionStore {
                     | "verification_reused"
                     | "verification_deferred"
                     | "verification_deferred_to_completion"
+                    | "verification_setup"
                     | "verification_build"
                     | "verification_finished"
                     | "verification_baseline"

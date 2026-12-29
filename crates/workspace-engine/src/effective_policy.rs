@@ -157,6 +157,7 @@ pub fn rule_label(key: &str) -> Option<String> {
         "context_budget.safety_margin" => "Context safety margin",
         "max_command_output_bytes" => "Command output kept (bytes)",
         "command_timeout_secs" => "Time limit per command (seconds)",
+        "quick_check_secs" => "Longest check Damaian runs by itself (seconds)",
         "allowed_roots" => "Folders Damaian may open as a repository",
         "ignore_patterns" => "Files left out of the index",
         "restricted_patterns" => "Files Damaian may not read",

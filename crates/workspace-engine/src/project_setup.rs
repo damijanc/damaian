@@ -16,7 +16,7 @@ use crate::command_policy::{ShellLine, chain_line};
 use crate::commit::shell_quote;
 use crate::error::{ClientError, Result};
 use crate::hash::sha256;
-use crate::ignore::glob_match;
+use crate::ignore::glob_match_with_alternatives;
 use crate::indexer::is_test_path;
 use crate::path_policy::PathPolicy;
 use crate::project_facts::{FactKind, MAX_FILE_BYTES, ProjectFact, ProjectFacts};
@@ -1392,7 +1392,10 @@ pub fn changed_tests(setup: &ProjectSetup, changed: &[String]) -> Vec<String> {
                 continue;
             };
             let is_covered = command.covers.is_empty()
-                || command.covers.iter().any(|glob| glob_match(glob, inside));
+                || command
+                    .covers
+                    .iter()
+                    .any(|glob| glob_match_with_alternatives(glob, inside));
             let inside = inside.to_string();
             let can_run = fill_related(&command.command, std::slice::from_ref(&inside)).is_some();
             if is_covered && can_run && !found.contains(&inside) {
@@ -1753,8 +1756,7 @@ fn read_file(path: &Path) -> Result<Stored> {
 
 fn repository_of(sessions: &SessionStore, session_id: &str) -> Result<String> {
     sessions
-        .read_session(session_id)?
-        .map(|session| session.repository_id)
+        .setup_repository_id(session_id)?
         .ok_or_else(|| refused(&format!("Unknown session: {session_id}")))
 }
 
@@ -1819,6 +1821,10 @@ pub fn remember_declared_setup(
                 .any(|source| is_instructions_for(source, &setup.subproject))
     };
     if setup.commands.is_empty() || !setup.commands.iter().all(is_declared) {
+        return Ok(false);
+    }
+    // A worker's files may be ones the project never takes over.
+    if sessions.worker_record(session_id)?.is_some() {
         return Ok(false);
     }
     let repository_id = repository_of(sessions, session_id)?;

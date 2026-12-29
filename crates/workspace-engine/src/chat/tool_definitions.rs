@@ -7,6 +7,7 @@ use crate::project_setup::{
     SETUP_COMMAND_MAX_CHARS, SETUP_MAX_COMMANDS, SETUP_MAX_NOTES, SETUP_NOTE_MAX_CHARS,
     TESTS_PLACEHOLDER,
 };
+use crate::setup_checks::MAX_SELECTED_TESTS;
 
 /// The tools offered to providers configured with `supports_native_tools`.
 /// `run_command` mirrors the `DAMAIAN_COMMAND_V1` envelope's capability

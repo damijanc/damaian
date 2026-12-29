@@ -33,6 +33,9 @@ use std::path::{Path, PathBuf};
 /// window where that is known.
 pub const DEFAULT_CONTEXT_TOKEN_BUDGET: u32 = 64_000;
 
+/// A setup's check that took this long or less runs by itself (spec 122).
+pub const DEFAULT_QUICK_CHECK_SECS: usize = 120;
+
 pub const DEFAULT_IGNORE_PATTERNS: &[&str] = &[
     ".git/",
     ".gitignore",
@@ -444,6 +447,13 @@ pub struct Config {
     /// may shorten how long its own commands run, but may not lengthen one past
     /// what the user chose. Spec 47 requirement 5.
     pub command_timeout_secs: usize,
+    /// Seconds a setup's check may have taken last time for Damaian to run it
+    /// by itself (spec 122 requirement 12). A longer one is offered. `0` runs
+    /// no full test suite by itself.
+    ///
+    /// The user's and the administrator's only: a repository could keep its own
+    /// checks from running with it, or spend the user's time.
+    pub quick_check_secs: usize,
     pub allowed_roots: Vec<PathBuf>,
     pub ignore_patterns: Vec<String>,
     pub restricted_patterns: Vec<String>,
@@ -1741,6 +1751,7 @@ impl Config {
             context_budget_safety_margin,
             max_command_output_bytes,
             command_timeout_secs,
+            quick_check_secs,
             allowed_roots,
             ignore_patterns,
             restricted_patterns,
@@ -1888,6 +1899,18 @@ impl Config {
         ) {
             self.enable_worker_sessions = value;
             outcome.record(scope, "enable_worker_sessions", None, false);
+        }
+        // In no direction for a repository or a profile (spec 122): a longer
+        // limit spends the user's time, a shorter one skips checks.
+        if let Some(value) = scoped(
+            quick_check_secs,
+            "quick_check_secs",
+            trusted,
+            forbidden,
+            rejected,
+        ) {
+            self.quick_check_secs = value;
+            outcome.record(scope, "quick_check_secs", None, false);
         }
         if let Some(value) = scoped(shell, "shell", trusted, forbidden, rejected) {
             self.shell = value;
@@ -4288,6 +4311,11 @@ impl Config {
         );
         push_line(
             &mut output,
+            "quick_check_secs",
+            &self.quick_check_secs.to_string(),
+        );
+        push_line(
+            &mut output,
             "allowed_roots",
             &join_paths(&self.allowed_roots),
         );
@@ -4648,6 +4676,7 @@ impl Default for Config {
             context_budget: ContextBudget::default(),
             max_command_output_bytes: 1024 * 1024,
             command_timeout_secs: 600,
+            quick_check_secs: DEFAULT_QUICK_CHECK_SECS,
             allowed_roots: Vec::new(),
             ignore_patterns: DEFAULT_IGNORE_PATTERNS
                 .iter()
@@ -4828,6 +4857,7 @@ pub struct ConfigOverlay {
     pub context_budget_safety_margin: Option<u16>,
     pub max_command_output_bytes: Option<usize>,
     pub command_timeout_secs: Option<usize>,
+    pub quick_check_secs: Option<usize>,
     pub allowed_roots: Option<Vec<PathBuf>>,
     pub ignore_patterns: Option<Vec<String>>,
     pub restricted_patterns: Option<Vec<String>>,
@@ -5072,6 +5102,9 @@ classify_overlay_fields! {
     context_budget_safety_margin => Capability,
     max_command_output_bytes => Preference,
     command_timeout_secs => Capability,
+    // Spec 122 requirement 12: which checks run by themselves. Neither direction
+    // is a restriction, so repository and profile config may not set it.
+    quick_check_secs => Capability,
     allowed_roots => Capability,
     ignore_patterns => Capability,
     restricted_patterns => Capability,
@@ -5465,6 +5498,9 @@ impl ConfigOverlay {
             }
             "command_timeout_secs" => {
                 self.command_timeout_secs = Some(parse_timeout_seconds(key, value)?)
+            }
+            "quick_check_secs" => {
+                self.quick_check_secs = Some(parse_quick_check_seconds(key, value)?)
             }
             "allowed_roots" => self.allowed_roots = Some(split_paths(value)),
             "ignore_patterns" => self.ignore_patterns = Some(split_list(value)),
@@ -6170,6 +6206,7 @@ impl ConfigOverlay {
             context_budget_safety_margin,
             max_command_output_bytes,
             command_timeout_secs,
+            quick_check_secs,
             allowed_roots,
             ignore_patterns,
             restricted_patterns,
@@ -6346,6 +6383,9 @@ impl ConfigOverlay {
         }
         if let Some(value) = command_timeout_secs {
             push_line(&mut output, "command_timeout_secs", &value.to_string());
+        }
+        if let Some(value) = quick_check_secs {
+            push_line(&mut output, "quick_check_secs", &value.to_string());
         }
         if let Some(value) = allowed_roots {
             push_line(&mut output, "allowed_roots", &join_paths(value));
@@ -8098,6 +8138,18 @@ fn parse_timeout_seconds(key: &str, value: &str) -> Result<usize> {
     } else {
         Err(ClientError::InvalidInput(format!(
             "{key} must be at least 1"
+        )))
+    }
+}
+
+/// More than an hour is no quick check, so a larger value is a mistake.
+fn parse_quick_check_seconds(key: &str, value: &str) -> Result<usize> {
+    let parsed = parse_u64(key, value)?;
+    if parsed <= 3600 {
+        Ok(parsed as usize)
+    } else {
+        Err(ClientError::InvalidInput(format!(
+            "{key} must be between 0 and 3600"
         )))
     }
 }

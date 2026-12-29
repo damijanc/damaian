@@ -526,7 +526,13 @@ impl Project {
             .verify_with(session, &mut adapter, &CancelToken::new())
             .expect("the verification should run");
         Turn {
-            requests: adapter.requests,
+            // A check that waits for the end of the task lets the model carry
+            // on in the same turn. Those requests are not the step's.
+            requests: adapter
+                .requests
+                .into_iter()
+                .take_while(|request| !tool_names(request).contains(&"propose_patch"))
+                .collect(),
             labels,
             result,
         }
