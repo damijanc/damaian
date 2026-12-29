@@ -1821,6 +1821,15 @@ and does not satisfy any required check. The audit log has
 `verification_build_recorded` (or `verification_build_reused` for an unchanged
 tree).
 
+A build check that could not start, because its container is stopped or its
+compiler is missing, is not "does not build". It is recorded as an environment
+failure, and the other checks go on.
+
+**"The content is one line that only stands in for them".** The assistant sent
+something like `PLACEHOLDER` or `...` instead of a file's real content, for a file
+with ten lines of text or more. Damaian refuses the change before you see it and
+tells the assistant to send the real content. Your file is untouched.
+
 **A check did not run because it was "reused".** Its earlier run covered
 exactly the current files (same task, same changed files with the same hashes,
 no change since), so its recorded result — passed or failed — stands. The

@@ -1,6 +1,6 @@
 use super::setup_failures::{FailureStage, FailureStageResult, PendingFailureStage, RunKind};
 use super::*;
-use crate::check_failure::SetupRun;
+use crate::check_failure::{SetupRun, trouble_of_plain};
 
 impl ChatOrchestrator {
     /// The completion gate for `repository_root`, with the user's
@@ -1889,6 +1889,19 @@ impl ChatOrchestrator {
         };
         let execution = &run.execution;
         let exit_code = execution.exit_code;
+        // Nothing was compiled where the container is not running or the
+        // compiler is missing, so that says nothing about the change.
+        let output = format!("{}\n{}", execution.stderr, execution.stdout);
+        if execution.termination == CommandTermination::Exited
+            && let Some(trouble) = trouble_of_plain(&check.command, exit_code, &output)
+        {
+            return Ok(record(
+                CheckOutcome::Environment {
+                    termination: trouble.termination(),
+                },
+                None,
+            ));
+        }
         let outcome = CheckOutcome::Ran {
             exit_code,
             marker_id: execution.id.clone(),

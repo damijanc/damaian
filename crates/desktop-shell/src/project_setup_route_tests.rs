@@ -858,6 +858,12 @@ fn the_project_setup_page_prints_engine_report_data_and_offers_as_text() {
             && card.contains("other.disabled = true"),
         "{card}"
     );
+    // The verdict's text asks for one of the two, so they stay in view: in the
+    // footer, not in the collapsed details.
+    assert!(
+        card.contains("decisions.append(button)") && card.contains("footer.append(decisions)"),
+        "{card}"
+    );
     let row = crate::tests::app_js_function("drawTaskOffer");
     assert!(
         row.contains("save.disabled = true")

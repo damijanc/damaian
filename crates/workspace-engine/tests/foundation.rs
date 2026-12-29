@@ -1369,6 +1369,47 @@ fn keeps_a_redaction_placeholder_the_file_already_holds() {
     fs::remove_dir_all(repo).unwrap();
 }
 
+/// A model that sends whole files once sent the word `PLACEHOLDER` for two of
+/// them. Applying that deletes the file's text.
+#[test]
+fn refuses_one_word_as_the_content_of_a_real_file() {
+    let repo = temp_dir("patch-stand-in");
+    let code: String = (0..12)
+        .map(|line| format!("const value{line} = {line};\n"))
+        .collect();
+    write_fixture(&repo, "lib.js", &code);
+    write_fixture(&repo, "VERSION", "1.0.0\n");
+    let scanner = SecretScanner::default();
+    let config = test_config(&repo);
+    let engine = PatchEngine::new(
+        config.clone(),
+        test_audit(&repo, scanner.clone()),
+        scanner,
+        PathPolicy::new(&config),
+    );
+    let propose = |path: &str, new_content: &str, status: Option<&str>| {
+        let change = ProposedChange {
+            path: path.to_string(),
+            new_content: new_content.to_string(),
+            status: status.map(str::to_string),
+            allow_restricted: false,
+        };
+        engine.create_patch(&repo, &[change], None, "stand-in")
+    };
+
+    for stand_in in ["PLACEHOLDER", "\n...\n", "// rest of the file unchanged\n"] {
+        let error = propose("lib.js", stand_in, None).unwrap_err().to_string();
+        assert!(error.contains("lib.js has 12 lines of text"), "{error}");
+        assert!(error.contains("edit_file"), "{error}");
+    }
+    propose("lib.js", "module.exports = require('./new');\n", None).unwrap();
+    propose("lib.js", "", Some("deleted")).unwrap();
+    propose("VERSION", "1.1.0\n", None).unwrap();
+    propose("new.txt", "PLACEHOLDER", None).unwrap();
+
+    fs::remove_dir_all(repo).unwrap();
+}
+
 /// Observation 99: `unchanged_paths` names the changes whose file already
 /// holds the proposed content. A new file, even an empty one, is a change.
 #[test]

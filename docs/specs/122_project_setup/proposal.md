@@ -1,6 +1,6 @@
 # Feature Spec: Project Setup
 
-Status: In progress (specified, approved by the owner and started 2026-12-27; Tasks 1 to 10 of the eleven in [tasks.md](tasks.md) are Done)
+Status: Done 2026-12-29 (specified, approved by the owner and started 2026-12-27; all eleven tasks in [tasks.md](tasks.md); the full seven-check gate passed in CI on 2026-12-29)
 Order: 122 of 124
 Plan: none yet. This came from a review of language support with the owner on
 2026-12-27, not from a work package.
@@ -396,8 +396,11 @@ are fixed:
 10. **Real use.** With a live model, one public PHP project that uses Docker,
     one public TypeScript project, and the owner's own multi-repository
     workspace each get a correct setup and a checked change. The other seven
-    languages are not called supported until each has had the same run, which is
-    later work.
+    languages are not called supported until each has had the same run. JavaScript,
+    Python, Java, Kotlin and C# had one before the release, in Docker (owner,
+    2026-12-29; recorded in [tasks.md](tasks.md)). Rust and Go are later work.
+    The owner waived the run in their own workspace on 2026-12-29, so it has not
+    been tried there.
 11. **Two languages in one repository.** A fixture with `composer.json` and
     `package.json` in the same directory: a PHP change runs only the PHP checks,
     a TypeScript change only the TypeScript checks, and a change to both runs

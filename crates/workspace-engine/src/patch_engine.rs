@@ -290,6 +290,11 @@ impl PatchEngine {
                 old_content.as_deref().unwrap_or_default(),
                 &change.new_content,
             )?;
+            refuse_stand_in_content(
+                &target.relative_path,
+                old_content.as_deref().unwrap_or_default(),
+                &change.new_content,
+            )?;
             let status = old_content
                 .as_ref()
                 .map(|_| {
@@ -1026,6 +1031,42 @@ fn refuse_copied_placeholders(path: &str, old_content: &str, new_content: &str) 
         }
     }
     Ok(())
+}
+
+/// The fewest lines with text a file has for its replacement by one word to be
+/// taken for a mistake.
+const REAL_FILE_LINES: usize = 10;
+
+/// Refuses content that only stands in for a file, such as `PLACEHOLDER` or
+/// `// rest unchanged`, where the file itself has real text.
+///
+/// A model that must send whole files sometimes sends such a word instead, and
+/// applying it deletes the file's text. A one-line file that is code, such as
+/// `module.exports = require('./new')`, has more than one word and no comment
+/// sign, so it passes.
+fn refuse_stand_in_content(path: &str, old_content: &str, new_content: &str) -> Result<()> {
+    let mut lines = new_content
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let (Some(line), None) = (lines.next(), lines.next()) else {
+        return Ok(());
+    };
+    let is_comment = ["//", "#", "/*", "<!--", "...", "…"]
+        .iter()
+        .any(|sign| line.starts_with(sign));
+    let old_lines = old_content
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count();
+    if old_lines < REAL_FILE_LINES || !(is_comment || line.split_whitespace().count() == 1) {
+        return Ok(());
+    }
+    Err(ClientError::InvalidInput(format!(
+        "{path} has {old_lines} lines of text, and the proposed content is one line that only \
+         stands in for them, so applying it would delete the file's text. Change the lines you \
+         mean with edit_file, or send the whole file."
+    )))
 }
 
 /// The file as it was when the patch was made, rebuilt by undoing the patch's

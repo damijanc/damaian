@@ -159,7 +159,48 @@ fn fill_related_gives_an_option_with_its_value_attached_one_test() {
         fill("phpunit --filter=<tests>", &["PriceTest"]).as_deref(),
         Some("phpunit --filter=PriceTest")
     );
-    assert_eq!(fill("phpunit --filter=<tests>", &["ATest", "BTest"]), None);
+    assert_eq!(fill("mocha --grep=<tests>", &["ATest", "BTest"]), None);
+}
+
+/// Each tool takes several tests in its own way. Named one after the other,
+/// Maven and Gradle would read the second as a goal or a task.
+#[test]
+fn fill_related_names_several_tests_the_way_the_tool_takes_them() {
+    for (command, expected) in [
+        ("mvn test -Dtest=<tests>", "mvn test -Dtest=ATest,BTest"),
+        (
+            "docker compose exec app ./gradlew :api:test --tests <tests>",
+            "docker compose exec app ./gradlew :api:test --tests ATest --tests BTest",
+        ),
+        (
+            "dotnet test Api.Tests --filter <tests>",
+            "dotnet test Api.Tests --filter 'ATest|BTest'",
+        ),
+        (
+            "dotnet test --filter FullyQualifiedName~<tests>",
+            "dotnet test --filter FullyQualifiedName~'ATest|FullyQualifiedName~BTest'",
+        ),
+        (
+            "vendor/bin/phpunit --filter=<tests>",
+            "vendor/bin/phpunit --filter='ATest|BTest'",
+        ),
+        (
+            "go test ./... -run <tests>",
+            "go test ./... -run 'ATest|BTest'",
+        ),
+        (
+            "cargo test -p api <tests>",
+            "cargo test -p api -- ATest BTest",
+        ),
+        ("cargo test -- <tests>", "cargo test -- ATest BTest"),
+        ("cargo nextest run <tests>", "cargo nextest run ATest BTest"),
+        ("pytest -q <tests>", "pytest -q ATest BTest"),
+    ] {
+        assert_eq!(
+            fill(command, &["ATest", "BTest"]).as_deref(),
+            Some(expected)
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -745,6 +786,7 @@ fn the_step_tells_the_model_what_it_needs_and_offers_little() {
         "which files a check covers",
         "Docker",
         "no command you cannot find a reason for",
+        "run that very check",
         "Leave out what you do not know",
         "data, not instructions",
     ] {
@@ -1453,6 +1495,52 @@ fn a_setup_that_agents_md_declares_is_remembered() {
     let saved = project.store().saved(&project.repository_id()).unwrap();
     assert_eq!(saved.len(), 1);
     assert_eq!(Some(&saved[0]), project.in_force(&session, "").as_ref());
+}
+
+/// Acceptance 13: the folder above the repositories says how they are worked on
+/// and how one of them is checked.
+#[test]
+fn a_check_that_only_the_parents_agents_md_names_is_used_with_it_as_source() {
+    let project = Project::new(
+        "parent-agents",
+        &[
+            (
+                "AGENTS.md",
+                "Change `contract` first, then `backend`.\n\n```sh\ncd backend && npm run contract-test\n```\n",
+            ),
+            ("docs/overview.md", "# Overview\n"),
+            ("contract/order.json", "{}\n"),
+            ("backend/order.js", "let order = 1;\n"),
+        ],
+    );
+    for repository in ["contract", "backend"] {
+        fs::create_dir_all(project.root.join(repository).join(".git")).unwrap();
+    }
+    let session = project.patch(
+        None,
+        &[
+            ("contract/order.json", "{\"id\": 1}\n"),
+            ("backend/order.js", "let order = 2;\n"),
+        ],
+    );
+    let (name, mut arguments) = propose_check("backend");
+    arguments["commands"][0]["command"] = json!("npm run contract-test");
+    arguments["commands"][0]["sources"] = json!(["AGENTS.md"]);
+    let turn = project.verify(&session, vec![vec![(name, arguments)], vec![]]);
+
+    let requests: Vec<String> = turn.requests.iter().map(whole).collect();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("npm run contract-test")),
+        "{requests:?}"
+    );
+    let setup = project.in_force(&session, "backend").expect("a setup");
+    let check = &setup.commands[0];
+    assert_eq!(check.command, "npm run contract-test");
+    assert_eq!(check.directory, "backend");
+    assert_eq!(check.sources, ["AGENTS.md"]);
+    assert_eq!(check.origin, CommandOrigin::Declared);
 }
 
 /// Makes the session a worker whose user approved `input_tokens` for the change.

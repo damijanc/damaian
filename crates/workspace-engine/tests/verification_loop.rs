@@ -7276,6 +7276,54 @@ fn a_build_that_needs_approval_asks_first_and_the_verification_continues() {
     }
 }
 
+/// A container that is not running compiled nothing. The change is not said to
+/// be broken, and the verification goes on to its checks.
+#[test]
+fn a_build_in_a_stopped_container_is_not_a_build_failure() {
+    let root = temp_dir("build-stopped");
+    let data_dir = temp_dir("build-stopped-data");
+    let tools = temp_dir("build-stopped-tools");
+    cargofile(&root);
+    let (shell, log) = build_shell(&tools, Some("service \"app\" is not running\n"));
+    let engine = verify_engine(
+        &root,
+        &data_dir,
+        &shell.to_string_lossy(),
+        &["cargo test"],
+        &[],
+    );
+    let (session, task) = applied_change(
+        &engine,
+        &root,
+        &[("src/a.rs", "let a = 1;\n", "let a = 2;\n")],
+    );
+    let build = "docker compose exec app make build";
+    approved_plan_with_build(
+        &engine,
+        &session,
+        &task,
+        Some(planned(build, "", false)),
+        None,
+    );
+    let mut adapter = MockModelAdapter::new("");
+
+    let paused = run_verification(&engine, &root, &session, &mut adapter);
+    let card = paused.check_batch.as_ref().expect("a build card");
+    assert_eq!(card.checks[0].command, build);
+    let decisions = vec![(card.checks[0].id.clone(), true)];
+    let resumed = resume_checks(&engine, &card.id, &decisions, &mut adapter);
+
+    assert_eq!(logged_commands(&log, "make build"), 1);
+    let report = resumed.verification_report.as_ref().expect("a report");
+    assert_eq!(report.builds[0].status, "not_run", "{report:?}");
+    assert_ne!(report.outcome, Some(VerificationOutcome::BuildFailed));
+    assert_eq!(report.passed, vec![CheckId::new("", "cargo test")]);
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&data_dir);
+    let _ = fs::remove_dir_all(&tools);
+}
+
 /// The build event's wire shape, the fold, and the report's "Build" row.
 #[test]
 fn a_build_event_folds_into_the_report_and_never_into_the_checks() {

@@ -1664,11 +1664,12 @@ verified. See [A folder with several repositories](#a-folder-with-several-reposi
 A worker uses only the checks that run on this Mac, because the containers use
 your main checkout and not the worker's.
 
-**Languages.** This has been tried with a model on a real TypeScript project
-(pnpm, on the Mac) and a real PHP project (Composer and PHPUnit in Docker
-Compose). Damaian also reads the project files of JavaScript, Python, Java,
-Kotlin, C#, Rust and Go, but working out a setup has not been tried on a real
-project in those languages yet. Read the proposed commands with more care there.
+**Languages.** This has been tried with a model on one real project in each of
+these languages: TypeScript (on the Mac), and PHP, JavaScript, Python, Java,
+Kotlin and C# (in Docker). Damaian also reads the project files of Rust and Go,
+but working out a setup has not been tried on a real project there yet. Read the
+proposed commands with more care in those two. In C#, Damaian finds code by text
+search only, because its index does not know C# classes and methods.
 
 **Browser checks.** When a changed path is a web asset and the session already
 has a diagnostic target, the loop reruns an inspection at that page under the

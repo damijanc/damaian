@@ -7503,7 +7503,8 @@ body.worker-view #chat-model-menu {
   border-color: #d8b985;
 }
 
-.verification-report-actions {
+.verification-report-actions,
+.verification-report-decisions {
   display: flex;
   gap: 8px;
   margin-left: auto;

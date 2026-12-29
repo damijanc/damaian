@@ -194,7 +194,11 @@ fn may_help(command: &SetupCommand, trouble: Option<&CheckTrouble>, passed_once:
 /// `/app/src/Invoice.php` is `api/src/Invoice.php`. `files` are the project's
 /// files a name could mean instead. A name that fits several names none.
 pub fn named_changed_files(output: &str, changed: &[String], files: &[String]) -> Vec<String> {
-    let output = without_colors(output);
+    let output: Vec<String> = without_colors(output)
+        .lines()
+        .map(|line| jvm_frame_path(line).unwrap_or_else(|| line.to_string()))
+        .collect();
+    let output = output.join("\n");
     let mut named = BTreeSet::new();
     for word in output.split(|character: char| {
         character.is_whitespace() || "\"'`()[]{}<>,;=|".contains(character)
@@ -234,6 +238,25 @@ pub fn named_changed_files(output: &str, changed: &[String], files: &[String]) -
         }
     }
     named.into_iter().collect()
+}
+
+/// The file of a line of a Java or Kotlin stack trace, with the folders of its
+/// package: `at org.acme.UtilTest.trims(UtilTest.java:46)` is
+/// `org/acme/UtilTest.java`. Two packages often have a file of one name.
+fn jvm_frame_path(line: &str) -> Option<String> {
+    let (called, place) = line.trim().strip_prefix("at ")?.rsplit_once('(')?;
+    let file = place.strip_suffix(')')?.split(':').next()?;
+    if !(file.ends_with(".java") || file.ends_with(".kt")) {
+        return None;
+    }
+    // `java.base/java.util.ArrayList.forEach` starts with a module.
+    let called = called.rsplit('/').next().unwrap_or(called);
+    // The package ends where the class begins.
+    let package: Vec<&str> = called
+        .split('.')
+        .take_while(|part| !part.starts_with(char::is_uppercase))
+        .collect();
+    (!package.is_empty()).then(|| format!("{}/{file}", package.join("/")))
 }
 
 fn parts_of(path: &str) -> Vec<&str> {
@@ -329,6 +352,25 @@ pub(crate) fn trouble_of(
     exit_code: Option<i32>,
     output: &str,
 ) -> Option<CheckTrouble> {
+    trouble_in(&command.runs_in, exit_code, output)
+}
+
+/// The same for a command that is of no setup, such as a plan's build check.
+pub(crate) fn trouble_of_plain(
+    command: &str,
+    exit_code: Option<i32>,
+    output: &str,
+) -> Option<CheckTrouble> {
+    let is_in_docker = command.split_whitespace().next().is_some_and(is_docker);
+    let runs_in = if is_in_docker {
+        RunsIn::Docker { service: None }
+    } else {
+        RunsIn::Mac
+    };
+    trouble_in(&runs_in, exit_code, output)
+}
+
+fn trouble_in(runs_in: &RunsIn, exit_code: Option<i32>, output: &str) -> Option<CheckTrouble> {
     let exit_code = exit_code?;
     let output = without_colors(output);
     if let Some(program) = unloaded_php_program(&output) {
@@ -340,7 +382,7 @@ pub(crate) fn trouble_of(
     if exit_code == 0 {
         return None;
     }
-    if let RunsIn::Docker { service: known } = &command.runs_in
+    if let RunsIn::Docker { service: known } = runs_in
         && let Some(trouble) = docker_trouble(&output)
     {
         return Some(match trouble {
@@ -357,9 +399,8 @@ pub(crate) fn trouble_of(
         return None;
     }
     let program = output.lines().find_map(missing_program)?;
-    let in_container = matches!(command.runs_in, RunsIn::Docker { .. })
-        && !is_docker(program)
-        && program != "make";
+    let in_container =
+        matches!(runs_in, RunsIn::Docker { .. }) && !is_docker(program) && program != "make";
     Some(CheckTrouble::MissingTool(MissingTool {
         program: program.to_string(),
         hint: usual_install(program)
@@ -715,6 +756,33 @@ mod tests {
         );
         let output = "/app/node_modules/x/index.js:1";
         assert!(named_changed_files(output, &changed, &changed).is_empty());
+    }
+
+    #[test]
+    fn a_java_stack_line_tells_files_of_one_name_apart_by_their_package() {
+        let changed = strings(&["src/test/java/org/acme/UtilTest.java"]);
+        let mut files = changed.clone();
+        files.push("src/test/java/org/acme/help/UtilTest.java".to_string());
+        for output in [
+            "\tat org.acme.UtilTest.trims(UtilTest.java:46)",
+            "    at org.acme.UtilTest$Inner.lambda$trims$0(UtilTest.java:46)",
+        ] {
+            assert_eq!(named_changed_files(output, &changed, &files), changed);
+        }
+        for output in [
+            "\tat org.acme.help.UtilTest.trims(UtilTest.java:46)",
+            "\tat com.other.UtilTest.trims(UtilTest.java:46)",
+            "\tat java.base/java.util.ArrayList.forEach(ArrayList.java:1596)",
+            "[ERROR] UtilTest.java:46",
+        ] {
+            assert!(
+                named_changed_files(output, &changed, &files).is_empty(),
+                "{output}"
+            );
+        }
+        let changed = strings(&["app/src/test/kotlin/app/cash/LocaleTest.kt"]);
+        let output = "    at app.cash.LocaleTest.Same language is preferred(LocaleTest.kt:30)";
+        assert_eq!(named_changed_files(output, &changed, &changed), changed);
     }
 
     #[test]

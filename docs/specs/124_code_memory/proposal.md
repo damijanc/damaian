@@ -7,8 +7,8 @@ projects ([#122 context §4](../122_project_setup/context.md)).
 Depends on: [#28](../28_memory_model_and_storage/proposal.md),
 [#29](../29_memory_creation_and_consent/proposal.md) and
 [#30](../30_memory_retrieval_and_lifecycle/proposal.md) (memory) — built;
-[#122](../122_project_setup/proposal.md) (project setup) — in progress. Only its
-Task 1 is needed, which finds the repositories inside an opened folder. It is done.
+[#122](../122_project_setup/proposal.md) (project setup) — built (Done 2026-12-29). Only its
+Task 1 is needed, which finds the repositories inside an opened folder.
 
 The word "finding" is taken: spec 22 uses it for the results of failed checks. So
 this spec says **note**, and the user reads "Saved to memory".

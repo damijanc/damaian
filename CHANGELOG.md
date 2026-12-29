@@ -29,7 +29,7 @@ harness, and **Release** covers packaging, signing and distribution.
 
 | | |
 |---|---|
-| **After that** | - Find out how a project is installed, started and tested, also in Docker and with mixed languages, run only the tests related to a change, and work on a folder that holds several repositories as one project.<br>- Test what a provider and model actually support (tool calls, reasoning, usage reporting, published limits), and warn when a model can't call tools.<br>- Accept a pasted screenshot, and let the agent look at the screenshots its own browser diagnostics already capture.<br>- Create a pull request one step at a time, with progress and errors shown beside the button you clicked, and recovery cards that close once the check has an answer. |
+| **After that** | - Test what a provider and model actually support (tool calls, reasoning, usage reporting, published limits), and warn when a model can't call tools.<br>- Accept a pasted screenshot, and let the agent look at the screenshots its own browser diagnostics already capture.<br>- Create a pull request one step at a time, with progress and errors shown beside the button you clicked, and recovery cards that close once the check has an answer. |
 | **Later** | - Run several agents in parallel, only if measurement shows it beats a single agent. Abandoning it is a legitimate outcome. |
 
 ## Releases

@@ -1357,7 +1357,8 @@ fn command_line(command: &SetupCommand) -> String {
 /// `None` when a value cannot be passed safely: without a test, for a value
 /// that would be read as an option or holds an invisible character, and where
 /// the placeholder stands for the program itself or for a file that is written.
-/// `None` also where an option can take one test only and there are more.
+/// `None` also where an option can take one test only, as far as is known, and
+/// there are more.
 pub fn fill_related(command: &str, tests: &[String]) -> Option<String> {
     let (before, after) = command.split_once(TESTS_PLACEHOLDER)?;
     let usable = |test: &String| is_name(test) && !test.starts_with('-');
@@ -1390,6 +1391,11 @@ pub fn fill_related(command: &str, tests: &[String]) -> Option<String> {
     if !tests.iter().all(|test| test.chars().all(passes)) {
         return None;
     }
+    if tests.len() > 1
+        && let Some(filled) = several_for_an_option(before, tests)
+    {
+        return Some(format!("{before}{filled}{after}"));
+    }
     let attached = before
         .chars()
         .next_back()
@@ -1412,6 +1418,35 @@ pub fn fill_related(command: &str, tests: &[String]) -> Option<String> {
         shell_word(&tests.join(" "))
     };
     Some(format!("{before}{filled}{after}"))
+}
+
+/// Several tests for an option that takes them in a way of its own. Named one
+/// after the other, the second one would be read as a goal, a task or a file.
+fn several_for_an_option(before: &str, tests: &[String]) -> Option<String> {
+    let words: Vec<&str> = before.split_whitespace().collect();
+    let option = words.last()?;
+    let runs = |names: &[&str]| words.iter().any(|word| names.contains(&file_name(word)));
+    let quoted = || tests.iter().map(|test| shell_word(test));
+    if matches!(*option, "-Dtest=" | "-Dit.test=") {
+        return Some(quoted().collect::<Vec<_>>().join(","));
+    }
+    if *option == "--tests" && runs(&["gradle", "gradlew"]) {
+        return Some(quoted().collect::<Vec<_>>().join(" --tests "));
+    }
+    if matches!(*option, "--filter" | "--filter=") && runs(&["phpunit", "pest", "dotnet"]) {
+        return Some(shell_word(&tests.join("|")));
+    }
+    // `--filter FullyQualifiedName~<tests>`.
+    if option.ends_with('~') && runs(&["dotnet"]) {
+        return Some(shell_word(&tests.join(&format!("|{option}"))));
+    }
+    if matches!(*option, "-run" | "-run=") && runs(&["go"]) {
+        return Some(shell_word(&tests.join("|")));
+    }
+    // `cargo test` takes one name itself and hands on the rest after `--`.
+    let is_cargo_test = runs(&["cargo"]) && words.contains(&"test") && !words.contains(&"nextest");
+    (is_cargo_test && !words.contains(&"--") && before.ends_with(char::is_whitespace))
+        .then(|| format!("-- {}", quoted().collect::<Vec<_>>().join(" ")))
 }
 
 fn is_variable_name(name: &str) -> bool {

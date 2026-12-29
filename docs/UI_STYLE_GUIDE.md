@@ -669,8 +669,9 @@ the last word or push the answer out of view.
   with one touched its name appears once. `couldNotRun`, `unreliable`,
   `undecided`, `leftFailing`, `withoutTests` and the offered checks print the
   engine's sentences from `display`, never wording of the page's own.
-- **Try to fix** and **Leave them** are buttons beside the engine's
-  `report.actions` when the action kind is `try_to_fix` or `leave_failing`.
+- **Try to fix** and **Leave them** are buttons in the card's footer, always in
+  view, when `report.actions` has the kind `try_to_fix` or `leave_failing`; the
+  details keep the engine's sentence on each.
   One click starts one repair or decision; both buttons disable while it runs
   and the server refuses a stale one in plain words. A reloaded report keeps
   both buttons from the session's verification actions.

@@ -17422,6 +17422,10 @@ function createVerificationReportCard(
   // The buttons sit beside the engine's own words; a click is guarded here and
   // checked again by the server, which refuses once the task went on.
   let decisionRunning = false;
+  // In view, because the verdict's text asks for one of them. The details keep
+  // what each does.
+  const decisions = document.createElement("div");
+  decisions.className = "verification-report-decisions";
   const actionNodes = (report.actions || []).map((action) => {
     const line = document.createElement("div");
     line.className = "verification-report-action";
@@ -17445,7 +17449,7 @@ function createVerificationReportCard(
     button.addEventListener("click", async () => {
       if (decisionRunning) return;
       decisionRunning = true;
-      const buttons = [...panel.querySelectorAll(".verification-report-action button")];
+      const buttons = [...decisions.querySelectorAll("button")];
       for (const other of buttons) other.disabled = true;
       label = button.textContent;
       button.textContent = action.kind === "try_to_fix" ? "Trying to fix…" : "Leaving…";
@@ -17459,7 +17463,7 @@ function createVerificationReportCard(
         button.textContent = label;
       }
     });
-    line.append(button);
+    decisions.append(button);
     return line;
   });
   // Offered checks come as engine sentences, including the last run time;
@@ -17503,6 +17507,7 @@ function createVerificationReportCard(
   const footer = document.createElement("div");
   footer.className = "verification-report-footer";
   footer.append(createDisclosure(counts.join(" · "), panel));
+  if (decisions.childElementCount) footer.append(decisions);
   card.append(panel, footer);
 
   // Spec 96: at the repair limit, the explicit decision starts exactly one
@@ -17756,8 +17761,8 @@ function createVerificationOfferCard(due) {
 // ended, the server refuses them, so their buttons go.
 function retireVerificationActions() {
   for (const card of document.querySelectorAll(".verification-actions")) card.remove();
-  for (const button of document.querySelectorAll(".verification-report-action button")) {
-    button.remove();
+  for (const row of document.querySelectorAll(".verification-report-decisions")) {
+    row.remove();
   }
 }
 
