@@ -2,7 +2,7 @@ use serde::Serialize;
 use workspace_engine::{ClientError, Result};
 
 use crate::metrics::{MetricSet, MetricValue};
-use crate::record::{AssertionOutcome, RunRecord};
+use crate::record::{AssertionOutcome, CapabilitySet, RunRecord};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,7 +45,11 @@ pub fn failed_assertions(report: &Report) -> Vec<(String, AssertionOutcome)> {
 pub fn to_text(report: &Report) -> String {
     let mut out = String::new();
     out.push_str("Damaian evaluation report\n");
-    out.push_str(&format!("version: {}\n\n", report.damaian_version));
+    out.push_str(&format!("version: {}\n", report.damaian_version));
+    if let Some(capabilities) = capability_header(report) {
+        out.push_str(&format!("capabilities: {capabilities}\n"));
+    }
+    out.push('\n');
 
     out.push_str("Scenarios\n");
     for record in &report.records {
@@ -180,4 +184,40 @@ pub fn to_text(report: &Report) -> String {
         }
     }
     out
+}
+
+/// The capability sets present in the report, one per distinct set, in the
+/// header so a reader sees which capabilities produced the numbers. Runs in
+/// the same tier normally share one; a hand-built mixed report lists each.
+fn capability_header(report: &Report) -> Option<String> {
+    let mut distinct: Vec<&CapabilitySet> = Vec::new();
+    for record in &report.records {
+        if !distinct.contains(&&record.capabilities) {
+            distinct.push(&record.capabilities);
+        }
+    }
+    if distinct.is_empty() {
+        return None;
+    }
+    Some(
+        distinct
+            .iter()
+            .map(|capabilities| {
+                let probe_version = capabilities
+                    .probe_version
+                    .map(|version| version.to_string())
+                    .unwrap_or_else(|| "none".to_string());
+                let warnings = if capabilities.warnings.is_empty() {
+                    "none".to_string()
+                } else {
+                    capabilities.warnings.join(" | ")
+                };
+                format!(
+                    "mode={} probeVersion={} effort={} warnings={}",
+                    capabilities.mode, probe_version, capabilities.effort, warnings
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; "),
+    )
 }

@@ -10,7 +10,10 @@ use eval_harness::record::{
 use eval_harness::report;
 use eval_harness::scenario::{self, Tier};
 use eval_harness::trace::{self, Trace};
-use workspace_engine::{ConfigOverlay, SecretScanner, SessionStore};
+use workspace_engine::{
+    Capability, CapabilityStore, ConfigOverlay, ModelCapabilityProfile, Observation, PROBE_VERSION,
+    PublishedLimits, SecretScanner, SessionStore,
+};
 
 const FAKE_AWS_KEY: &str = "AKIAIOSFODNN7EXAMPLE";
 
@@ -354,6 +357,7 @@ fn a_record_serializes_with_the_field_names_the_spec_defines() {
         "assertions",
         "toolRounds",
         "explorationRounds",
+        "capabilities",
     ] {
         assert!(json.get(key).is_some(), "run record is missing `{key}`");
     }
@@ -1934,6 +1938,260 @@ fn live_tier_runs_one_scenario_against_a_real_provider() {
     assert!(
         record.tokens.input > 0,
         "a live run must record a token figure, measured or estimated"
+    );
+}
+
+/// Spec 117 §5.9: the probe command and the live tier share the same required
+/// variables, and `profile` mode resolves the provider's declared entry through
+/// a stored profile without changing its tools and records any warning.
+#[test]
+fn forced_mode_is_the_existing_live_config() {
+    let dir = eval_harness::guard::eval_data_dir().expect("temp dir");
+    for (provider, model) in [
+        ("deepseek", "deepseek-v4-flash"),
+        ("openrouter", "openai/gpt-4.1"),
+        ("openai", "gpt-4.1"),
+    ] {
+        let present = eval_harness::runner::live_config(&dir, provider, model);
+        let forced = eval_harness::runner::live_config_for_mode(
+            &dir,
+            provider,
+            model,
+            eval_harness::runner::CapabilityMode::Forced,
+        )
+        .expect("forced mode should build the config");
+        assert_eq!(
+            forced, present,
+            "{provider}: forced mode must stay today's live_config byte for byte"
+        );
+
+        // Pin what today's configuration is, so a change to live_config itself
+        // cannot quietly redefine the forced set.
+        assert_eq!(present.model_provider, provider);
+        assert_eq!(present.model_name, model);
+        assert_eq!(present.data_dir, dir);
+        assert_eq!(present.model_providers.len(), 1);
+        let entry = &present.model_providers[0];
+        assert_eq!(entry.id, provider);
+        assert_eq!(entry.label, provider);
+        assert_eq!(entry.base_url, present.model_base_url);
+        assert_eq!(entry.api_key_env, present.model_api_key_env);
+        assert_eq!(entry.models, vec![model.to_string()]);
+        assert!(entry.supports_native_tools);
+        assert!(entry.provider_reports_usage);
+        assert_eq!(entry.max_output_tokens, None);
+        assert_eq!(entry.context_token_budget, None);
+        assert_eq!(entry.context_window, None);
+        assert_eq!(entry.price_per_million_input_tokens, None);
+        assert_eq!(entry.price_per_million_output_tokens, None);
+        assert_eq!(entry.price_per_million_cached_input_tokens, None);
+        assert!(!entry.supports_explicit_cache_breakpoints);
+        assert_eq!(entry.supports_image_input, None);
+        assert_eq!(entry.image_token_rule, None);
+        assert_eq!(present.provider_capabilities, CapabilityStore::default());
+    }
+}
+
+#[test]
+fn profile_mode_keeps_declared_native_tools_and_records_the_warning() {
+    let dir = eval_harness::guard::eval_data_dir().expect("temp dir");
+    let provider = "deepseek";
+    let model = "deepseek-v4-flash";
+    let declared = eval_harness::runner::live_config_for_mode(
+        &dir,
+        provider,
+        model,
+        eval_harness::runner::CapabilityMode::Profile,
+    )
+    .expect("profile mode should build the declared config");
+    let base_url = declared.model_base_url.clone();
+    let scanner = SecretScanner::default();
+    let mut results = BTreeMap::new();
+    results.insert(
+        Capability::NativeToolCall,
+        Observation::unsupported("the provider rejected tools", &scanner),
+    );
+    results.insert(
+        Capability::ReasoningEffort,
+        Observation::unsupported("unknown field reasoning_effort", &scanner),
+    );
+    let profile = ModelCapabilityProfile {
+        provider: provider.to_string(),
+        model: model.to_string(),
+        base_url,
+        probe_version: PROBE_VERSION,
+        probed_at: "2026-12-30T00:00:00Z".to_string(),
+        damaian_version: "test".to_string(),
+        results,
+        limits: PublishedLimits::default(),
+        image_calibration: None,
+    };
+    CapabilityStore::new(vec![profile])
+        .save(&dir)
+        .expect("store the mock profile");
+
+    let config = eval_harness::runner::live_config_for_mode(
+        &dir,
+        provider,
+        model,
+        eval_harness::runner::CapabilityMode::Profile,
+    )
+    .expect("profile mode should load the stored profile");
+    assert!(
+        config.supports_native_tools(),
+        "a profile never changes the provider's declared native tools"
+    );
+    let warning = config
+        .native_tools_warning()
+        .expect("an unsupported native-tools profile must warn");
+    assert!(
+        warning.contains("can't make native tool calls"),
+        "{warning}"
+    );
+    assert!(warning.contains("the provider rejected tools"), "{warning}");
+
+    let set = eval_harness::runner::capability_set(
+        &config,
+        eval_harness::runner::CapabilityMode::Profile,
+    );
+    assert_eq!(set.mode, "profile");
+    assert_eq!(set.probe_version, Some(PROBE_VERSION));
+    assert_eq!(
+        set.effort, "omitted",
+        "effort unsupported in the profile omits the effort field"
+    );
+    assert_eq!(set.warnings, vec![warning.clone()]);
+
+    let mut record = RunRecord::new("scenario", "4", "live", provider, model);
+    record.native_tools = config.supports_native_tools();
+    record.capabilities = set;
+    let json = serde_json::to_value(&record).expect("serialize");
+    assert_eq!(json["nativeTools"], true);
+    assert_eq!(json["capabilities"]["mode"], "profile");
+    assert_eq!(json["capabilities"]["probeVersion"], PROBE_VERSION);
+    assert_eq!(json["capabilities"]["effort"], "omitted");
+    assert!(
+        json["capabilities"]["warnings"]
+            .as_array()
+            .expect("warnings array")
+            .iter()
+            .any(|entry| entry.as_str() == Some(warning.as_str())),
+        "the warning must be in the record: {json}"
+    );
+
+    let built = report::build(vec![record]);
+    let text = report::to_text(&built);
+    let header = text.lines().take(4).collect::<Vec<_>>().join("\n");
+    assert!(
+        header.contains("capabilities: mode=profile probeVersion=1 effort=omitted warnings="),
+        "the report header must name the capability set:\n{header}"
+    );
+    assert!(
+        header.contains(&warning),
+        "the header must carry the warning:\n{header}"
+    );
+}
+
+#[test]
+fn an_unknown_capability_mode_is_refused() {
+    use eval_harness::runner::CapabilityMode;
+
+    assert_eq!(CapabilityMode::parse(None).unwrap(), CapabilityMode::Forced);
+    assert_eq!(
+        CapabilityMode::parse(Some("forced")).unwrap(),
+        CapabilityMode::Forced
+    );
+    assert_eq!(
+        CapabilityMode::parse(Some("profile")).unwrap(),
+        CapabilityMode::Profile
+    );
+    let error = CapabilityMode::parse(Some("auto")).expect_err("unknown mode must be refused");
+    let message = format!("{error:?}");
+    assert!(message.contains("DAMAIAN_EVAL_CAPABILITIES"), "{message}");
+    assert!(message.contains("auto"), "{message}");
+}
+
+#[test]
+fn the_probe_refuses_without_the_variables() {
+    let missing_provider = eval_harness::runner::eval_target(None, Some("model"))
+        .expect_err("a missing provider must be refused");
+    assert!(
+        format!("{missing_provider:?}").contains("DAMAIAN_EVAL_PROVIDER"),
+        "{missing_provider:?}"
+    );
+    let missing_model = eval_harness::runner::eval_target(Some("provider"), None)
+        .expect_err("a missing model must be refused");
+    assert!(
+        format!("{missing_model:?}").contains("DAMAIAN_EVAL_MODEL"),
+        "{missing_model:?}"
+    );
+
+    if std::env::var("DAMAIAN_EVAL_PROVIDER").is_ok() || std::env::var("DAMAIAN_EVAL_MODEL").is_ok()
+    {
+        return; // a real live run is configured; nothing to assert about absence
+    }
+    let error = eval_harness::runner::probe().expect_err("probe must refuse without the variables");
+    assert!(
+        format!("{error:?}").contains("DAMAIAN_EVAL_PROVIDER"),
+        "the probe refusal should name the missing variable, got: {error:?}"
+    );
+}
+
+/// Runs `damaian-eval probe` and then one live-tier scenario in `profile` mode
+/// against a real provider. Never run by CI (needs credentials and network and
+/// spends money).
+///
+/// ```text
+/// DAMAIAN_EVAL_PROVIDER=deepseek \
+/// DAMAIAN_EVAL_MODEL=deepseek-v4-flash \
+///   cargo test -p eval-harness --locked -- --ignored probe_and_profile_mode
+/// ```
+///
+/// The provider's API-key variable (`DEEPSEEK_API_KEY` for `deepseek`, etc.)
+/// must be set in the environment. `DAMAIAN_EVAL_SCENARIO` may name another
+/// scenario file from `scenarios/`. The test prints the probe profile and each
+/// scenario assertion and writes the profile and run data only under the fresh
+/// temporary data directories the harness creates, never the user's data
+/// directory.
+#[test]
+#[ignore = "needs provider credentials and network"]
+fn probe_and_profile_mode_run_against_a_real_provider() {
+    let outcome = eval_harness::runner::probe().expect("the probe should run");
+    println!(
+        "probe {} / {} stored={} results={:?}",
+        outcome.profile.provider, outcome.profile.model, outcome.stored, outcome.profile.results
+    );
+    assert!(
+        outcome.stored,
+        "the probe did not connect, so no profile was stored"
+    );
+
+    // The test itself selects profile mode, so its command cannot accidentally
+    // measure the forced set.
+    unsafe { std::env::set_var("DAMAIAN_EVAL_CAPABILITIES", "profile") };
+    let name = std::env::var("DAMAIAN_EVAL_SCENARIO")
+        .unwrap_or_else(|_| "file_references.toml".to_string());
+    let loaded = scenario::load(&scenario::scenarios_dir().join(name)).expect("scenario");
+    let built = eval_harness::run_scenarios(std::slice::from_ref(&loaded), Tier::Live)
+        .expect("live profile run");
+    let record = &built.records[0];
+    println!(
+        "profile scenario {}: provider={} model={} capabilities={:?}",
+        record.scenario, record.provider, record.model, record.capabilities
+    );
+    assert_eq!(record.tier, "live");
+    assert_eq!(record.capabilities.mode, "profile");
+    assert_eq!(record.capabilities.probe_version, Some(PROBE_VERSION));
+    assert_eq!(record.provider, outcome.profile.provider);
+    assert_eq!(record.model, outcome.profile.model);
+    assert!(
+        record.model_calls > 0,
+        "the scenario must call the provider"
+    );
+    let failures = report::failed_assertions(&built);
+    assert!(
+        failures.is_empty(),
+        "the live profile run failed its scenario's assertions: {failures:?}"
     );
 }
 

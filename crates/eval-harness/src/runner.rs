@@ -3,20 +3,22 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use workspace_engine::{
-    AgentCommandProposal, AgentPatchProposal, CancelToken, ChatTurnOptions, ClientError, Config,
-    ConfigOverlay, ContextDecision, ContextKind, CurlModelTransport, MemoryProposal, MemoryScope,
-    MemoryState, MemoryStore, MemoryStoreConfig, MemoryTarget, MockModelAdapter, ModelAdapter,
-    ModelProviderConfig, ModelRequest, ModelRun, ProcessRegistry, ProjectIdentity,
-    ProjectKeySource, ProposalOrigin, Result, RoundBudgetDecision, SecretScanner, SessionStore,
-    SetupStore, SkillReviewDecision, SkillSource, Task, TaskExecutionBudget, TaskStatus,
-    TaskTerminalOutcome, ToolCall, TurnProgress, TurnSink, UsageSource, UserConfirmation,
-    VerificationEvent, VerificationReport, WithinTurnCompactionAttemptOutcome, WorkerRecord,
-    WorkspaceEngine, classify_session, evidence_ref_for, list_skills, resume, review_skill,
+    AgentCommandProposal, AgentPatchProposal, AuditLog, CancelToken, ChatTurnOptions, ClientError,
+    Config, ConfigOverlay, ContextDecision, ContextKind, CurlModelTransport, MemoryProposal,
+    MemoryScope, MemoryState, MemoryStore, MemoryStoreConfig, MemoryTarget, MockModelAdapter,
+    ModelAdapter, ModelCapabilityProfile, ModelProviderConfig, ModelRequest, ModelRun,
+    ProbeOptions, ProcessRegistry, ProjectIdentity, ProjectKeySource, ProposalOrigin, Result,
+    RoundBudgetDecision, SecretScanner, SessionStore, SetupStore, SkillReviewDecision, SkillSource,
+    Task, TaskExecutionBudget, TaskStatus, TaskTerminalOutcome, ToolCall, TurnProgress, TurnSink,
+    UsageSource, UserConfirmation, VerificationEvent, VerificationReport,
+    WithinTurnCompactionAttemptOutcome, WorkerRecord, WorkspaceEngine, classify_session,
+    evidence_ref_for, list_skills, ollama_truncation_warning, resume, review_skill,
+    run_provider_test, store_provider_test,
 };
 
 use crate::fixture::{self, Materialized};
 use crate::record::{
-    CacheUsage, MemoryRecallCounts, RecordedApproval, RecordedCheck, RecordedPlan,
+    CacheUsage, CapabilitySet, MemoryRecallCounts, RecordedApproval, RecordedCheck, RecordedPlan,
     RecordedRecovery, RunRecord, Tokens,
 };
 use crate::scenario::{
@@ -361,6 +363,7 @@ pub fn run(scenario: &Scenario) -> Result<Run> {
         "deterministic",
         "mock",
         "mock",
+        CapabilityMode::Forced,
     )?;
     run.stub_requests = stub.as_ref().map(StubServer::requests).unwrap_or(0);
     // The adapter is the only place the tier can see what a request actually
@@ -738,16 +741,8 @@ pub fn run_live(scenario: &Scenario) -> Result<Run> {
         return Ok(skipped);
     }
 
-    let provider = std::env::var("DAMAIAN_EVAL_PROVIDER").map_err(|_| {
-        ClientError::InvalidInput(
-            "the live tier needs DAMAIAN_EVAL_PROVIDER (and that provider's API-key variable); \
-             it is never run by CI"
-                .to_string(),
-        )
-    })?;
-    let model = std::env::var("DAMAIAN_EVAL_MODEL").map_err(|_| {
-        ClientError::InvalidInput("the live tier needs DAMAIAN_EVAL_MODEL".to_string())
-    })?;
+    let (provider, model) = eval_target_from_env()?;
+    let mode = CapabilityMode::from_env()?;
 
     // The page server is tier-independent: the live tier asks a real model the
     // same question the deterministic one scripts, so it fetches the same
@@ -756,17 +751,27 @@ pub fn run_live(scenario: &Scenario) -> Result<Run> {
     let scenario = with_stub_base(scenario, stub.as_ref());
 
     let materialized = fixture::materialize(&scenario.fixture)?;
-    let mut config = live_config(&materialized.data_dir, &provider, &model);
+    let mut config = match mode {
+        CapabilityMode::Forced => live_config(&materialized.data_dir, &provider, &model),
+        CapabilityMode::Profile => {
+            // Profile mode measures the provider before the scenario so the
+            // configuration resolves from that profile, not from a guess.
+            let (_, stored) = probe_into(&materialized.data_dir, &provider, &model)?;
+            if !stored {
+                return Err(ClientError::InvalidInput(
+                    "the capability probe did not connect; no profile was stored, so profile \
+                     mode cannot resolve capabilities"
+                        .to_string(),
+                ));
+            }
+            profile_config(&materialized.data_dir, &provider, &model)?
+        }
+    };
     apply_scenario_config(&mut config, &scenario);
     approve_skills(&mut config, &materialized.root, &scenario.approve_skills)?;
     pre_approve_stub(&mut config, stub.as_ref());
 
-    let api_key = std::env::var(&config.model_api_key_env).map_err(|_| {
-        ClientError::InvalidInput(format!(
-            "{} is required for the live tier",
-            config.model_api_key_env
-        ))
-    })?;
+    let api_key = required_api_key(&config)?;
     let transport = CurlModelTransport::new(
         &config.model_base_url,
         api_key,
@@ -790,9 +795,194 @@ pub fn run_live(scenario: &Scenario) -> Result<Run> {
         "live",
         &provider,
         &model,
+        mode,
     )?;
     run.stub_requests = stub.as_ref().map(StubServer::requests).unwrap_or(0);
     Ok(run)
+}
+
+/// The capability set a live run uses (spec 117 §5.9, D10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapabilityMode {
+    /// Today's live configuration: native tools on, no profile.
+    Forced,
+    /// The provider's declared configuration, resolved through a profile the
+    /// run probes first.
+    Profile,
+}
+
+impl CapabilityMode {
+    /// The stable name recorded in each run.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Forced => "forced",
+            Self::Profile => "profile",
+        }
+    }
+
+    /// Parses `DAMAIAN_EVAL_CAPABILITIES`: unset or `forced` is today's set,
+    /// `profile` opts in, and anything else is refused rather than guessed.
+    pub fn parse(value: Option<&str>) -> Result<Self> {
+        match value {
+            None | Some("forced") => Ok(Self::Forced),
+            Some("profile") => Ok(Self::Profile),
+            Some(other) => Err(ClientError::InvalidInput(format!(
+                "DAMAIAN_EVAL_CAPABILITIES must be `forced` or `profile`, got `{other}`"
+            ))),
+        }
+    }
+
+    pub fn from_env() -> Result<Self> {
+        match std::env::var("DAMAIAN_EVAL_CAPABILITIES") {
+            Ok(value) => Self::parse(Some(&value)),
+            Err(std::env::VarError::NotPresent) => Ok(Self::Forced),
+            Err(_) => Err(ClientError::InvalidInput(
+                "DAMAIAN_EVAL_CAPABILITIES is not valid Unicode".to_string(),
+            )),
+        }
+    }
+}
+
+/// The provider and model a live run or the probe is for. Shared so both
+/// refuse with the same message when either variable is missing.
+pub fn eval_target(provider: Option<&str>, model: Option<&str>) -> Result<(String, String)> {
+    let provider = provider.ok_or_else(|| {
+        ClientError::InvalidInput(
+            "the live tier needs DAMAIAN_EVAL_PROVIDER (and that provider's API-key variable); \
+             it is never run by CI"
+                .to_string(),
+        )
+    })?;
+    let model = model.ok_or_else(|| {
+        ClientError::InvalidInput("the live tier needs DAMAIAN_EVAL_MODEL".to_string())
+    })?;
+    Ok((provider.to_string(), model.to_string()))
+}
+
+fn eval_target_from_env() -> Result<(String, String)> {
+    let provider = std::env::var("DAMAIAN_EVAL_PROVIDER").ok();
+    let model = std::env::var("DAMAIAN_EVAL_MODEL").ok();
+    eval_target(provider.as_deref(), model.as_deref())
+}
+
+fn required_api_key(config: &Config) -> Result<String> {
+    std::env::var(&config.model_api_key_env).map_err(|_| {
+        ClientError::InvalidInput(format!(
+            "{} is required for the live tier",
+            config.model_api_key_env
+        ))
+    })
+}
+
+/// The configuration for a provider and model in `mode`: `forced` is
+/// [`live_config`] unchanged, `profile` is the provider's declared entry with
+/// the capability profiles stored in `data_dir` loaded.
+///
+/// Separate from [`run_live`] so the capability set it produces can be asserted
+/// without credentials — the tiers disagreeing about that set is a defect that
+/// no credential-free test could otherwise reach.
+pub fn live_config_for_mode(
+    data_dir: &Path,
+    provider: &str,
+    model: &str,
+    mode: CapabilityMode,
+) -> Result<Config> {
+    match mode {
+        CapabilityMode::Forced => Ok(live_config(data_dir, provider, model)),
+        CapabilityMode::Profile => profile_config(data_dir, provider, model),
+    }
+}
+
+/// The provider's declared configuration for profile mode: the built-in (or
+/// configured) entry supplies its own declarations, the model is the one asked
+/// for, and the capability profiles in `data_dir` are loaded from the data
+/// directory the way the product loads them.
+pub fn profile_config(data_dir: &Path, provider: &str, model: &str) -> Result<Config> {
+    let mut config = Config {
+        data_dir: data_dir.to_path_buf(),
+        ..Config::default()
+    };
+    config.model_provider = provider.to_string();
+    // Unlike `live_config`, nothing is pushed here: the provider's declared
+    // entry is what `apply_model_provider_defaults` resolves.
+    config.apply_model_provider_defaults();
+    config.model_name = model.to_string();
+    Config::load_with_policy_paths(config, None, None, None)
+}
+
+/// What the harness probe command produced: the profile, the temporary run
+/// data directory it wrote under, and whether it was saved there.
+#[derive(Debug, Clone)]
+pub struct ProbeRun {
+    pub profile: ModelCapabilityProfile,
+    pub data_dir: PathBuf,
+    pub stored: bool,
+}
+
+/// `damaian-eval probe`: probes `DAMAIAN_EVAL_PROVIDER` and
+/// `DAMAIAN_EVAL_MODEL` into a fresh evaluation data directory and stores the
+/// profile there when Connect was observed.
+pub fn probe() -> Result<ProbeRun> {
+    let (provider, model) = eval_target_from_env()?;
+    let data_dir = crate::guard::eval_data_dir()?;
+    let (profile, stored) = probe_into(&data_dir, &provider, &model)?;
+    Ok(ProbeRun {
+        profile,
+        data_dir,
+        stored,
+    })
+}
+
+/// Runs the engine probe for one provider and model into `data_dir`, writing
+/// its one audit event and storing the profile when it connected.
+fn probe_into(
+    data_dir: &Path,
+    provider: &str,
+    model: &str,
+) -> Result<(ModelCapabilityProfile, bool)> {
+    let config = profile_config(data_dir, provider, model)?;
+    let api_key = required_api_key(&config)?;
+    let mut transport = CurlModelTransport::new(
+        &config.model_base_url,
+        api_key,
+        ProcessRegistry::open(&config.data_dir)?,
+        &config.data_dir,
+    );
+    let scanner = SecretScanner::new(config.secret_patterns.clone());
+    let audit = AuditLog::new(&config.data_dir, config.audit_enabled, scanner);
+    let profile = run_provider_test(
+        provider,
+        model,
+        &config.model_base_url,
+        &mut transport,
+        &config,
+        &audit,
+        ProbeOptions::default(),
+    )?;
+    let stored = store_provider_test(&config.data_dir, &profile)?;
+    Ok((profile, stored))
+}
+
+/// The capability set a configuration produced: its mode, probe version where
+/// a profile exists, the effort decision the request builders take from
+/// [`Config::request_reasoning_level`], and the capability warnings.
+pub fn capability_set(config: &Config, mode: CapabilityMode) -> CapabilitySet {
+    let profile = config.capability_profile(&config.model_provider, &config.model_name);
+    let mut warnings = Vec::new();
+    if let Some(warning) = config.native_tools_warning() {
+        warnings.push(warning);
+    }
+    if let Some(warning) = profile.and_then(ollama_truncation_warning) {
+        warnings.push(warning);
+    }
+    CapabilitySet {
+        mode: mode.as_str().to_string(),
+        probe_version: profile.map(|profile| profile.probe_version),
+        effort: config
+            .request_reasoning_level()
+            .unwrap_or_else(|| "omitted".to_string()),
+        warnings,
+    }
 }
 
 /// The live tier's configuration for a provider and model.
@@ -1284,6 +1474,7 @@ fn drive(
     tier: &str,
     provider: &str,
     model: &str,
+    mode: CapabilityMode,
 ) -> Result<Run> {
     let mut on_token = |_token: &str| {};
     let started_at_ms = now_millis();
@@ -1917,6 +2108,7 @@ fn drive(
     // Read from the engine both tiers actually ran with, so the record cannot
     // claim a capability set the run did not have.
     run_record.native_tools = engine.config.supports_native_tools();
+    run_record.capabilities = capability_set(&engine.config, mode);
     // From the trace rather than a `MockModelAdapter`'s recorded requests, so
     // both tiers count the same way. Verified equal to `adapter.requests.len()`
     // on the deterministic scenarios (9/9, 2/2, 2/2). Note that

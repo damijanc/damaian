@@ -186,6 +186,34 @@ pub struct MemoryRecallCounts {
     pub corrected: u64,
 }
 
+/// Which capability set produced a run (spec 117 §5.9).
+///
+/// `forced` is the historical live configuration and the deterministic mock;
+/// `profile` resolves the provider's declared entry through a capability profile
+/// the run probed first. The effort decision is the level the run's requests
+/// carry, or `omitted` when a stored profile recorded effort unsupported.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilitySet {
+    pub mode: String,
+    /// `None` when no probe ran (forced mode and the deterministic tier).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probe_version: Option<u32>,
+    pub effort: String,
+    pub warnings: Vec<String>,
+}
+
+impl Default for CapabilitySet {
+    fn default() -> Self {
+        Self {
+            mode: "forced".to_string(),
+            probe_version: None,
+            effort: "default".to_string(),
+            warnings: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunRecord {
@@ -279,6 +307,10 @@ pub struct RunRecord {
     /// comparable. A reader diffing a live run against the deterministic
     /// baseline needs to see that in the record rather than infer it.
     pub native_tools: bool,
+    /// The capability set that produced this run (spec 117 §5.9), beside
+    /// `native_tools` so a reader can see the mode, probe version, effort
+    /// decision and any capability warnings the configuration produced.
+    pub capabilities: CapabilitySet,
     /// Spec 49 §5.6's per-task cache accounting, read through
     /// `TaskUsage`. `None` when no run in the task reported a split.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -333,6 +365,7 @@ impl RunRecord {
             recovery: None,
             plan: None,
             native_tools: false,
+            capabilities: CapabilitySet::default(),
             cache: None,
             findings_by_purpose: FindingsByPurpose::default(),
             memory: MemoryRecallCounts::default(),
