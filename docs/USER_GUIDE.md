@@ -222,6 +222,22 @@ Select **Save Provider** to write it to your user config, or **Remove** to delet
 
 **Ollama (local)** uses `http://localhost:11434` and needs the [Ollama app](https://ollama.com/download) installed and running on this Mac. It does not check API keys, so you do not need to store one: leave **API Key** blank and keep the filled-in Keychain reference. **Ollama Cloud** uses `https://ollama.com`; create a key under **Keys** in your [ollama.com account settings](https://ollama.com/settings/keys), then paste it into **API Key**.
 
+### Testing what a model supports
+
+Models differ in what they can do, and providers do not always say. To find out, open **Settings ›
+Providers**, choose a provider, pick a model under **Test what a model supports** and select **Test
+model**. Damaian then shows, for example, whether the model can call tools, stream its answer and
+report its usage. Tick **Also test images** to include images.
+
+- The test sends a few small requests, which your provider bills. The number is shown under the
+  button. They contain nothing from your projects.
+- It uses the form as it stands, also before you save it, and never saves the form.
+- Damaian uses the result at once: it hides effort levels the model refuses, accepts or refuses
+  images, and shows a warning above the prompt when the model could not call tools. It never turns
+  native tool-calling on or off for you.
+
+A result marked as stale comes from an older version of the test. It is used until you test again.
+
 ### The Model API Key panel
 
 The **Model API Key** panel at the bottom of **Providers** stores the key named by `model_api_key_env`:
@@ -910,6 +926,55 @@ do not override your request or Damaian's safety policy.
 If the assistant needs a local command result to answer a question, it can ask Damaian to run commands. Read-only ones run without asking; everything else asks you first. See [Command Approval](#command-approval).
 
 Every code block in an answer has a **Copy** button.
+
+### Images in a message
+
+Show Damaian a screenshot or a design instead of describing it. There are three ways to
+add an image to your next message:
+
+- Select **+** at the bottom left of the prompt and then **Add image**.
+- Paste it into the prompt with `Cmd+V`. If the clipboard also holds text, the text is pasted.
+- Drag the file onto the window.
+
+> **Damaian cannot scan an image for secrets.** Secrets in text are removed before
+> anything is sent. An image is sent as it is: a password, a key or private data it shows
+> reaches your model provider. Check each image before you send it. Damaian says this
+> once, before you add your first image.
+
+**What you can attach.** PNG, JPEG, WebP and GIF files of up to 20 MB, at most 4 in one
+message. Of a GIF, only the first frame is used. An image with an edge longer than 2,048
+pixels is made smaller, and the preview says so. Damaian never loads an image from a web
+address.
+
+**Before you send.** Each image shows a preview, its size, who added it and about how
+many tokens it costs. Select the preview to see it at full size, or **×** to remove it.
+The number is an estimate for the model you had chosen when you added the image.
+
+**Which models accept images.** Not all do, and Damaian does not guess. If **Add image** is
+greyed out, or **Send** stays off, the reason is shown. Select **Test this model…** beside it to
+[test the model](TROUBLESHOOTING.md#test-whether-a-model-accepts-images) with a picture that
+Damaian brings along. If it passes, you can attach images at once.
+
+If you already know that the provider's models accept images, you can skip the test. Add this
+line to `~/Library/Application Support/DamaianClient/config/user.conf`, with the ID of your
+provider. What a test finds counts more than this line.
+
+```text
+model_provider.deepseek.supports_image_input=true
+```
+
+**After you send.** The image stays visible in the conversation. The model sees it only in
+the turn you sent it with; later turns only know that there was one. Select **Include
+again** to send it once more. If a turn fails, its images come back into the prompt.
+
+**Screenshots Damaian took** while checking a web page are never sent by themselves. Open
+one from its card at full size and select **Include in next message**.
+
+**Limits.** A message to a running turn, and changes to a plan that waits for you, can carry
+only text. Messages to a worker can too. Images you have not sent are lost when the window
+reloads.
+
+If an image is refused, see [Troubleshooting](TROUBLESHOOTING.md#images-in-a-message).
 
 ### Commands Damaian hands you
 

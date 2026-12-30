@@ -26,6 +26,16 @@ const composerImageDrafts = new Map();
 const imageEstimates = new Map();
 let imagePermission = null;
 let imagePermissionRequest = null;
+// The model that last refused an image, so the reason and the way to the test
+// stay on screen after the toast is gone.
+let imageRefusalKey = "";
+// What `/api/model-support` last said about the composer's model.
+let modelSupport = null;
+let modelSupportRequest = null;
+// The provider editor's test: what it shows, and the one run in progress.
+let providerTestSupport = null;
+let providerTestRun = null;
+let providerTestRequest = null;
 let imageNoticeOpen = null;
 let composerImageLocked = false;
 // Repository-relative root paths for the selected repository, newest map
@@ -161,16 +171,6 @@ const reasoningLabels = {
   medium: "Medium",
   high: "High",
   max: "Max",
-};
-// The levels each provider's request actually carries, besides Default. Must
-// match `supported_reasoning_levels` in the engine's model.rs (a desktop-shell
-// test compares them): a level offered here that the engine drops would be a
-// menu choice that does nothing. Providers not listed offer only Default.
-const providerReasoningLevels = {
-  openai: ["minimal", "low", "medium", "high"],
-  "openai-compatible": ["minimal", "low", "medium", "high"],
-  deepseek: ["none", "low", "high", "max"],
-  openrouter: ["minimal", "low", "medium", "high", "max"],
 };
 const popularProviderPresets = [
   {
@@ -4751,8 +4751,13 @@ function renderComposerImages() {
   list.hidden = !chips.length;
   const problem = composerImageProblem();
   const note = $("composer-image-note");
-  note.textContent = pending ? "Adding image…" : problem;
+  const permission = currentImagePermission();
+  // The fallback answer of a failed check names no provider: no test helps it.
+  const refused = Boolean(permission?.provider) && !permission.allowed;
+  const refusal = refused && imageRefusalKey === imagePermissionKey() ? permission.reason : "";
+  note.textContent = pending ? "Adding image…" : problem || refusal;
   note.classList.toggle("is-problem", Boolean(problem) && !pending);
+  $("composer-image-test-btn").hidden = !refused || !note.textContent || Boolean(pending);
   if (images.length && !currentImagePermission()) {
     if (repo() && imagePermissionRequest?.key !== imagePermissionKey()) {
       void refreshImagePermission();
@@ -4836,7 +4841,10 @@ async function attachImages(sources) {
   const problems = new Set();
   try {
     const permission = await refreshImagePermission();
-    if (!permission.allowed) throw new Error(permission.reason);
+    if (!permission.allowed) {
+      imageRefusalKey = imagePermissionKey();
+      throw new Error(permission.reason);
+    }
     if (!(await confirmImageNotice())) return false;
     const { model } = selectedChatModelOptions();
     for (const source of sources) {
@@ -6260,7 +6268,7 @@ function openSettings(page = "providers") {
   renderSettingsProviderLists();
   renderSettingsModels();
   void refreshRepositoryRoots().catch(() => {});
-  void loadConfigFile().catch((error) => setModelKeyStatus(error.message, "error"));
+  return loadConfigFile().catch((error) => setModelKeyStatus(error.message, "error"));
 }
 
 function closeSettings() {
@@ -7165,16 +7173,56 @@ function normalizeChatReasoning(value) {
   return validReasoningLevels.has(reasoning) ? reasoning : "default";
 }
 
-function reasoningLevelsFor(provider) {
-  return ["default", ...(providerReasoningLevels[provider] || [])];
+function modelSupportKey() {
+  const { provider, model } = selectedChatModelOptions();
+  return JSON.stringify([repo(), provider, model]);
 }
 
-// A level the provider does not take falls back to Default, so the menu never
+function currentModelSupport() {
+  return modelSupport?.key === modelSupportKey() ? modelSupport : null;
+}
+
+// The levels the engine sends for the selected model, or null while the shell
+// has not said: only it knows the provider's table and the model's test.
+function offeredReasoningLevels() {
+  return currentModelSupport()?.reasoningLevels || null;
+}
+
+// A level the model does not take falls back to Default, so the menu never
 // shows a choice the request would silently drop (e.g. Medium kept after
 // switching to DeepSeek).
-function reasoningForProvider(provider, value) {
+function offeredReasoning(value) {
   const reasoning = normalizeChatReasoning(value);
-  return reasoningLevelsFor(provider).includes(reasoning) ? reasoning : "default";
+  const levels = offeredReasoningLevels();
+  return !levels || levels.includes(reasoning) ? reasoning : "default";
+}
+
+async function refreshModelSupport() {
+  const key = modelSupportKey();
+  const request = {};
+  modelSupportRequest = request;
+  const { provider, model } = selectedChatModelOptions();
+  const query = new URLSearchParams({ repo: repo(), model_provider: provider, model });
+  let answer = null;
+  try {
+    answer = { ...(await api(`/api/model-support?${query}`)), key };
+  } catch {
+    // The menu offers Default and the current level until the next answer.
+  }
+  if (modelSupportRequest !== request) return;
+  modelSupport = answer;
+  $("chat-reasoning").value = offeredReasoning($("chat-reasoning").value);
+  renderChatModelMenu();
+  renderComposerModelNote();
+}
+
+// The native-tools warning of the selected model (spec 117 O1). It changes
+// nothing about how a turn calls tools.
+function renderComposerModelNote() {
+  const warning = currentModelSupport()?.nativeToolsWarning || "";
+  $("composer-model-note").textContent = warning;
+  $("composer-model-note").title = warning;
+  $("composer-model-note-row").hidden = !warning;
 }
 
 function chatModelPrefsStorageKey() {
@@ -7314,9 +7362,11 @@ function applyChatModelOptions(options, { resetModel = false, persist = false } 
   if (resetModel || options.model !== undefined || !$("chat-model").value.trim()) {
     $("chat-model").value = options.model || preset.defaultModel;
   }
-  $("chat-reasoning").value = reasoningForProvider(provider, options.reasoning);
+  $("chat-reasoning").value = offeredReasoning(options.reasoning);
   if (persist) saveChatModelPrefs();
   renderChatModelMenu();
+  renderComposerModelNote();
+  void refreshModelSupport();
   void refreshImagePermission();
 }
 
@@ -7366,7 +7416,7 @@ function renderChatModelMenu() {
   $("custom-model-input").value = options.model;
   renderProviderOptions(options.provider);
   renderModelOptions(options.provider, options.model);
-  renderReasoningOptions(options.provider, options.reasoning);
+  renderReasoningOptions(options.reasoning);
 }
 
 function renderProviderOptions(selectedProvider) {
@@ -7419,10 +7469,11 @@ function renderModelOptions(provider, selectedModel) {
   });
 }
 
-function renderReasoningOptions(provider, selectedReasoning) {
+function renderReasoningOptions(selectedReasoning) {
   const container = $("model-reasoning-options");
   container.innerHTML = "";
-  reasoningLevelsFor(provider).forEach((reasoning) => {
+  const levels = offeredReasoningLevels() || [...new Set(["default", selectedReasoning])];
+  levels.forEach((reasoning) => {
     container.append(
       modelOptionButton(reasoningLabels[reasoning], selectedReasoning === reasoning, () => {
         applyChatModelOptions(
@@ -7472,6 +7523,7 @@ function toggleModelMenu(panel = "root") {
 
 function openModelMenu(panel = "root") {
   renderChatModelMenu();
+  if (!currentModelSupport()) void refreshModelSupport();
   $("chat-model-popover").hidden = false;
   for (const trigger of modelMenuTriggers()) {
     trigger.setAttribute("aria-expanded", "true");
@@ -7655,6 +7707,7 @@ function renderProviderConfigForm(providerId = $("provider-config-select").value
   $("provider-context-window-input").value = provider.contextWindow || "";
   $("provider-remove-btn").disabled = !configuredProviderIds.has(id);
   void showProviderTokenDefaults();
+  void refreshProviderTest();
 }
 
 function formatTokenCount(value) {
@@ -7726,6 +7779,7 @@ function clearProviderConfigForm() {
   $("provider-context-window-input").value = "";
   $("provider-remove-btn").disabled = true;
   void showProviderTokenDefaults();
+  void refreshProviderTest();
 }
 
 function newProviderConfigForm() {
@@ -7886,6 +7940,7 @@ function connectPopularProvider(preset) {
     // key pasted here can only be saved against a keychain: reference.
     $("provider-key-ref-input").value = preset.apiKeyEnv || `keychain:${provider.id}-api-key`;
     $("provider-models-input").value = (provider.models || []).join("\n");
+    void refreshProviderTest();
   }
   $("provider-label-input").focus();
 }
@@ -7924,6 +7979,273 @@ function renderSettingsModels() {
     row.append(copy, configureButton);
     container.append(row);
   });
+}
+
+const PROVIDER_TEST_LABELS = {
+  connect: "Connection",
+  streaming: "Streaming",
+  usageReporting: "Usage reporting",
+  nativeToolCall: "Native tool calls",
+  toolResultReplay: "Tool results",
+  parallelToolCalls: "Parallel tool calls",
+  reasoningEffort: "Reasoning effort",
+  reasoningContent: "Reasoning content",
+  imageInput: "Image input",
+};
+const PROVIDER_TEST_STATES = {
+  observed: "Supported",
+  unsupported: "Not supported",
+  inconclusive: "Unclear",
+  notTested: "Not tested",
+};
+
+// The form as it stands, saved or not.
+function providerTestTarget() {
+  const provider = providerSlug(
+    $("provider-id-input").value || $("provider-label-input").value.trim(),
+  );
+  const model = $("provider-test-model").value;
+  const baseUrl = $("provider-base-url-input").value.trim().replace(/\/+$/, "");
+  return { provider, model, baseUrl, key: JSON.stringify([provider, model, baseUrl]) };
+}
+
+function syncProviderTestModels(preferred = "") {
+  const select = $("provider-test-model");
+  const selected = selectedChatModelOptions();
+  const models = splitModelList($("provider-models-input").value);
+  const isComposerProvider = selected.provider === $("provider-id-input").value.trim();
+  // A custom model typed in the composer is not in the provider's list.
+  if (preferred && !models.includes(preferred)) models.push(preferred);
+  const wanted = [preferred, select.value, isComposerProvider ? selected.model : ""];
+  const next = wanted.find((model) => models.includes(model)) || models[0] || "";
+  select.replaceChildren(...models.map((model) => new Option(model, model)));
+  select.value = next;
+}
+
+// Shows what is known about the form's model. Sends nothing to the provider.
+async function refreshProviderTest(preferred = "", testImages = false) {
+  syncProviderTestModels(preferred);
+  const target = providerTestTarget();
+  if (providerTestSupport?.key !== target.key) {
+    providerTestSupport = null;
+    $("provider-test-image").checked = false;
+  }
+  if (testImages) $("provider-test-image").checked = true;
+  renderProviderTest();
+  const request = {};
+  providerTestRequest = request;
+  if (!target.provider || !target.model || !target.baseUrl) return;
+  const query = new URLSearchParams({
+    model_provider: target.provider,
+    model: target.model,
+    base_url: target.baseUrl,
+  });
+  let support;
+  try {
+    support = await api(`/api/model-support?${query}`);
+  } catch {
+    return;
+  }
+  // The form may have moved on, or a test may have answered meanwhile. A result
+  // that was not saved is known only here, so it stays until the form moves.
+  if (providerTestRequest !== request || providerTestTarget().key !== target.key) return;
+  if (providerTestSupport?.message) return;
+  if (!providerTestSupport) {
+    $("provider-test-image").checked = testImages || support.imageStepDefault;
+  }
+  providerTestSupport = { ...support, key: target.key };
+  renderProviderTest();
+}
+
+function providerTestRow({ id, state, reason, effect }) {
+  const row = document.createElement("li");
+  row.className = "provider-test-row";
+  row.dataset.state = state;
+  const addPart = (className, text) => {
+    const part = document.createElement("span");
+    part.className = className;
+    part.textContent = text;
+    row.append(part);
+  };
+  addPart("provider-test-label", PROVIDER_TEST_LABELS[id] || id);
+  const connection = { observed: "Works", unsupported: "Failed" };
+  addPart(
+    "provider-test-state",
+    (id === "connect" && connection[state]) || PROVIDER_TEST_STATES[state] || state,
+  );
+  const detail = [reason, effect].filter(Boolean);
+  if (detail.length) addPart("provider-test-detail", detail.join(" — "));
+  return row;
+}
+
+function providerTestAge(profile) {
+  const probed = new Date(profile.probedAt);
+  if (Number.isNaN(probed.getTime())) return "Tested earlier.";
+  const midnight = (date) => new Date(date).setHours(0, 0, 0, 0);
+  const days = Math.max(0, Math.round((midnight(Date.now()) - midnight(probed)) / 86_400_000));
+  const age = ["today", "yesterday"][days] || `${days} days ago`;
+  const time = probed.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return `Tested ${age}, ${time}.`;
+}
+
+// The published limits beside the configured ones. Shown only: neither changes
+// what Damaian sends (spec 117 O3).
+function providerTestLimits(profile) {
+  const describe = (name, published, inputId) => {
+    if (published == null) return "";
+    const configured = $(inputId).value.trim();
+    return `${name} ${formatTokenCount(published)} tokens (${
+      configured ? `configured: ${formatTokenCount(configured)}` : "not configured here"
+    })`;
+  };
+  const limits = [
+    describe("context window", profile.contextWindow, "provider-context-window-input"),
+    describe("longest answer", profile.maxOutputTokens, "provider-max-output-tokens-input"),
+  ].filter(Boolean);
+  return limits.length ? `The provider publishes: ${limits.join("; ")}.` : "";
+}
+
+// The composer finds a result by the saved base URL, so one for an address
+// that is not saved yet changes nothing there.
+function providerTestNeedsSave(target) {
+  const server = (url) =>
+    String(url || "")
+      .replace(/\/+$/, "")
+      .replace(/\/v1$/, "");
+  return server(modelProviderPresets[target.provider]?.baseUrl) !== server(target.baseUrl);
+}
+
+function renderProviderTest() {
+  const target = providerTestTarget();
+  const support = providerTestSupport?.key === target.key ? providerTestSupport : null;
+  const profile = support?.profile || null;
+  const ready = Boolean(target.provider && target.model && target.baseUrl);
+
+  // `aria-disabled` keeps the focus on the button while the test runs.
+  const button = $("provider-test-btn");
+  button.setAttribute("aria-disabled", providerTestRun || !ready ? "true" : "false");
+  button.textContent = providerTestRun ? "Testing…" : profile ? "Test again" : "Test model";
+  $("provider-test-cost").textContent = `Sends up to ${
+    $("provider-test-image").checked ? 9 : 7
+  } small requests, billed by the provider. They contain nothing from your projects.`;
+
+  const status = $("provider-test-status");
+  let problem = false;
+  if (providerTestRun) {
+    status.textContent = `Testing ${providerTestRun.model}… This can take a few minutes. You can close Settings meanwhile.`;
+  } else if (!ready) {
+    status.textContent = "Enter an ID, a base URL and a model to test.";
+  } else if (support?.message) {
+    status.textContent = support.message;
+    problem = true;
+  } else if (profile) {
+    status.textContent = [
+      providerTestAge(profile),
+      profile.stale
+        ? "This result is stale: it comes from an older version of the test. It is used until you test again."
+        : "",
+      providerTestNeedsSave(target) ? "Save the provider to use this result in the composer." : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+  } else {
+    status.textContent = support ? "This model has not been tested." : "";
+  }
+  status.classList.toggle("is-problem", problem);
+
+  const warnings = [
+    support?.nativeToolsWarning
+      ? `${support.nativeToolsWarning} The setting above stays as it is. Test the model again to check it.`
+      : "",
+    profile?.truncationWarning,
+    support?.storeWarning,
+  ].filter(Boolean);
+  $("provider-test-warnings").replaceChildren(
+    ...warnings.map((text) => {
+      const line = document.createElement("p");
+      line.textContent = text;
+      return line;
+    }),
+  );
+
+  const rows = $("provider-test-rows");
+  // Without a connection the other steps failed for that reason alone.
+  const capabilities = profile?.capabilities || [];
+  const connection = capabilities.find(({ id }) => id === "connect");
+  const shown = connection?.state === "observed" ? capabilities : [connection].filter(Boolean);
+  rows.replaceChildren(...shown.map(providerTestRow));
+  rows.hidden = !profile;
+  const cost = profile?.imageTokens;
+  $("provider-test-limits").textContent = profile
+    ? [
+        providerTestLimits(profile),
+        cost == null ? "" : `The test image cost ${formatTokenCount(cost)} tokens.`,
+      ]
+        .filter(Boolean)
+        .join(" ")
+    : "";
+}
+
+// Billed, so only the button calls this, and never twice at once. The form is
+// read, not saved. The answer may come after Settings closed or the form moved
+// to another provider; then it is only announced.
+async function runProviderTest() {
+  if (providerTestRun) return;
+  const target = providerTestTarget();
+  if (!target.provider || !target.model || !target.baseUrl) return;
+  providerTestRun = target;
+  renderProviderTest();
+  let announcement = `Test of ${target.model} finished.`;
+  try {
+    const support = await api(
+      "/api/provider-test",
+      form({
+        provider: target.provider,
+        model: target.model,
+        base_url: target.baseUrl,
+        api_key_reference: $("provider-key-ref-input").value.trim(),
+        api_key: $("provider-api-key-input").value.trim(),
+        image: $("provider-test-image").checked ? "true" : "false",
+      }),
+    );
+    if (support.message) announcement = `Test of ${target.model}: ${support.message}`;
+    if (providerTestTarget().key === target.key) {
+      providerTestSupport = { ...support, key: target.key };
+    }
+  } catch (error) {
+    announcement = `Test of ${target.model} failed: ${errorMessage(error)}`;
+    if (providerTestTarget().key === target.key) {
+      providerTestSupport = {
+        ...(providerTestSupport?.key === target.key ? providerTestSupport : {}),
+        key: target.key,
+        message: `The test did not run: ${errorMessage(error)}`,
+      };
+    }
+  } finally {
+    providerTestRun = null;
+    providerTestRequest = null;
+    renderProviderTest();
+  }
+  if ($("settings-shell").hidden || providerTestTarget().key !== target.key) toast(announcement);
+  // The composer uses the result at once.
+  void refreshModelSupport();
+  void refreshImagePermission();
+}
+
+// From the composer to the test of its model. It starts nothing. After a refused
+// image the image step is ticked, since the test would not settle it otherwise.
+async function openProviderTest(focusId) {
+  const { provider, model } = selectedChatModelOptions();
+  await openSettings("providers");
+  if (configuredProviderIds.has(provider)) {
+    renderProviderConfigForm(provider);
+  } else {
+    const preset = popularProviderPresets.find(({ id }) => id === provider);
+    connectPopularProvider(preset || { id: provider, label: providerLabels[provider] || provider });
+  }
+  void refreshProviderTest(model, focusId === "provider-test-image");
+  $("provider-test").scrollIntoView({ block: "center" });
+  $(focusId).focus({ preventScroll: true });
 }
 
 async function saveProviderConfig() {
@@ -23454,7 +23776,11 @@ $("attach-add-image-btn").addEventListener("click", async () => {
   closeAttachMenu();
   try {
     const permission = currentImagePermission();
-    if (permission && !permission.allowed) throw new Error(permission.reason);
+    if (permission && !permission.allowed) {
+      imageRefusalKey = imagePermissionKey();
+      renderComposerImages();
+      throw new Error(permission.reason);
+    }
     await addImagesFromPicker();
   } catch (error) {
     toast(errorMessage(error));
@@ -24282,6 +24608,7 @@ async function sendChatPrompt(options = {}) {
   try {
     prompt = promptOverride || $("chat-prompt").value.trim();
     if (!prompt) throw new Error("Prompt is required");
+    imageRefusalKey = "";
     turn = beginWindowTurn();
     setComposerBusy();
     await ensureDesktopApiReady();
@@ -24657,6 +24984,25 @@ $("custom-model-input").addEventListener("keydown", (event) => {
 // to either.
 $("provider-models-input").addEventListener("change", () => void showProviderTokenDefaults());
 $("provider-id-input").addEventListener("change", () => void showProviderTokenDefaults());
+for (const id of [
+  "provider-models-input",
+  "provider-id-input",
+  "provider-label-input",
+  "provider-base-url-input",
+  "provider-test-model",
+]) {
+  $(id).addEventListener("change", () => void refreshProviderTest());
+}
+$("provider-test-image").addEventListener("change", renderProviderTest);
+$("provider-test-btn").addEventListener("click", () => void runProviderTest());
+$("composer-image-test-btn").addEventListener(
+  "click",
+  () => void openProviderTest("provider-test-image"),
+);
+$("composer-model-test-btn").addEventListener(
+  "click",
+  () => void openProviderTest("provider-test-btn"),
+);
 $("provider-config-select").addEventListener("change", () => {
   renderProviderConfigForm($("provider-config-select").value);
 });
@@ -24673,7 +25019,7 @@ $("provider-label-input").addEventListener("input", () => {
 $("provider-save-btn").addEventListener("click", async () => {
   try {
     await saveProviderConfig();
-    toast("LLM provider saved");
+    toast("LLM provider saved. You can test below what its models support.");
   } catch (error) {
     toast(error.message);
   }

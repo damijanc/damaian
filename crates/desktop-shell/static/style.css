@@ -1753,6 +1753,40 @@ button:disabled {
   display: none;
 }
 
+/* A line above the text field and the button that leads to its remedy. */
+.composer-note-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.composer-note-row[hidden] {
+  display: none;
+}
+
+.composer-note-row p {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.composer-note-row button {
+  flex: none;
+  margin-bottom: 8px;
+}
+
+/* The reason in it is the provider's text and can be long; the title and the
+   provider editor have all of it. */
+.composer-model-note {
+  display: -webkit-box;
+  margin: 0 0 8px;
+  overflow: hidden;
+  color: var(--warn);
+  font-size: 12px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
 .composer-image-note.is-problem {
   color: var(--danger);
 }
@@ -3696,6 +3730,89 @@ body.terminal-resizing {
   margin: 0;
 }
 
+.provider-test {
+  display: grid;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.provider-test h4,
+.provider-test p {
+  margin: 0;
+}
+
+.provider-test p:empty,
+.provider-test-warnings:empty {
+  display: none;
+}
+
+.provider-test button[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.provider-test-status {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.provider-test-status.is-problem {
+  color: var(--danger);
+}
+
+.provider-test-warnings {
+  display: grid;
+  gap: 6px;
+}
+
+.provider-test-warnings p {
+  color: var(--warn);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.provider-test-rows {
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+  list-style: none;
+}
+
+.provider-test-rows[hidden] {
+  display: none;
+}
+
+.provider-test-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(90px, auto) minmax(0, 3fr);
+  gap: 2px 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.provider-test-state {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.provider-test-row[data-state="observed"] .provider-test-state {
+  color: var(--ok);
+}
+
+.provider-test-row[data-state="unsupported"] .provider-test-state {
+  color: var(--danger);
+}
+
+.provider-test-row[data-state="inconclusive"] .provider-test-state {
+  color: var(--warn);
+}
+
+.provider-test-detail {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 .mcp-stdio-fields,
 .mcp-http-fields {
   display: grid;
@@ -5583,7 +5700,7 @@ body.mcp-server-session .composer .composer-actions {
    configured provider and model, and its messages carry text only. */
 body.worker-view #composer-attach-menu,
 body.worker-view .composer-image-list,
-body.worker-view .composer-image-note,
+body.worker-view .composer-note-row,
 body.worker-view .skill-control,
 body.worker-view #chat-model-menu {
   display: none;

@@ -334,7 +334,16 @@
               aria-label="Images for the next message"
               hidden
             ></ul>
-            <p id="composer-image-note" class="composer-image-note" role="status"></p>
+            <div class="composer-note-row">
+              <p id="composer-image-note" class="composer-image-note" role="status"></p>
+              <button id="composer-image-test-btn" class="btn-sm" type="button" hidden>
+                Test this model…
+              </button>
+            </div>
+            <div id="composer-model-note-row" class="composer-note-row" hidden>
+              <p id="composer-model-note" class="composer-model-note" role="status"></p>
+              <button id="composer-model-test-btn" class="btn-sm" type="button">Test again…</button>
+            </div>
             <textarea
               id="chat-prompt"
               rows="2"
@@ -1363,6 +1372,41 @@
               <div class="inline-actions">
                 <button id="provider-save-btn" class="btn-primary" type="button">Save Provider</button>
                 <button id="provider-remove-btn" class="btn-danger" type="button">Remove</button>
+              </div>
+              <div
+                id="provider-test"
+                class="provider-test"
+                role="group"
+                aria-labelledby="provider-test-title"
+              >
+                <h4 id="provider-test-title">Test what a model supports</h4>
+                <label class="field">
+                  <span>Model to test</span>
+                  <select id="provider-test-model"></select>
+                </label>
+                <label class="field-checkbox">
+                  <input id="provider-test-image" type="checkbox" />
+                  <span>Also test images, so you can attach them in the composer</span>
+                </label>
+                <div class="inline-actions">
+                  <button
+                    id="provider-test-btn"
+                    type="button"
+                    aria-describedby="provider-test-cost"
+                  >
+                    Test model
+                  </button>
+                </div>
+                <small id="provider-test-cost" class="field-note"></small>
+                <p id="provider-test-status" class="provider-test-status" role="status"></p>
+                <div id="provider-test-warnings" class="provider-test-warnings"></div>
+                <ul
+                  id="provider-test-rows"
+                  class="provider-test-rows"
+                  aria-label="Test result"
+                  hidden
+                ></ul>
+                <p id="provider-test-limits" class="field-note"></p>
               </div>
             </div>
           </section>

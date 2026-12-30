@@ -166,6 +166,8 @@ pub(crate) enum Route {
     ProviderKey,
     ModelKeyDelete,
     McpTest,
+    ProviderTest,
+    ModelSupport,
     McpHealth,
     WorkersEnabled,
     WorkerSourceStatus,
@@ -461,6 +463,8 @@ pub(crate) const ROUTES: &[(&str, &str, Route)] = &[
     ("POST", "/api/provider-key", Route::ProviderKey),
     ("POST", "/api/model-key-delete", Route::ModelKeyDelete),
     ("POST", "/api/mcp-test", Route::McpTest),
+    ("POST", "/api/provider-test", Route::ProviderTest),
+    ("GET", "/api/model-support", Route::ModelSupport),
     ("GET", "/api/mcp-health", Route::McpHealth),
     ("GET", "/api/workers-enabled", Route::WorkersEnabled),
     (
@@ -696,6 +700,8 @@ impl Route {
             | Route::ProviderKey
             | Route::ModelKeyDelete
             | Route::McpTest
+            | Route::ProviderTest
+            | Route::ModelSupport
             | Route::McpHealth
             | Route::WorkersEnabled
             | Route::WorkerSourceStatus
@@ -855,6 +861,7 @@ mod tests {
             "/api/session-note",
             "/api/pending-card",
             "/api/patch-review",
+            "/api/provider-test",
         ] {
             assert!(!session_work.contains(ui), "{ui} must stay a UI route");
         }

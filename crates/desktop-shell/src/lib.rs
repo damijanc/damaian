@@ -86,6 +86,8 @@ mod mcp_health_api;
 use mcp_health_api::*;
 mod memory_api;
 use memory_api::*;
+mod provider_test_api;
+use provider_test_api::*;
 mod repository_api;
 use repository_api::*;
 mod session_api;
@@ -744,6 +746,8 @@ fn dispatch(
         Route::ProviderKey => handle_provider_key(stream, request),
         Route::ModelKeyDelete => handle_model_key_delete(stream, request),
         Route::McpTest => handle_mcp_test(stream, request),
+        Route::ProviderTest => handle_provider_test(stream, request),
+        Route::ModelSupport => handle_model_support(stream, request),
         // Spec 33 Task 7: every process's MCP health for one repository.
         Route::McpHealth => handle_mcp_health(stream, request),
         Route::WorkersEnabled
@@ -817,6 +821,10 @@ mod branch_route_tests;
 /// a local bare remote and a fake `gh`.
 #[cfg(test)]
 mod delivery_route_tests;
+
+/// Spec 117 Task 6: testing a provider, and what the composer learns from it.
+#[cfg(test)]
+mod provider_test_route_tests;
 
 /// Spec 54 Task 6: attaching images, their permission, and a turn's images.
 #[cfg(test)]

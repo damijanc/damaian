@@ -42,6 +42,7 @@ coding agents are in [AGENTS.md](../AGENTS.md).
 | A crash-recovery card, or a task marked unknown outcome | [After a crash: what recovery decided](#after-a-crash-what-recovery-decided) |
 | A push or pull request was refused, failed, or its outcome is unknown | [A push or pull request was refused, or its outcome is unknown](#a-push-or-pull-request-was-refused-or-its-outcome-is-unknown) |
 | Processes left over after a crash | [After a crash: what was still running](#after-a-crash-what-was-still-running) |
+| **Add image** is greyed out, **Send** stays off, or an image is refused | [Images in a message](#images-in-a-message) |
 | A worker won't start | [A worker will not start](#a-worker-will-not-start) |
 | A worker shows *Interrupted* or *Ended* | [A worker shows Interrupted, or Ended](#a-worker-shows-interrupted-or-ended) |
 | The worker board stops updating | [The board or the control strip stops updating](#the-board-or-the-control-strip-stops-updating) |
@@ -211,6 +212,7 @@ isolated tree — that is the intended way to test without touching real data.
 | `memory/notes/<note-id>.md` | A note about how the code works. **Not safe to share** | `CodeNoteStore` ([code_notes.rs](../crates/workspace-engine/src/code_notes.rs)) |
 | `memory/notes/versions/<note-id>/<n>.md` | Up to five earlier versions of a note, for **Undo** | `CodeNoteStore` ([code_notes.rs](../crates/workspace-engine/src/code_notes.rs)) |
 | `memory/notes/held/<note-id>.md` | Damaian's newer version of a note you edited, until you choose | `CodeNoteStore` ([code_notes.rs](../crates/workspace-engine/src/code_notes.rs)) |
+| `images/<sha256>.<ext>` | Images attached to messages, as they were sent. **Not** secret-scanned. An empty `<sha256>.captured` beside one marks a screenshot Damaian took. **Not safe to share** | `ImageStore` ([images.rs](../crates/workspace-engine/src/images.rs)) |
 | `patches/pending/` | Proposed patches awaiting approval | `PatchStore::save` ([edit.rs](../crates/workspace-engine/src/edit.rs)) |
 | `patches/rejected/` | Rejected patches, kept for inspection | `PatchStore::mark_rejected` ([edit.rs](../crates/workspace-engine/src/edit.rs)) |
 | `rollback/<patch-id>/` | Pre-edit file copies backing patch rollback, **unredacted** | `PatchEngine::apply_patch` ([patch_engine.rs](../crates/workspace-engine/src/patch_engine.rs)) |
@@ -747,7 +749,8 @@ byte (`docs/specs/16_session_checkpoints_and_rewind.md` §5.2):
 Redaction covers what leaves your control — model context, command output,
 diffs, the audit log — and deliberately does not cover these. Do not attach
 either to a bug report. Session logs are not safe to share either: they hold
-prompts, answers, and file content.
+prompts, answers, and file content. The same goes for `images/`, which holds the
+images you attached.
 
 Checkpoint *manifests* are safe by design: they carry paths, hashes, and counts,
 never content.
@@ -2664,6 +2667,57 @@ every other pending decision disables the prompt box
 ([User guide](USER_GUIDE.md#when-damaian-is-waiting-for-you)). A pile can still
 form when a card failed to load and the message box was therefore not locked;
 the newer pause then settles the older one as above.
+
+### Images in a message
+
+**Add image is greyed out, or Send stays off.** The reason is shown beside the image or when
+you select **Add image**:
+
+| Reason | What to do |
+|---|---|
+| Damaian does not know whether the model accepts images | [Test it](#test-whether-a-model-accepts-images), or set `model_provider.<id>.supports_image_input=true` if you know it does |
+| The model does not accept images | Choose another model. The provider test found this out; run it again if the model has changed |
+| The provider is configured not to accept images | `supports_image_input=false` is set for it. Remove the line, or choose another provider |
+| A message can carry at most 4 images | Remove some, or send them in a second message |
+
+A test result counts more than the setting. So `supports_image_input=true` does not help when
+the test found that the model refuses images. A repository's configuration cannot change this
+setting.
+
+**A turn failed because the model does not accept images.** The model changed after the turn
+had started, for example when it continued after a pause. Nothing was sent without the image.
+Choose a model that accepts images and send the message again.
+
+**An image is refused as not supported.** Damaian looks at the content, not at the file name. A
+HEIC photo from an iPhone, a PDF or an SVG cannot be attached, also when it is renamed. Export it as
+PNG or JPEG.
+
+**The token number is not what the provider billed.** It is an estimate from the size of the
+image. The rule for a provider is
+[`image_token_rule`](CONFIGURATION.md#model-and-providers).
+
+**Images and secrets.** No secret scan covers images, neither when they are sent nor in the data
+directory. They are in `images/` there. The session log, the audit log and exports name an image
+by its hash and size and never contain it. An export says that images were not scanned.
+
+#### Test whether a model accepts images
+
+1. Select **Test this model…** beside the reason above the prompt. Or open **Settings ›
+   Providers**, choose the provider and go to **Test what a model supports**.
+2. Check that the right model is chosen and that **Also test images** is ticked.
+3. Select **Test model**.
+
+The test sends up to nine small requests, which your provider bills, and nothing from your
+projects. It can take a few minutes; you can close Settings meanwhile. If the **Image input** row
+says **Supported**, you can attach images at once.
+
+| The row or message | What it means |
+|---|---|
+| **Image input: Not supported** | The provider refused the picture or the model could not describe it. Choose another model |
+| **Image input: Unclear** | The answer settles nothing, for example after a rate limit. Test again |
+| **Image input: Not tested** | **Also test images** was not ticked |
+| "could not connect" or "took longer than 5 minutes" | The result was not saved, and an earlier one still counts |
+| "Save the provider to use this result" | You changed the base URL in the form. The result counts for the new address once you save it |
 
 ### After a crash: what recovery decided
 

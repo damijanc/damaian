@@ -658,8 +658,24 @@ button that opens the full-size view (`openImageViewer`, a native `dialog`).
   (`.composer-image-note`), in `--danger`. The button's tooltip repeats it.
 - **A screenshot Damaian took** is offered for a message only in the full-size
   view, once it is on screen. Never add that button to a card or a thumbnail.
+- **A line above the text field with a remedy** (`.composer-note-row`) puts one
+  `.btn-sm` beside it: a refused image and the native-tools warning lead to the
+  model's test in Settings. The button only opens it; it never starts the test.
 - **A menu entry that cannot be used but has a reason** takes `aria-disabled`,
   not `disabled`: the keyboard still reaches it, and choosing it says why.
+
+### Provider test
+
+Spec 117. `.provider-test` closes the provider editor. It is billed, so only
+its button starts it, and the line under the button says how many requests it
+sends.
+
+- **One row per capability** (`.provider-test-row`): name, state, and the reason
+  with what Damaian now does. The state is always written out; its colour only
+  repeats it. A test that never connected shows the Connection row alone.
+- **While it runs** the button takes `aria-disabled`, not `disabled`, so the
+  keyboard focus stays on it, and the status line names the model.
+- **Reasons are the provider's text**, set with `textContent`.
 
 ### Verification report (verdict card)
 
