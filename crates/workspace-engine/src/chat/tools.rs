@@ -653,9 +653,10 @@ fn tool_action_marker_unscoped(
 }
 
 /// Whether the action a plan review defers changes code (spec 107 D3): an
-/// edit or patch touching anything but documentation, or a command. Other
-/// deferred actions are not evidence of a code change, so they suggest
-/// nothing — a planning or documentation task is never offered a worker.
+/// edit or patch touching anything but documentation. Other deferred actions
+/// are not evidence of a code change, so they suggest nothing — a planning or
+/// documentation task is never offered a worker. Nor is a command: it may only
+/// read, and a task that does change code is offered one at its first patch.
 pub(super) fn action_changes_code(action: &ToolAction) -> bool {
     match action {
         ToolAction::ProposePatch(edit) => edit
@@ -665,7 +666,6 @@ pub(super) fn action_changes_code(action: &ToolAction) -> bool {
         ToolAction::EditFile { edits, .. } => edits
             .iter()
             .any(|edit| !crate::verification::is_documentation(&edit.path)),
-        ToolAction::Command(_) => true,
         _ => false,
     }
 }

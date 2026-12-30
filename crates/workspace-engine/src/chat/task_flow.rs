@@ -226,12 +226,14 @@ impl ChatOrchestrator {
     /// changes code, or a patch touching more than documentation.
     ///
     /// Never in a worker, never outside Code mode, never with Worker sessions
-    /// off, and never twice for the same task — its whole continuation chain,
+    /// off, never where no worktree can be made (a folder that only holds
+    /// repositories, or one without a commit), and never twice for the same task — its whole continuation chain,
     /// so a planless task's later patches do not ask again. The user's answer
     /// needs no record: either a worker takes the task, or the session simply
     /// continues, which is what it does without one.
     pub(super) fn offer_worker_once(
         &self,
+        repository_root: &Path,
         session: &Session,
         task: &Task,
         proposals: &TurnProposals,
@@ -265,7 +267,14 @@ impl ChatOrchestrator {
             .worker_suggestion_offers(&session.id)?
             .iter()
             .any(|(offered_task, _)| chain.contains(offered_task));
-        if already {
+        if already
+            || self
+                .git
+                .head_commit(repository_root)
+                .ok()
+                .flatten()
+                .is_none()
+        {
             return Ok(());
         }
         self.session_store.record_worker_suggestion_offered(

@@ -3017,7 +3017,7 @@ impl ChatOrchestrator {
                 source: usage.source,
             })
         });
-        self.offer_worker_once(&st.session, &st.task, &proposals)?;
+        self.offer_worker_once(st.repository_root, &st.session, &st.task, &proposals)?;
         // Spec 107 D3: an ordinary agentic Code turn that pauses on a patch
         // with no plan of its own does not end there. Recorded once per task
         // chain, before the patch can be applied and verified.

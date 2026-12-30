@@ -2146,10 +2146,12 @@ the action the plan is waiting to take. It asks one thing at a time:
 
 When the plan changes code and Worker sessions are on, **Approve** is followed
 by the one-time [worker suggestion](#while-a-turn-runs-and-how-it-ended): the
-card's buttons become **This task changes code**, with **Run in a worker** and
-**Continue here**. It is never shown beside **Approve** and **Decline**, after
+card says that you approved the plan, and its buttons become **This task changes
+code**, with **Run in a worker** and **Continue here**. It is never shown beside **Approve** and **Decline**, after
 a decline, for a plan that only plans or edits documentation, inside a worker,
-or again once the task has been offered it. **Continue here** sends your
+in a folder that is not a Git repository with a commit (such as a folder that
+only holds several repositories), or again once the task has been offered it. A
+command alone is no sign that code changes. **Continue here** sends your
 approval, and the task carries on here. **Run in a worker** opens the New worker
 dialog with your request and the plan's open steps. Once the worker starts, this
 turn ends here with nothing changed, its steps are marked skipped, and the card

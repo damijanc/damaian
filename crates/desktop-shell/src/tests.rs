@@ -2012,10 +2012,19 @@ fn the_plan_card_asks_one_decision_at_a_time() {
         !card.contains("next.title"),
         "no tooltip over the Next line: {card}"
     );
+    assert!(
+        card.contains("You approved the plan. Work starts when you choose where it runs."),
+        "the card says what Approve did: {card}"
+    );
     let dialog = app_js_function("showNewWorkerDialog");
     assert!(
         dialog.contains("plan_proposal_id: planProposalId"),
         "{dialog}"
+    );
+
+    assert!(
+        dialog.contains("showStatus(error.message);\n        confirmButton.disabled = true;"),
+        "no Start where no worktree can be made: {dialog}"
     );
 
     let row = app_js_function("createWorkerSuggestion");

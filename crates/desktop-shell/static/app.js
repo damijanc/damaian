@@ -13691,12 +13691,14 @@ function showNewWorkerDialog({
           .replaceChildren(describeUncommittedFiles(answer));
         dirty.hidden = paths.length === 0;
         showStatus("");
+        confirmButton.disabled = false;
       } catch (error) {
         if (check !== checks) return;
+        // Without an answer no worktree can be made, so Start would only fail.
         dirty.hidden = true;
         showStatus(error.message);
+        confirmButton.disabled = true;
       }
-      confirmButton.disabled = false;
     };
     // The prompt decides which files are named first.
     const onInput = () => {
@@ -20119,6 +20121,8 @@ function createPlanReview(
       onContinue: () => decide(true),
     });
     actions.replaceWith(suggestionRow);
+    // The buttons change under the pointer, so the card says what the click did.
+    note.textContent = "You approved the plan. Work starts when you choose where it runs.";
     suggestionRow.querySelector("button")?.focus();
   });
   declineButton.addEventListener("click", () => {

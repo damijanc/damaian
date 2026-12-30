@@ -1058,6 +1058,7 @@ fn an_edit_file_call_waits_for_the_plan_review_like_a_patch() {
 #[test]
 fn a_plan_whose_first_change_is_an_edit_file_is_offered_a_worker_at_its_review() {
     let repo = temp_repo("d3-worker-edit-file");
+    commit_task_start(&repo);
     let engine = worker_check_engine(&repo, Path::new("/usr/bin/true"), true);
     let mut adapter = scripted(vec![
         vec![call(
@@ -6121,6 +6122,7 @@ fn a_code_changing_task_is_offered_a_worker_once() {
 #[test]
 fn a_worker_is_suggested_only_for_code_changing_ordinary_tasks() {
     let repo = temp_repo("d3-worker-where");
+    commit_task_start(&repo);
     let shell = PathBuf::from("/usr/bin/true");
     let plan = || {
         call(
@@ -6150,6 +6152,29 @@ fn a_worker_is_suggested_only_for_code_changing_ordinary_tasks() {
         .expect("a code-changing plan is offered a worker");
     assert_eq!(suggestion.kind, workspace_engine::PendingDecisionKind::Plan);
     assert_eq!(suggestion.card_id, review.id);
+
+    // Owner report 2026-12-30: a plan for three documents was offered a worker
+    // because its first action was a command that asks first, though it only
+    // read files.
+    let mut reads = scripted(vec![
+        vec![plan()],
+        vec![call(
+            "run_command",
+            r#"{"command":"git log | sort > /dev/null; make show","reason":"Look"}"#,
+        )],
+    ]);
+    let reviewed = ask(&engine, &repo, "Write the documents", &mut reads);
+    assert!(reviewed.plan_proposal.is_some(), "the plan is put up");
+    assert!(reviewed.turn_presentation.worker_suggestion.is_none());
+
+    // Same report: a folder that only holds repositories can have no worktree,
+    // so the offered worker could never start.
+    let folder = temp_repo("d3-worker-no-git");
+    let no_git = worker_check_engine(&folder, &shell, true);
+    let mut code = scripted(vec![vec![plan()], vec![patch_call("src/b.rs")]]);
+    let reviewed = ask(&no_git, &folder, "Add a module", &mut code);
+    assert!(reviewed.plan_proposal.is_some(), "the plan is put up");
+    assert!(reviewed.turn_presentation.worker_suggestion.is_none());
 
     // Worker sessions off: nothing is offered.
     let off_repo = temp_repo("d3-worker-off");
