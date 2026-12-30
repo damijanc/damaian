@@ -352,7 +352,7 @@ impl ChatOrchestrator {
         let context_restriction = self.session_store.context_restriction(&session.id)?;
         let mut options = ChatTurnOptions {
             verification_turn: true,
-            ..engine_started_turn_options(&self.session_store, &session.id)
+            ..self.engine_started_turn_options(&session.id)
         };
         let selected_skill = self.select_skill_for_turn(
             repository_root,

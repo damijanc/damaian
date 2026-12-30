@@ -1628,7 +1628,10 @@ A `CommandExit` carries `commandHash`, the SHA-256 of the exact command line,
 and only the latest run of each command decides: an exit followed by another
 run with the same `commandHash` no longer blocks. So a blocked step that later
 shows `"status":"completed"` with a failing exit in its evidence is a check
-that was rerun and passed, not a block that was overridden. Evidence written
+that was rerun and passed, unless its evidence also holds
+`{"kind":"acceptedByUser"}`: then you accepted the step as done on the Task
+outcome card, which settles the failures before it and none after it. The audit
+log has the click as `plan_step_accepted`. Evidence written
 before 2026-10-29 has no `commandHash`, and each of its exits still counts on
 its own.
 

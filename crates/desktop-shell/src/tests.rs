@@ -3727,6 +3727,39 @@ fn app_js_findings_are_no_repo_bar_action_and_open_from_the_header_menu() {
     assert!(fix.contains("repairFindings("), "{fix}");
 }
 
+/// Owner report 2026-12-30: a memory suggested after a command approval had no
+/// card until the session was opened again. Every turn that goes on after a
+/// decision or a check ends in `finishResumedAnswer`.
+#[test]
+fn app_js_a_resumed_turn_shows_the_memory_it_suggested() {
+    let finish = app_js_function("finishResumedAnswer");
+    let render = finish.find("await finalizeChatMessage(").unwrap();
+    let refresh = finish
+        .find("if (liveTurnShown(target)) void refreshMemoryProposals(currentSessionId);")
+        .expect("the resumed turn looks for a suggestion");
+    assert!(render < refresh);
+    for caller in ["runVerificationStream", "createCommandApprovalPreview"] {
+        assert!(app_js_function(caller).contains("await finishResumedAnswer("));
+    }
+}
+
+/// The Task outcome card lets the user accept a step that a failed command
+/// holds up, and asks the engine again what is left.
+#[test]
+fn app_js_the_task_card_offers_to_accept_a_blocked_step() {
+    let card = app_js_function("renderTaskControlInto");
+    assert!(card.contains("control.blockedSteps || []"), "{card}");
+    let row = app_js_function("createBlockedStepRow");
+    for part in [
+        "\"/api/accept-step\"",
+        "Accept as done",
+        "step.stepId",
+        "await loadSession(sessionId)",
+    ] {
+        assert!(row.contains(part), "{part}: {row}");
+    }
+}
+
 /// Spec 107 Task 2: after a reload the decision comes from `/api/session`
 /// and its card is moved below everything else the session draws; the
 /// memory stack never lands under it.
@@ -5566,6 +5599,7 @@ fn serves_the_ui_for_manual_inspection() {
     let question_session = pending_question_session(&engine, &repository_id);
     let thinking_session = thinking_session(&engine, &repository_id);
     let status_session = status_rows_session(&engine, &repository_id, &repo_arg);
+    blocked_step_session(&engine, &repository_id, &repo_arg);
     let command_block_session =
         super::command_block_tests::command_block_session(&engine, &repository_id, &repo);
     // Spec 52 requirement 7: a hidden server session with two ordinary call
@@ -5670,6 +5704,69 @@ fn serve_inspection(repo_arg: String, data_dir: &Path) {
     };
     println!("  apiToken = \"{}\"", options.api_token);
     run_server(options).expect("serve the UI");
+}
+
+/// An incomplete task held up by a command that could never pass, for the Task
+/// outcome card's **Accept as done**.
+fn blocked_step_session(engine: &WorkspaceEngine, repository_id: &str, repo: &str) {
+    use workspace_engine::plan::Evidence;
+    let store = &engine.session_store;
+    let session = store.create_session(repository_id, "Blocked step").unwrap();
+    let task = store
+        .create_task(&session.id, "Check the upload client", "mock", "mock")
+        .unwrap();
+    for (role, text) in [
+        ("user", "Check the upload client"),
+        ("assistant", "The type check did not run."),
+    ] {
+        store
+            .append_message(&session.id, Some(&task.id), role, text)
+            .unwrap();
+    }
+    let command = "npm run typcheck";
+    store
+        .start_action(&task, "run_command", command, false)
+        .unwrap();
+    let step = |id: &str, title: &str, status, evidence| PlanStep {
+        id: id.to_string(),
+        title: title.to_string(),
+        detail: None,
+        status,
+        depends_on: Vec::new(),
+        started_at_ms: None,
+        completed_at_ms: None,
+        evidence,
+        check: None,
+        build: None,
+    };
+    let mut plan = TaskPlan::new(task.id.clone(), 0);
+    plan.steps = vec![
+        step(
+            "check",
+            "Type-check the upload client",
+            StepStatus::Blocked,
+            vec![Evidence::CommandExit {
+                marker_id: "marker".to_string(),
+                exit_code: Some(1),
+                purpose: Default::default(),
+                command_hash: Some(workspace_engine::hash::sha256(command)),
+                working_directory: String::new(),
+            }],
+        ),
+        step(
+            "report",
+            "Report the result",
+            StepStatus::Pending,
+            Vec::new(),
+        ),
+    ];
+    store.create_plan(&task, &plan).unwrap();
+    let report = workspace_engine::CompletionGateService::new(store, Path::new(repo))
+        .report(&session.id, &task.id)
+        .unwrap();
+    store
+        .update_task_status_with_completion(&task, TaskStatus::Incomplete, &report)
+        .unwrap();
 }
 
 /// A finished turn whose model returned reasoning (spec 116): thinking on

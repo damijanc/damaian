@@ -29,7 +29,8 @@ finished task.
    says the task is closed. A model cannot assert or tool-call its way around
    the gate.
 2. A planned task is closed only when every non-verification plan step is
-   either completed or skipped — a blocked step is outstanding, not closed —
+   either completed or skipped — a blocked step is outstanding, not closed,
+   until its command passes or the user accepts it (2026-12-30, §7) —
    when no verification is due or running, no proposal or question is pending,
    and every required check known to the task has a current terminal
    disposition. Required checks are the approved plan's structured required
@@ -770,3 +771,39 @@ and `task_control::tests::an_accepted_pre_existing_failure_is_named_on_the_card_
 The two accepting gate tests and both orchestrator tests failed before the
 change with `RequiredCheckFailed: "Required check cargo test (repository root)
 failed: exit code 1."`.
+
+### Owner report 2026-12-30: a way past a blocked step, and a continued turn that can ask
+
+A plan step was blocked by a command the model had mistyped. Only exactly that
+command succeeding clears a block, so **Continue task** led back to the same card
+every time. In the same session a continued turn wrote its question as prose: a
+turn the engine starts took the headless options, so `ask_user` was not offered.
+
+- **Accept as done.** `TaskControl.blocked_steps` names each blocked step of an
+  ordinary session's outcome card with the commands that failed (redacted, found
+  in the session log by the hash the evidence keeps).
+  `ChatOrchestrator::accept_blocked_step` (`POST /api/accept-step`) records
+  `Evidence::AcceptedByUser`, starts the next pending step and settles the task
+  through the gate again. The write re-reads the newest task and the step under
+  the session's lock. Only the user's click records it; the model has no tool
+  for it. The step is reported as accepted, never as confirmed, and a failure
+  observed later blocks it again.
+- **Not for a required check.** A step whose own required check has no passing or
+  declined run is neither offered nor accepted: a required check is answered on
+  its step, so closing the step would make the task impossible to complete, and
+  requirement 3 leaves declining as the only waiver.
+- **Not for a worker.** Its own process writes its session. This is a limit, not
+  a decision against it.
+- **A turn the engine starts has a user when its host does.** The desktop window
+  calls `ChatOrchestrator::set_user_present`; **Continue task**, the work after a
+  verification and a repair then get the interactive options. The command line
+  tool and the evaluation stay headless, and a worker keeps its question route
+  (spec 104).
+
+Tests: `task_control::the_user_can_accept_a_blocked_step_and_the_plan_goes_on`,
+`accepting_the_last_blocked_step_completes_the_task_and_a_failed_one_stays_failed`,
+`a_step_whose_required_check_has_not_passed_cannot_be_accepted`,
+`a_step_is_accepted_only_in_its_own_repository_and_not_for_a_worker`,
+`the_card_never_shows_a_secret_of_the_failed_command`,
+`a_continued_task_can_ask_the_user_only_when_the_host_has_one` and
+`plan::accepting_a_step_settles_only_the_failures_before_it`.

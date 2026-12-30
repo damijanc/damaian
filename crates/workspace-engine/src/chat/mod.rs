@@ -230,6 +230,8 @@ pub struct ChatOrchestrator {
     mcp_server_mode: bool,
     /// See [`Self::enable_chat_commands`].
     chat_commands: bool,
+    /// See [`Self::set_user_present`].
+    user_present: bool,
     /// See [`Self::disable_setup_step_for_tests`].
     setup_step: bool,
 }
@@ -286,6 +288,7 @@ impl ChatOrchestrator {
             allow_loopback_fetch: false,
             mcp_server_mode: false,
             chat_commands: false,
+            user_present: false,
             setup_step: true,
         }
     }
@@ -303,6 +306,27 @@ impl ChatOrchestrator {
     /// so its requests stay as they were.
     pub fn enable_chat_commands(&mut self) {
         self.chat_commands = true;
+    }
+
+    /// Marks a host with a person at it: the desktop window. A turn the engine
+    /// starts there itself (**Continue task**, the work after a verification,
+    /// a repair) may then ask a question or fetch a page, like the turn before
+    /// it. The command line tool and the evaluation never call this. A worker
+    /// session keeps its own route whatever the host says.
+    pub fn set_user_present(&mut self) {
+        self.user_present = true;
+    }
+
+    /// Turn options for a turn the engine starts itself rather than one a host
+    /// started. A worker keeps its question route (spec 104). Any other turn
+    /// has a user exactly when the host said so; otherwise it keeps spec 50's
+    /// headless default, as does a session whose record cannot be read.
+    fn engine_started_turn_options(&self, session_id: &str) -> ChatTurnOptions {
+        match self.session_store.worker_record(session_id) {
+            Ok(Some(_)) => ChatTurnOptions::worker(),
+            Ok(None) if self.user_present => ChatTurnOptions::interactive(),
+            _ => ChatTurnOptions::default(),
+        }
     }
 
     /// Turns the step that works out a project's setup off (spec 122): the
@@ -487,19 +511,6 @@ pub const WORKTREE_TASK_PARAGRAPH: &str = "Your edits and commands always apply 
 /// Marks the protected-path reminder inside the system message so a resumed
 /// turn can replace it instead of stacking copies.
 const PROTECTED_PATHS_REMINDER_MARKER: &str = "\n\n[protected task paths]";
-
-/// Turn options for a turn the engine starts itself rather than one a host
-/// started. A worker keeps its question route (spec 104); every other
-/// engine-started turn keeps spec 50's headless default.
-fn engine_started_turn_options(
-    store: &crate::session::SessionStore,
-    session_id: &str,
-) -> ChatTurnOptions {
-    match store.worker_record(session_id) {
-        Ok(Some(_)) => ChatTurnOptions::worker(),
-        _ => ChatTurnOptions::default(),
-    }
-}
 
 /// The task prompt of a verification continuation. Damaian's own words, not a
 /// user request: the model is told what the turn is for when repair begins

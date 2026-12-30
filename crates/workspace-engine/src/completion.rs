@@ -716,6 +716,30 @@ pub(crate) fn evidence_answers_check(evidence: &Evidence, check: &CheckId) -> bo
     matching_command_evidence(evidence, check).is_some()
 }
 
+/// Whether the user may accept `step` as done although it is blocked.
+///
+/// Not while the step's own required check has no passing or declined run on
+/// it: accepting closes the step, a required check is answered on its step,
+/// and the task could then never complete.
+pub(crate) fn step_can_be_accepted(step: &PlanStep) -> bool {
+    if step.status != StepStatus::Blocked || step.id.starts_with(VERIFICATION_STEP_PREFIX) {
+        return false;
+    }
+    match step.check.as_ref().filter(|check| check.required) {
+        None => true,
+        Some(check) => {
+            let check = CheckId::new(check.working_directory.as_str(), check.command.as_str());
+            matches!(
+                latest_matching_evidence_on_step(step, &check),
+                Some((
+                    _,
+                    CommandEvidence::Exit(Some(0)) | CommandEvidence::Declined
+                ))
+            )
+        }
+    }
+}
+
 /// The latest matching command evidence on one plan step.
 fn latest_matching_evidence_on_step(
     step: &PlanStep,

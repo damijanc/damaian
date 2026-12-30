@@ -4322,6 +4322,32 @@ code.fetch-approval-flag-value {
   margin-top: -6px;
 }
 
+.task-control-step {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.task-control-step > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.task-control-step p {
+  margin: 0;
+}
+
+.recovery-card .task-control-step-title {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.task-control-step button {
+  flex-shrink: 0;
+}
+
 /* Same footer shape as an approval card: disclosure left, actions right. */
 .recovery-card-footer {
   display: flex;

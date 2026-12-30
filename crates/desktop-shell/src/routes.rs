@@ -110,6 +110,7 @@ pub(crate) enum Route {
     TryToFixStream,
     LeaveFailingStream,
     ContinueTaskStream,
+    AcceptStep,
     ContinueWorkerResultStream,
     ResumeChecksStream,
     ResumePlanStream,
@@ -363,6 +364,7 @@ pub(crate) const ROUTES: &[(&str, &str, Route)] = &[
         "/api/continue-task-stream",
         Route::ContinueTaskStream,
     ),
+    ("POST", "/api/accept-step", Route::AcceptStep),
     (
         "POST",
         "/api/continue-worker-result-stream",
@@ -522,6 +524,7 @@ impl Route {
             | Route::TryToFixStream
             | Route::LeaveFailingStream
             | Route::ContinueTaskStream
+            | Route::AcceptStep
             | Route::ContinueWorkerResultStream
             | Route::ResumeChecksStream
             | Route::ResumePlanStream
@@ -802,6 +805,7 @@ mod tests {
             "/api/try-to-fix-stream",
             "/api/leave-failing-stream",
             "/api/continue-task-stream",
+            "/api/accept-step",
             "/api/continue-worker-result-stream",
             "/api/resume-checks-stream",
             "/api/resume-plan-stream",

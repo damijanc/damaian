@@ -4224,6 +4224,86 @@ impl SessionStore {
         }))
     }
 
+    /// Records that the user accepts a blocked step of the newest ended task,
+    /// and starts the plan's next pending step, as a finished step does.
+    ///
+    /// Read and written under the session's lock, so a second click or a card
+    /// of an earlier task writes nothing: `None`.
+    pub fn accept_blocked_step(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        step_id: &str,
+    ) -> Result<Option<Task>> {
+        use crate::plan::{Evidence, StepStatus};
+        let mut lock = SessionLogLock::acquire(&self.session_lock_path(session_id))?;
+        let Some(task) = self
+            .read_tasks(session_id)?
+            .into_iter()
+            .last()
+            .filter(|task| task.id == task_id && continuable_status(&task.status))
+        else {
+            return Ok(None);
+        };
+        let Some(mut plan) = self.read_task_plan(session_id, task_id)? else {
+            return Ok(None);
+        };
+        let now = now_millis();
+        let Some(step) = plan
+            .steps
+            .iter_mut()
+            .find(|step| step.id == step_id && crate::completion::step_can_be_accepted(step))
+        else {
+            return Ok(None);
+        };
+        step.evidence.push(Evidence::AcceptedByUser {});
+        step.status = StepStatus::Completed;
+        step.completed_at_ms = Some(now);
+        let mut changed = vec![step.clone()];
+        let is_held = plan
+            .steps
+            .iter()
+            .any(|step| matches!(step.status, StepStatus::InProgress | StepStatus::Blocked));
+        if !is_held
+            && let Some(next) = plan
+                .steps
+                .iter_mut()
+                .find(|step| step.status == StepStatus::Pending)
+        {
+            next.status = StepStatus::InProgress;
+            next.started_at_ms = Some(now);
+            changed.push(next.clone());
+        }
+        let payloads = changed
+            .iter()
+            .map(|step| plan_step_payload(task_id, step))
+            .collect::<Result<Vec<_>>>()?;
+        let events = payloads
+            .iter()
+            .map(|payload| ("plan_step_updated", payload.as_str()))
+            .collect::<Vec<_>>();
+        self.append_session_events_locked(session_id, &events, &mut lock)?;
+        Ok(Some(task))
+    }
+
+    /// The command lines this session ran, by the hash a plan step's evidence
+    /// keeps instead of the text. Raw, as the log holds them: redact before
+    /// showing one.
+    pub fn commands_by_hash(&self, session_id: &str) -> Result<HashMap<String, String>> {
+        let Ok(content) = fs::read_to_string(self.session_log_path(session_id)) else {
+            return Ok(HashMap::new());
+        };
+        Ok(active_events(&content)
+            .into_iter()
+            .filter(|event| {
+                event.event_type == "action_started"
+                    && event.text("action").as_deref() == Some("run_command")
+            })
+            .filter_map(|event| event.text("ref"))
+            .map(|command| (crate::hash::sha256(&command), command))
+            .collect())
+    }
+
     /// Appends one more piece of evidence to whichever step is open.
     ///
     /// For work that lands *outside* the turn that planned it: a patch is
@@ -4272,17 +4352,10 @@ impl SessionStore {
     /// which means "cleared" — and spec 17's rule is that the log says what is
     /// true, not what changed, precisely so a reader never has to guess.
     pub fn update_plan_step(&self, task: &Task, step: &crate::plan::PlanStep) -> Result<()> {
-        let step_json = serde_json::to_string(step).map_err(|error| {
-            crate::error::ClientError::Io(format!("plan step serialization: {error}"))
-        })?;
         self.append_session_event(
             &task.session_id,
             "plan_step_updated",
-            &format!(
-                "{{\"taskId\":\"{}\",\"step\":{}}}",
-                escape_json(&task.id),
-                step_json
-            ),
+            &plan_step_payload(&task.id, step)?,
         )
     }
 
@@ -6607,6 +6680,17 @@ impl SessionStore {
 /// The plan's own `taskId` is rewritten to the new task, and `resumedFrom`
 /// sits alongside it rather than wrapping it, so the reader needs no special
 /// case: `TaskPlan` ignores the extra key.
+fn plan_step_payload(task_id: &str, step: &crate::plan::PlanStep) -> Result<String> {
+    let step_json = serde_json::to_string(step).map_err(|error| {
+        crate::error::ClientError::Io(format!("plan step serialization: {error}"))
+    })?;
+    Ok(format!(
+        "{{\"taskId\":\"{}\",\"step\":{}}}",
+        escape_json(task_id),
+        step_json
+    ))
+}
+
 fn resumed_plan_payload(
     plan: &crate::plan::TaskPlan,
     task: &Task,

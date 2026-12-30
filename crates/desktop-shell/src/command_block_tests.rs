@@ -87,7 +87,7 @@ fn an_answer_after_a_decision_takes_the_same_final_step() {
 
     let finish = app_js_function("finishResumedAnswer");
     let task = finish.find("target.message.dataset.taskId = payload.taskId");
-    let last = finish.find("return finalizeChatMessage(target, text, {");
+    let last = finish.find("await finalizeChatMessage(target, text, {");
     assert!(task.is_some() && task < last, "{finish}");
     // The user may have moved on: the answer keeps its own session and project.
     assert!(

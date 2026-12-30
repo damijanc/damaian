@@ -1497,6 +1497,29 @@ fn continuing_an_incomplete_task_through_the_route_carries_plan_and_reasons() {
         2,
         "a stale click creates no task"
     );
+
+    // The desktop window has a user, so a continued turn's question is a card
+    // that waits for the answer.
+    let mut form = form;
+    form.insert("task_id".to_string(), result.task.id.clone());
+    let asking = MockModelAdapter::new_sequence_with_tool_calls(
+        vec![String::new(), "I assumed the first.".to_string()],
+        vec![
+            vec![ToolCall {
+                id: "call_ask".to_string(),
+                name: "ask_user".to_string(),
+                arguments_json: r#"{"question":"Which parser?","options":["First","Second"]}"#
+                    .to_string(),
+            }],
+            Vec::new(),
+        ],
+    );
+    let (events, _discard) = std::sync::mpsc::channel();
+    let paused = run_continue_task_request_with(&form, &CancelToken::new(), &events, &mut |_| {
+        Ok(Box::new(asking.clone()))
+    })
+    .unwrap();
+    assert!(paused.question_proposal.is_some(), "{paused:?}");
 }
 
 /// Spec 114 Task 3: the same route continues a `failed` task (the engine

@@ -586,6 +586,21 @@ pub struct TaskControl {
     /// no primary action, so a surface keys on this, not on `primaryAction`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub outcome_card: bool,
+    /// The blocked steps the user may accept as done from this card. Filled by
+    /// `ChatOrchestrator::offer_step_acceptance`, for an ordinary session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_steps: Vec<BlockedStepChoice>,
+}
+
+/// One blocked step on the Task outcome card, with what blocks it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockedStepChoice {
+    pub step_id: String,
+    pub title: String,
+    /// The failed commands with their results, redacted. Empty when the log
+    /// no longer names them.
+    pub failed: Vec<String>,
 }
 
 /// The engine's groups for a task's completion facts (spec 114 D4).
@@ -811,6 +826,7 @@ impl TaskControl {
                 accepted_failures: Vec::new(),
                 reason_groups: Vec::new(),
                 outcome_card: false,
+                blocked_steps: Vec::new(),
             },
             TaskStatus::Complete => Self::terminal(
                 task,
@@ -929,6 +945,7 @@ impl TaskControl {
                 accepted_failures: Vec::new(),
                 reason_groups: Vec::new(),
                 outcome_card: false,
+                blocked_steps: Vec::new(),
             },
         }
     }
@@ -1087,6 +1104,7 @@ impl TaskControl {
                 accepted_failures: Vec::new(),
                 reason_groups: Vec::new(),
                 outcome_card: false,
+                blocked_steps: Vec::new(),
             };
         }
 
@@ -1129,6 +1147,7 @@ impl TaskControl {
                 accepted_failures: Vec::new(),
                 reason_groups: Vec::new(),
                 outcome_card: false,
+                blocked_steps: Vec::new(),
             };
         }
 
@@ -1167,6 +1186,7 @@ impl TaskControl {
                 accepted_failures: Vec::new(),
                 reason_groups: Vec::new(),
                 outcome_card: false,
+                blocked_steps: Vec::new(),
             };
         }
 
@@ -1193,6 +1213,7 @@ impl TaskControl {
                 accepted_failures: Vec::new(),
                 reason_groups: Vec::new(),
                 outcome_card: false,
+                blocked_steps: Vec::new(),
             };
         }
 
@@ -1219,6 +1240,7 @@ impl TaskControl {
                 accepted_failures: Vec::new(),
                 reason_groups: Vec::new(),
                 outcome_card: false,
+                blocked_steps: Vec::new(),
             };
         }
 
@@ -1245,6 +1267,7 @@ impl TaskControl {
                 accepted_failures: Vec::new(),
                 reason_groups: Vec::new(),
                 outcome_card: false,
+                blocked_steps: Vec::new(),
             };
         }
 
@@ -1271,6 +1294,7 @@ impl TaskControl {
                 accepted_failures: Vec::new(),
                 reason_groups: Vec::new(),
                 outcome_card: false,
+                blocked_steps: Vec::new(),
             };
         }
 
@@ -1312,6 +1336,7 @@ impl TaskControl {
                 accepted_failures: Vec::new(),
                 reason_groups: Vec::new(),
                 outcome_card: false,
+                blocked_steps: Vec::new(),
             };
         }
 
@@ -1338,6 +1363,7 @@ impl TaskControl {
                 accepted_failures: Vec::new(),
                 reason_groups: Vec::new(),
                 outcome_card: false,
+                blocked_steps: Vec::new(),
             };
         }
 
@@ -1372,6 +1398,7 @@ impl TaskControl {
             accepted_failures: Vec::new(),
             reason_groups: Vec::new(),
             outcome_card: false,
+            blocked_steps: Vec::new(),
         }
     }
 
@@ -1480,6 +1507,7 @@ impl TaskControl {
             accepted_failures: Vec::new(),
             reason_groups: Vec::new(),
             outcome_card: false,
+            blocked_steps: Vec::new(),
         })
     }
 
@@ -1517,6 +1545,7 @@ impl TaskControl {
             accepted_failures: Vec::new(),
             reason_groups: Vec::new(),
             outcome_card: false,
+            blocked_steps: Vec::new(),
         }
     }
 
@@ -1543,6 +1572,7 @@ impl TaskControl {
             accepted_failures: Vec::new(),
             reason_groups: Vec::new(),
             outcome_card: false,
+            blocked_steps: Vec::new(),
         }
     }
 
@@ -1598,6 +1628,7 @@ pub fn returned_task_control_with_outcome(
             accepted_failures: Vec::new(),
             reason_groups: Vec::new(),
             outcome_card: false,
+            blocked_steps: Vec::new(),
         };
     };
     let task = Task {
@@ -2300,6 +2331,7 @@ impl TaskControl {
             accepted_failures: Vec::new(),
             reason_groups: Vec::new(),
             outcome_card: false,
+            blocked_steps: Vec::new(),
         }
     }
 }

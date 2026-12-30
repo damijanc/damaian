@@ -646,6 +646,7 @@ pub(super) fn collect_safety_path(evidence: &Evidence, paths: &mut BTreeSet<Stri
         }
         Evidence::CommandExit { .. }
         | Evidence::CommandDeclined { .. }
+        | Evidence::AcceptedByUser {}
         | Evidence::Findings { .. } => {}
     }
 }

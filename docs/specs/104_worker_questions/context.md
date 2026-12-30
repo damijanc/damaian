@@ -28,6 +28,9 @@ continuation and explicit task continuation are started by the engine itself and
 previously hard-coded a headless option set. They now ask
 `engine_started_turn_options`, which gives a session with a worker record the
 worker route; every other engine-started turn keeps spec 50's headless default.
+Since 2026-12-30 a host with a user says so (`set_user_present`), and its
+engine-started turns outside a worker are interactive; the command line tool and
+the evaluation stay headless.
 Without this, a worker that ran into a repair would silently lose the capability
 its ordinary turn had.
 

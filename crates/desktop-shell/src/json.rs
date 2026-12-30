@@ -69,7 +69,7 @@ fn plan_json_with_waiting(plan: &TaskPlan, active: bool, waiting: bool) -> Strin
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "{{\"taskId\":\"{}\",\"steps\":[{}],\"summary\":\"{}\",\"active\":{},\"waiting\":{},\"isComplete\":{},\"verified\":{},\"unverified\":{},\"blocked\":{},\"skipped\":{},\"outstanding\":{},\"violatesSingleInProgress\":{}}}",
+        "{{\"taskId\":\"{}\",\"steps\":[{}],\"summary\":\"{}\",\"active\":{},\"waiting\":{},\"isComplete\":{},\"verified\":{},\"unverified\":{},\"accepted\":{},\"blocked\":{},\"skipped\":{},\"outstanding\":{},\"violatesSingleInProgress\":{}}}",
         escape_json(&plan.task_id),
         steps,
         escape_json(&report.summary(active)),
@@ -78,6 +78,7 @@ fn plan_json_with_waiting(plan: &TaskPlan, active: bool, waiting: bool) -> Strin
         report.is_complete,
         report.verified,
         report.unverified,
+        report.accepted,
         report.blocked,
         report.skipped,
         report.outstanding,

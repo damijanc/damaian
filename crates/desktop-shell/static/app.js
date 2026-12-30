@@ -12958,13 +12958,15 @@ function withoutReportCopy(content, report) {
 
 // An answer that followed a decision or a check. Awaited like any other final
 // render: what is added to the body before it ends is lost.
-function finishResumedAnswer(target, payload, answerRepo, content) {
+async function finishResumedAnswer(target, payload, answerRepo, content) {
   if (payload.taskId) target.message.dataset.taskId = payload.taskId;
   const text = withoutReportCopy(content, payload.verificationReport);
-  return finalizeChatMessage(target, text, {
+  await finalizeChatMessage(target, text, {
     sessionId: payload.sessionId || currentSessionId,
     chatRepo: answerRepo,
   });
+  // The model may have suggested a memory in the resumed part of the turn.
+  if (liveTurnShown(target)) void refreshMemoryProposals(currentSessionId);
 }
 
 async function offerCommandRuns(blocks, blockRepo) {
@@ -13482,6 +13484,10 @@ function renderTaskControlInto(target, control, sessionId) {
     return card;
   }
 
+  (control.blockedSteps || []).forEach((step) => {
+    card.append(createBlockedStepRow(step, control.taskId, sessionId));
+  });
+
   const actions = document.createElement("div");
   actions.className = "command-approval-actions";
   const note = document.createElement("textarea");
@@ -13521,6 +13527,51 @@ function renderTaskControlInto(target, control, sessionId) {
   card.append(actions);
   target.append(card);
   return card;
+}
+
+// A step held up by a failed command, and the user's way past it: the model
+// can only clear it by running exactly that command again.
+function createBlockedStepRow(step, taskId, sessionId) {
+  const row = document.createElement("div");
+  row.className = "task-control-step";
+  const text = document.createElement("div");
+  const title = document.createElement("p");
+  title.className = "task-control-step-title";
+  title.textContent = step.title;
+  text.append(title);
+  (step.failed || []).forEach((failure) => {
+    const line = document.createElement("p");
+    line.className = "recovery-card-note";
+    line.textContent = failure;
+    text.append(line);
+  });
+  const accept = document.createElement("button");
+  accept.type = "button";
+  accept.className = "btn-sm";
+  accept.textContent = "Accept as done";
+  accept.title = "Go on although the command failed";
+  accept.setAttribute("aria-label", `Accept as done: ${step.title}`);
+  accept.addEventListener("click", async () => {
+    accept.disabled = true;
+    try {
+      await api(
+        "/api/accept-step",
+        form({
+          repo: requireRepo(),
+          session_id: sessionId,
+          task_id: taskId,
+          step_id: step.stepId,
+        }),
+      );
+      toast("Step accepted as done");
+      if (currentSessionId === sessionId) await loadSession(sessionId);
+    } catch (error) {
+      accept.disabled = false;
+      toast(error.message);
+    }
+  });
+  row.append(text, accept);
+  return row;
 }
 
 // Transport for an engine-selected ordinary-session action. The command and
@@ -15495,6 +15546,7 @@ const STEP_OUTCOME_LABELS = {
   // panel that rendered the two identically would undo the distinction the
   // engine works to preserve.
   unverified: "completed, unverified",
+  accepted: "accepted by you",
   blocked: "blocked",
   skipped: "skipped",
   outstanding: "",
@@ -15634,6 +15686,9 @@ function describeEvidence(entry) {
   }
   if (entry.kind === "commandDeclined") {
     return "you declined a command request";
+  }
+  if (entry.kind === "acceptedByUser") {
+    return "you accepted the step as done";
   }
   if (entry.kind === "fileRead") {
     return `${entry.path} was read`;

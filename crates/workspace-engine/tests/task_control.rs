@@ -1974,3 +1974,214 @@ fn a_worker_waiting_on_anything_but_a_settled_patch_keeps_waiting() {
         .unwrap();
     assert_still_waits(&idle_worker_control(&engine, &session_id));
 }
+
+fn card(engine: &WorkspaceEngine, session_id: &str) -> TaskControl {
+    let mut control = TaskControlService::new(&engine.session_store, None)
+        .session_control(session_id)
+        .unwrap()
+        .expect("the session has a task");
+    engine
+        .chat_orchestrator
+        .offer_step_acceptance(session_id, &mut control);
+    control
+}
+
+fn accept(
+    engine: &WorkspaceEngine,
+    repo: &Path,
+    session_id: &str,
+    task_id: &str,
+    step_id: &str,
+) -> workspace_engine::Result<workspace_engine::Task> {
+    engine
+        .chat_orchestrator
+        .accept_blocked_step(repo, session_id, task_id, step_id, "tester")
+}
+
+/// Owner report 2026-12-30: a command the model mistyped blocked its step for
+/// good, because only that exact command could clear it. The card now names
+/// the command and the user can accept the step.
+#[test]
+fn the_user_can_accept_a_blocked_step_and_the_plan_goes_on() {
+    let repo = temp_repo("accept-step");
+    write_recovering_check(&repo);
+    let engine = engine_for(&repo);
+    let (session_id, task_id) = seed_incomplete_with_a_blocked_command(&engine, &repo);
+
+    let blocked = card(&engine, &session_id).blocked_steps;
+    assert_eq!(blocked.len(), 1, "{blocked:?}");
+    assert_eq!(blocked[0].title, "Run the check");
+    assert_eq!(blocked[0].failed, ["./check failed with exit code 1."]);
+
+    let task = accept(&engine, &repo, &session_id, &task_id, &blocked[0].step_id).unwrap();
+    assert_eq!(
+        task.status,
+        TaskStatus::Incomplete,
+        "a step is still open, so accepting one does not finish the task"
+    );
+    let plan = engine
+        .session_store
+        .read_task_plan(&session_id, &task_id)
+        .unwrap()
+        .unwrap();
+    assert!(plan.steps[0].is_accepted_by_user());
+    assert_eq!(plan.steps[1].status, StepStatus::InProgress);
+    assert_eq!(plan.report().accepted, 1);
+    assert_eq!(plan.report().verified, 0, "accepted is never confirmed");
+    let control = card(&engine, &session_id);
+    assert!(control.blocked_steps.is_empty(), "{control:?}");
+    assert_eq!(
+        control
+            .reasons
+            .iter()
+            .map(|reason| reason.code)
+            .collect::<Vec<_>>(),
+        [CompletionReasonCode::OpenPlanSteps]
+    );
+    assert!(audit_events(&repo).iter().any(|event| {
+        event.to_string().contains("plan_step_accepted") && event.to_string().contains("tester")
+    }));
+
+    let events = log_events(&repo, &session_id).len();
+    let again = accept(&engine, &repo, &session_id, &task_id, &blocked[0].step_id);
+    assert!(again.unwrap_err().to_string().contains("no longer waiting"));
+    assert_eq!(log_events(&repo, &session_id).len(), events);
+
+    let mut finish = scripted(vec![vec![complete_step_call()]]);
+    let result = continue_task(&engine, &repo, &session_id, &task_id, None, &mut finish).unwrap();
+    assert_eq!(result.task.status, TaskStatus::Complete, "{result:?}");
+}
+
+fn seed_blocked(
+    engine: &WorkspaceEngine,
+    repo: &Path,
+    step: PlanStep,
+    status: TaskStatus,
+) -> (String, String) {
+    let store = &engine.session_store;
+    let session = store
+        .create_session(&repository_id_for_root(repo), "Blocked")
+        .unwrap();
+    let task = store
+        .create_task(&session.id, "Check it", "mock", "mock")
+        .unwrap();
+    let mut plan = TaskPlan::new(&task.id, 0);
+    plan.steps = vec![step];
+    store.create_plan(&task, &plan).unwrap();
+    let report = CompletionGateService::new(store, repo)
+        .report(&session.id, &task.id)
+        .unwrap();
+    store
+        .update_task_status_with_completion(&task, status, &report)
+        .unwrap();
+    (session.id, task.id)
+}
+
+#[test]
+fn accepting_the_last_blocked_step_completes_the_task_and_a_failed_one_stays_failed() {
+    let repo = temp_repo("accept-last");
+    let engine = engine_for(&repo);
+    let blocked = || step("only", StepStatus::Blocked);
+    let (session, task) = seed_blocked(&engine, &repo, blocked(), TaskStatus::Incomplete);
+    let settled = accept(&engine, &repo, &session, &task, "only").unwrap();
+    assert_eq!(settled.status, TaskStatus::Complete);
+
+    let (session, task) = seed_blocked(&engine, &repo, blocked(), TaskStatus::Failed);
+    let settled = accept(&engine, &repo, &session, &task, "only").unwrap();
+    assert_eq!(settled.status, TaskStatus::Failed);
+}
+
+/// Accepting must not become a way around a check the plan requires, nor close
+/// the only step that check can still be answered on.
+#[test]
+fn a_step_whose_required_check_has_not_passed_cannot_be_accepted() {
+    let repo = temp_repo("accept-required");
+    let engine = engine_for(&repo);
+    let (session, task) = seed_blocked(
+        &engine,
+        &repo,
+        checked_step("tests", "make test", StepStatus::Blocked),
+        TaskStatus::Incomplete,
+    );
+    assert!(card(&engine, &session).blocked_steps.is_empty());
+    assert!(accept(&engine, &repo, &session, &task, "tests").is_err());
+}
+
+#[test]
+fn a_step_is_accepted_only_in_its_own_repository_and_not_for_a_worker() {
+    let repo = temp_repo("accept-boundary");
+    let other = temp_repo("accept-other");
+    let engine = engine_for(&repo);
+    let (session, task) = seed_blocked(
+        &engine,
+        &repo,
+        step("only", StepStatus::Blocked),
+        TaskStatus::Incomplete,
+    );
+    assert!(accept(&engine, &other, &session, &task, "only").is_err());
+    assert!(accept(&engine, &repo, &session, "task_unknown", "only").is_err());
+    assert!(accept(&engine, &repo, &session, &task, "unknown").is_err());
+    mark_as_worker(&engine, &repo, &session);
+    assert!(card(&engine, &session).blocked_steps.is_empty());
+    assert!(accept(&engine, &repo, &session, &task, "only").is_err());
+}
+
+#[test]
+fn the_card_never_shows_a_secret_of_the_failed_command() {
+    let repo = temp_repo("accept-secret");
+    let engine = engine_for(&repo);
+    let secret = "sk-abcdefghijklmnopqrstuvwx1234";
+    let command = format!("deploy --key {secret}");
+    let mut blocked = step("only", StepStatus::Blocked);
+    blocked.evidence = vec![workspace_engine::plan::Evidence::CommandExit {
+        marker_id: "marker".to_string(),
+        exit_code: None,
+        purpose: Default::default(),
+        command_hash: Some(workspace_engine::hash::sha256(&command)),
+        working_directory: String::new(),
+    }];
+    let (session, task) = seed_blocked(&engine, &repo, blocked, TaskStatus::Incomplete);
+    let store = &engine.session_store;
+    let task = store.task(&session, &task).unwrap();
+    store
+        .start_action(&task, "run_command", &command, false)
+        .unwrap();
+    let failed = &card(&engine, &session).blocked_steps[0].failed;
+    assert_eq!(failed.len(), 1);
+    assert!(failed[0].contains("did not finish"), "{failed:?}");
+    assert!(!failed[0].contains(secret), "{failed:?}");
+}
+
+/// Owner report 2026-12-30: after **Continue task** the model could not ask,
+/// so the user got a question in prose and no card. A turn the engine starts
+/// has a user when its host does; the command line tool still has none.
+#[test]
+fn a_continued_task_can_ask_the_user_only_when_the_host_has_one() {
+    for (user_present, worker, asks, fetches) in [
+        (true, false, true, true),
+        (false, false, false, false),
+        (true, true, true, false),
+    ] {
+        let repo = temp_repo("continue-asks");
+        let mut engine = engine_for(&repo);
+        if user_present {
+            engine.chat_orchestrator.set_user_present();
+        }
+        let (session_id, task_id) = seed_incomplete(&engine, &repo, "asks");
+        if worker {
+            mark_as_worker(&engine, &repo, &session_id);
+        }
+        let mut adapter = MockModelAdapter::new("Done.");
+        continue_task(&engine, &repo, &session_id, &task_id, None, &mut adapter).unwrap();
+        let offered = |name: &str| {
+            adapter.requests[0]
+                .tools
+                .iter()
+                .flatten()
+                .any(|tool| tool.name == name)
+        };
+        let case = format!("user {user_present}, worker {worker}");
+        assert_eq!(offered("ask_user"), asks, "{case}");
+        assert_eq!(offered("fetch_url"), fetches, "{case}");
+    }
+}

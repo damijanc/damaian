@@ -343,9 +343,14 @@ pub(crate) fn handle_session(stream: &mut dyn Write, request: &Request) -> Resul
         .map_err(|error| error.to_string())?;
     // Spec 101 Task 3: the ordinary session's outcome and primary action are
     // engine data. The UI renders this model and does not infer a status.
-    let task_control = workspace_engine::TaskControlService::new(&engine.session_store, None)
+    let mut task_control = workspace_engine::TaskControlService::new(&engine.session_store, None)
         .session_control(&session_id)
         .map_err(|error| error.to_string())?;
+    if let Some(control) = &mut task_control {
+        engine
+            .chat_orchestrator
+            .offer_step_acceptance(&session_id, control);
+    }
     // Spec 120 §5.4: every patch something was decided about, with each file's
     // state and no diff, so the window can draw its line again.
     let patches = engine

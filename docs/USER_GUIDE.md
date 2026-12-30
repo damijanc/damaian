@@ -1944,7 +1944,7 @@ it reads **not finished** once the turn has ended with the step still open.
 
 ### What each step says
 
-Every finished step carries one of four outcomes:
+Every finished step carries one of five outcomes:
 
 - **Confirmed** — the step finished and something Damaian watched confirms it: a
   command that exited cleanly, or a patch that was applied.
@@ -1960,6 +1960,9 @@ Every finished step carries one of four outcomes:
   again and it succeeds: only the latest run of a command counts, so a check
   that failed, was fixed and then passed confirms the step, with both runs
   still listed. A different command succeeding does not clear it.
+- **Accepted by you** — a command the step ran failed, and you accepted the step
+  as done anyway ([below](#accepting-a-blocked-step)). It is never shown as
+  confirmed.
 - **Skipped** — the step was not needed.
 
 The one-line summary at the top of the panel **never says "complete" while any
@@ -2054,6 +2057,22 @@ completion reasons, without typing "continue". You can add a note, which is
 appended as your message. Continuing is not an approval: every patch, command,
 check, question and provider fallback still asks for its own decision. When the
 remaining steps and checks are closed, the next run settles **complete** instead.
+
+The continued turn works like any other: when the assistant needs a decision from
+you it shows a question card, and it can ask to read a web page.
+
+#### Accepting a blocked step
+
+A blocked step clears by itself only when exactly the same command succeeds. That
+does not help when the command itself was the mistake, such as a typing error or
+a tool you do not have. The card therefore names each blocked step with the
+command that failed, and **Accept as done** closes it on your word. The plan goes
+on with its next step when you press **Continue task**; if nothing else was open,
+the task is complete at once. Accepting runs nothing and approves nothing else.
+
+A step whose own required check has not passed has no such button. Accepting it
+would skip a check your plan requires, so let the assistant fix the cause. A
+worker's steps cannot be accepted this way either.
 
 **A failed task explains itself too.** When a task's verification fails, the
 task ends **failed** and shows the same kind of card. Its headline names the

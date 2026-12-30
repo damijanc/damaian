@@ -615,6 +615,7 @@ fn evidence_fact(scanner: &SecretScanner, evidence: &Evidence) -> String {
             purpose.as_str(),
             command_hash.as_deref().unwrap_or("-")
         ),
+        Evidence::AcceptedByUser {} => "accepted-by-user".to_string(),
         Evidence::CommandDeclined { command_hash, .. } => format!(
             "command-declined\t{}",
             command_hash.as_deref().unwrap_or("-")

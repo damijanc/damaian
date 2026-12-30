@@ -682,6 +682,7 @@ fn dispatch(
         Route::TryToFixStream => handle_try_to_fix_stream(stream, request),
         Route::LeaveFailingStream => handle_leave_failing_stream(stream, request),
         Route::ContinueTaskStream => handle_continue_task_stream(stream, request),
+        Route::AcceptStep => handle_accept_step(stream, request),
         Route::ContinueWorkerResultStream => handle_continue_worker_result_stream(stream, request),
         Route::ResumeChecksStream => handle_resume_checks_stream(stream, request),
         Route::ResumePlanStream => handle_resume_plan_stream(stream, request),

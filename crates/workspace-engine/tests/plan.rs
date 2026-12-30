@@ -1659,3 +1659,28 @@ fn a_session_with_no_plans_reads_as_empty_rather_than_failing() {
             .is_empty()
     );
 }
+
+/// The user's acceptance settles what failed before it, and nothing after it.
+#[test]
+fn accepting_a_step_settles_only_the_failures_before_it() {
+    let failed = |command: &str| Evidence::CommandExit {
+        marker_id: "action_1".to_string(),
+        exit_code: Some(2),
+        purpose: CommandPurpose::Other,
+        command_hash: Some(command.to_string()),
+        working_directory: String::new(),
+    };
+    let mut evidence = vec![failed("a"), failed("b")];
+    assert_eq!(status_from_evidence(&evidence), StepStatus::Blocked);
+    evidence.push(Evidence::AcceptedByUser {});
+    assert_eq!(status_from_evidence(&evidence), StepStatus::Completed);
+    evidence.push(failed("c"));
+    assert_eq!(status_from_evidence(&evidence), StepStatus::Blocked);
+
+    let text = serde_json::to_string(&Evidence::AcceptedByUser {}).unwrap();
+    assert_eq!(text, r#"{"kind":"acceptedByUser"}"#);
+    assert_eq!(
+        serde_json::from_str::<Evidence>(&text).unwrap(),
+        Evidence::AcceptedByUser {}
+    );
+}

@@ -1,4 +1,5 @@
 use super::*;
+use crate::task_control::{BlockedStepChoice, TaskCommand};
 
 impl ChatOrchestrator {
     /// The engine's control model for a settled task.
@@ -23,12 +24,122 @@ impl ChatOrchestrator {
             .task_verification_outcome(&task.session_id, &task.id)
             .ok()
             .flatten();
-        TaskControl::for_session_with_verification(
+        let mut control = TaskControl::for_session_with_verification(
             Some(task),
             report.as_ref(),
             outcome.as_ref(),
             verification,
-        )
+        );
+        self.offer_step_acceptance(&task.session_id, &mut control);
+        control
+    }
+
+    /// Adds the blocked steps the user may accept to a card that offers
+    /// **Continue task**. Presentation: what cannot be read is not offered, and
+    /// [`Self::accept_blocked_step`] checks again.
+    pub fn offer_step_acceptance(&self, session_id: &str, control: &mut TaskControl) {
+        let continues = control
+            .primary_action
+            .as_ref()
+            .is_some_and(|action| action.command == TaskCommand::ContinueTask);
+        let (true, Some(task_id)) = (control.outcome_card && continues, &control.task_id) else {
+            return;
+        };
+        if !matches!(self.session_store.worker_record(session_id), Ok(None)) {
+            return;
+        }
+        let Ok(Some(plan)) = self.session_store.read_task_plan(session_id, task_id) else {
+            return;
+        };
+        let commands = self
+            .session_store
+            .commands_by_hash(session_id)
+            .unwrap_or_default();
+        control.blocked_steps = plan
+            .steps
+            .iter()
+            .filter(|step| crate::completion::step_can_be_accepted(step))
+            .map(|step| BlockedStepChoice {
+                step_id: step.id.clone(),
+                title: self.scanner.redact(&step.title).text,
+                failed: crate::plan::blocking_evidence(&step.evidence)
+                    .into_iter()
+                    .filter_map(|evidence| match evidence {
+                        Evidence::CommandExit {
+                            command_hash: Some(hash),
+                            exit_code,
+                            ..
+                        } => commands.get(hash).map(|command| {
+                            let command = self.scanner.redact(command).text;
+                            match exit_code {
+                                Some(code) => format!("{command} failed with exit code {code}."),
+                                None => format!("{command} did not finish."),
+                            }
+                        }),
+                        _ => None,
+                    })
+                    .collect(),
+            })
+            .collect();
+    }
+
+    /// **Accept as done**: the user closes a blocked step although a command
+    /// it ran failed. The step is recorded as accepted, never as confirmed,
+    /// and the task settles through its completion gate again: whatever else
+    /// is open, a required check included, still keeps it from completing. No
+    /// model is called and nothing is approved.
+    pub fn accept_blocked_step(
+        &self,
+        repository_root: impl AsRef<Path>,
+        session_id: &str,
+        task_id: &str,
+        step_id: &str,
+        accepted_by: &str,
+    ) -> Result<Task> {
+        let repository_root = repository_root.as_ref();
+        let Some(session) = self.session_store.read_session(session_id)? else {
+            return Err(ClientError::InvalidInput(format!(
+                "Unknown session: {session_id}"
+            )));
+        };
+        if session.repository_id != crate::hash::repository_id_for_root(repository_root) {
+            return Err(ClientError::AccessDenied(
+                "Session belongs to a different repository".to_string(),
+            ));
+        }
+        if self.session_store.worker_record(session_id)?.is_some() {
+            return Err(ClientError::InvalidInput(
+                "A worker's step cannot be accepted here".to_string(),
+            ));
+        }
+        let Some(task) = self
+            .session_store
+            .accept_blocked_step(session_id, task_id, step_id)?
+        else {
+            return Err(ClientError::InvalidInput(
+                "This step is no longer waiting for you: the task went on, or the step is not \
+                 blocked any more"
+                    .to_string(),
+            ));
+        };
+        self.audit_log.record(
+            "plan_step_accepted",
+            &[
+                ("actor", accepted_by.to_string()),
+                ("sessionId", session_id.to_string()),
+                ("taskId", task_id.to_string()),
+                ("stepId", step_id.to_string()),
+            ],
+        )?;
+        let settlement = if task.status == TaskStatus::Failed {
+            CompletionSettlement::VerificationFailed
+        } else {
+            CompletionSettlement::Gate
+        };
+        Ok(self
+            .completion_gate(repository_root)
+            .settle(&task, settlement)?
+            .task)
     }
 
     /// The live turn's presentation, with the decision it is waiting on read
@@ -267,7 +378,7 @@ impl ChatOrchestrator {
         )?;
         let options = ChatTurnOptions {
             plan_already_carried: true,
-            ..engine_started_turn_options(&self.session_store, session_id)
+            ..self.engine_started_turn_options(session_id)
         };
         self.ask_with_session_using_task(
             repository_root,

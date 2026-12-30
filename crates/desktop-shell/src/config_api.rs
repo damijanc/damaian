@@ -639,6 +639,7 @@ pub(crate) fn configure_chat_integrations(engine: &mut WorkspaceEngine) {
     engine
         .chat_orchestrator
         .set_mcp_token_resolver(mcp_token_resolver());
+    engine.chat_orchestrator.set_user_present();
     if chat_commands_enabled() {
         engine.chat_orchestrator.enable_chat_commands();
     }

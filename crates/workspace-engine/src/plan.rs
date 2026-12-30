@@ -139,6 +139,12 @@ pub enum Evidence {
     /// and deliberately still evidence: it says the step looked at a known
     /// version of a known file rather than at nothing.
     FileRead { path: String, hash: String },
+    /// The user accepted the step as done although a command it ran failed.
+    ///
+    /// Only the user's own click writes it, never the model or a tool call. It
+    /// settles the failures recorded before it and none after it, and the step
+    /// is reported as accepted, never as confirmed.
+    AcceptedByUser {},
     /// The findings a check produced (spec 22): ids into the session log,
     /// and how many were `Error` at the time. Recorded beside the
     /// `CommandExit` it explains. It never decides the step's status, because
@@ -265,6 +271,11 @@ impl PlanStep {
     pub fn is_unverified(&self) -> bool {
         self.status == StepStatus::Completed && self.evidence.is_empty()
     }
+
+    /// Closed by the user's word, not by what Damaian observed.
+    pub fn is_accepted_by_user(&self) -> bool {
+        self.status == StepStatus::Completed && self.evidence.contains(&Evidence::AcceptedByUser {})
+    }
 }
 
 /// What the work is about, as distinct from which stage of the agent loop is
@@ -303,7 +314,25 @@ pub enum TaskPhase {
 /// succeeded, and one that passed and then failed is not. "The same command"
 /// is the exact text, by hash; a different command passing says nothing about
 /// the one that failed, so it clears nothing.
+///
+/// The user can also settle a failure by accepting the step
+/// ([`Evidence::AcceptedByUser`]); what fails after that blocks again.
 pub fn status_from_evidence(evidence: &[Evidence]) -> StepStatus {
+    if blocking_evidence(evidence).is_empty() {
+        StepStatus::Completed
+    } else {
+        StepStatus::Blocked
+    }
+}
+
+/// The observations that keep a step blocked, by [`status_from_evidence`]'s
+/// rule.
+pub fn blocking_evidence(evidence: &[Evidence]) -> Vec<&Evidence> {
+    let accepted = evidence
+        .iter()
+        .rposition(|item| matches!(item, Evidence::AcceptedByUser {}))
+        .map_or(0, |index| index + 1);
+    let evidence = &evidence[accepted..];
     let superseded = |index: usize| match &evidence[index] {
         Evidence::CommandExit {
             command_hash: Some(hash),
@@ -316,7 +345,7 @@ pub fn status_from_evidence(evidence: &[Evidence]) -> StepStatus {
         }),
         _ => false,
     };
-    let blocked = evidence.iter().enumerate().any(|(index, item)| match item {
+    let blocks = |index: usize, item: &Evidence| match item {
         _ if superseded(index) => false,
         // `Some(0)` and nothing else. `None` means the command was killed or
         // signalled, so nothing is known — and "nothing is known" is not "it
@@ -343,13 +372,15 @@ pub fn status_from_evidence(evidence: &[Evidence]) -> StepStatus {
         Evidence::PatchApplied { .. }
         | Evidence::FileRead { .. }
         | Evidence::Findings { .. }
-        | Evidence::CommandDeclined { .. } => false,
-    });
-    if blocked {
-        StepStatus::Blocked
-    } else {
-        StepStatus::Completed
-    }
+        | Evidence::CommandDeclined { .. }
+        | Evidence::AcceptedByUser {} => false,
+    };
+    evidence
+        .iter()
+        .enumerate()
+        .filter(|(index, item)| blocks(*index, item))
+        .map(|(_, item)| item)
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -478,7 +509,8 @@ impl TaskPlan {
             Some(
                 Evidence::CommandExit { .. }
                 | Evidence::CommandDeclined { .. }
-                | Evidence::Findings { .. },
+                | Evidence::Findings { .. }
+                | Evidence::AcceptedByUser {},
             ) => TaskPhase::Validating,
             Some(Evidence::PatchApplied { .. }) => TaskPhase::Editing,
             Some(Evidence::FileRead { .. }) | None => TaskPhase::Understanding,
@@ -510,6 +542,7 @@ impl TaskPlan {
             is_complete: !steps.is_empty() && blocked == 0 && outstanding == 0,
             verified,
             unverified,
+            accepted: count(StepOutcome::Accepted),
             blocked,
             skipped,
             outstanding,
@@ -533,6 +566,8 @@ pub enum StepOutcome {
     /// folded into `Verified`: requirement 6's whole point is that "the model
     /// said it was done" is not confirmation.
     Unverified,
+    /// Completed because the user accepted it although a command failed.
+    Accepted,
     Blocked,
     Skipped,
     /// Still pending or in progress when the turn ended.
@@ -543,6 +578,7 @@ impl StepOutcome {
     pub fn of(step: &PlanStep) -> Self {
         match step.status {
             StepStatus::Completed if step.evidence.is_empty() => Self::Unverified,
+            StepStatus::Completed if step.is_accepted_by_user() => Self::Accepted,
             StepStatus::Completed => Self::Verified,
             StepStatus::Blocked => Self::Blocked,
             StepStatus::Skipped => Self::Skipped,
@@ -554,6 +590,7 @@ impl StepOutcome {
         match self {
             Self::Verified => "verified",
             Self::Unverified => "unverified",
+            Self::Accepted => "accepted",
             Self::Blocked => "blocked",
             Self::Skipped => "skipped",
             Self::Outstanding => "outstanding",
@@ -576,6 +613,8 @@ pub struct PlanReport {
     pub is_complete: bool,
     pub verified: usize,
     pub unverified: usize,
+    #[serde(default)]
+    pub accepted: usize,
     pub blocked: usize,
     pub skipped: usize,
     pub outstanding: usize,
@@ -608,7 +647,7 @@ impl PlanReport {
         if self.is_complete {
             parts.push(format!(
                 "{} complete",
-                pluralise(self.verified + self.unverified, "step")
+                pluralise(self.verified + self.unverified + self.accepted, "step")
             ));
         } else {
             if !active && self.outstanding > 0 {
@@ -626,13 +665,16 @@ impl PlanReport {
                     pluralise(self.outstanding, "step")
                 ));
             }
-            let finished = self.verified + self.unverified;
+            let finished = self.verified + self.unverified + self.accepted;
             if finished > 0 {
                 parts.push(format!("{finished} finished"));
             }
         }
         if self.unverified > 0 {
             parts.push(format!("{} unverified", self.unverified));
+        }
+        if self.accepted > 0 {
+            parts.push(format!("{} accepted by you", self.accepted));
         }
         if self.skipped > 0 {
             parts.push(format!("{} skipped", self.skipped));

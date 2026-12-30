@@ -638,6 +638,38 @@ fn run_leave_failing_request(
         .map_err(|error| error.to_string())
 }
 
+/// **Accept as done** on the Task outcome card: the user closes a blocked plan
+/// step. The engine decides whether the step may be accepted; no turn runs.
+pub(crate) fn handle_accept_step(stream: &mut dyn Write, request: &Request) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let repo = required_form(&form, "repo")?;
+    let session_id = required_form(&form, "session_id")?;
+    let task_id = required_form(&form, "task_id")?;
+    let step_id = required_form(&form, "step_id")?;
+    let engine = engine_for_repo(&repo)?;
+    refuse_mcp_server_turn(&engine, &session_id)?;
+    let (status, body) = match engine.chat_orchestrator.accept_blocked_step(
+        &repo,
+        &session_id,
+        &task_id,
+        &step_id,
+        "desktop_user",
+    ) {
+        Ok(task) => (
+            200,
+            serde_json::json!({"taskId": task.id, "taskStatus": task.status.as_str()}),
+        ),
+        Err(error) => (409, serde_json::json!({"error": error.to_string()})),
+    };
+    write_response(
+        stream,
+        request,
+        status,
+        "application/json",
+        &body.to_string(),
+    )
+}
+
 /// Spec 101 Task 3: one explicit **Continue task** for an incomplete task (or,
 /// since spec 114 D4, a failed one; the engine decides which it accepts).
 ///
