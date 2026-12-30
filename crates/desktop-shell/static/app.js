@@ -12133,8 +12133,8 @@ function createReattachedApprovalCard(approval) {
     // Saved like a plan review, so answering continues the same turn. Only the
     // rounds are known after a restart, not the full offer.
     round_budget:
-      "This turn reached its round budget and was saved while you decided. Continue grants " +
-      "it more rounds; Answer now ends it.",
+      "This turn used up its tool calls and was saved while you decided. Continue lets it go on " +
+      "working. Answer now ends the work.",
     context_review:
       "This turn was assembled but not sent, and it was saved while you reviewed it. " +
       "Sending continues that turn; declining sends nothing.",
@@ -19560,24 +19560,26 @@ function createRoundBudgetOffer(proposal, proposalRepo) {
   note.className = "plan-review-note";
   note.textContent = atHardCap
     ? "This turn has reached its hard cap: it can be answered now, but not continued."
-    : "Continue grants this same turn another segment of tool rounds; Answer now makes the final call with tools dropped.";
+    : "Damaian used up its tool calls for this turn. Continue lets it go on working. Answer now ends the work, and it answers with what it has.";
 
   const actions = document.createElement("div");
   actions.className = "command-approval-actions";
 
-  const answerButton = document.createElement("button");
-  answerButton.type = "button";
-  answerButton.className = "btn-sm btn-primary";
-  answerButton.textContent = "Answer now";
-  actions.append(answerButton);
-
+  // Continue comes first and filled: it loses nothing, while Answer now ends the
+  // work and cannot be taken back.
   const continueButton = document.createElement("button");
   if (!atHardCap) {
     continueButton.type = "button";
-    continueButton.className = "btn-sm btn-quiet";
+    continueButton.className = "btn-sm btn-primary";
     continueButton.textContent = typeof more === "number" ? `Continue — ${more} more` : "Continue";
     actions.append(continueButton);
   }
+
+  const answerButton = document.createElement("button");
+  answerButton.type = "button";
+  answerButton.className = atHardCap ? "btn-sm btn-primary" : "btn-sm btn-quiet";
+  answerButton.textContent = "Answer now";
+  actions.append(answerButton);
 
   const output = document.createElement("pre");
   output.className = "command-approval-output";
@@ -19697,7 +19699,7 @@ function createWorkerRoundBudgetOffer(proposal, { decide }) {
   note.className = "plan-review-note";
   note.textContent = atHardCap
     ? "This turn has reached its hard cap: it can be answered now, but not continued."
-    : "Continue grants this same turn another segment of tool rounds; Answer now makes the final call with tools dropped.";
+    : "Damaian used up its tool calls for this turn. Continue lets it go on working. Answer now ends the work, and it answers with what it has.";
 
   const actions = document.createElement("div");
   actions.className = "command-approval-actions";
@@ -19706,19 +19708,21 @@ function createWorkerRoundBudgetOffer(proposal, { decide }) {
   output.className = "command-approval-output";
   output.hidden = true;
 
-  const answerButton = document.createElement("button");
-  answerButton.type = "button";
-  answerButton.className = "btn-sm btn-primary";
-  answerButton.textContent = "Answer now";
-  actions.append(answerButton);
-
+  // Continue comes first and filled: it loses nothing, while Answer now ends the
+  // work and cannot be taken back.
   const continueButton = document.createElement("button");
   if (!atHardCap) {
     continueButton.type = "button";
-    continueButton.className = "btn-sm btn-quiet";
+    continueButton.className = "btn-sm btn-primary";
     continueButton.textContent = typeof more === "number" ? `Continue — ${more} more` : "Continue";
     actions.append(continueButton);
   }
+
+  const answerButton = document.createElement("button");
+  answerButton.type = "button";
+  answerButton.className = atHardCap ? "btn-sm btn-primary" : "btn-sm btn-quiet";
+  answerButton.textContent = "Answer now";
+  actions.append(answerButton);
 
   async function run(approved) {
     answerButton.disabled = true;
