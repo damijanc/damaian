@@ -400,7 +400,8 @@ text placeholder — `[image: 1440×900 PNG, attached by you, not resent]` — a
 not the pixels (O4). To show the model the same picture again the user
 re-includes it from the transcript in one click. This keeps every later turn's
 cost and prefix unchanged by an image the conversation has moved past. An
-agent-captured image reads `captured by Damaian` instead of `attached by you`.
+agent-captured image reads `captured by Damaian` instead of `attached by you`,
+and is included again from its full-size view only (§5.3, O6).
 The placeholder follows the message after any truncation, and is counted in the
 conversation window. A conversation summary's material and quoted objective, and
 the prompt that hands a plan to a worker, carry the same text. A one-shot edit
@@ -422,6 +423,11 @@ no fallback configured, with the provider's error
 ([spec 56](../56_provider_fallback_consent/proposal.md) §5.2, §5.5). The check
 at resume stays, because settings can change while the offer waits. Without
 images the choice is unchanged.
+
+**The composer never sends without its images.** A message to a running turn
+and changes to a waiting plan carry text only, so while images are attached
+both are refused with the reason, and text and images stay in the composer. A
+turn that fails or is stopped gives its images back together with its prompt.
 
 **A turn names its images by hash.** The shell's `/api/ask` and
 `/api/ask-stream` take `images`, one hash per line, and rebuild each reference

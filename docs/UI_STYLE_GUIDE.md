@@ -646,6 +646,21 @@ to click through approvals. It lives in `.question-card`.
 - **The question and options are model-authored text**, so they are set with
   `textContent`: no markdown, no links, no HTML.
 
+### Images
+
+Spec 54. An image is shown the same way everywhere: `.image-thumb`, a 56px
+button that opens the full-size view (`openImageViewer`, a native `dialog`).
+
+- **The composer's chip** (`.image-chip`) says size, estimated tokens and who
+  put the image there, and has one remove button. After a removal the focus
+  goes to the neighbour's remove button, else to the text field.
+- **A reason Send is held back** is one line under the chips
+  (`.composer-image-note`), in `--danger`. The button's tooltip repeats it.
+- **A screenshot Damaian took** is offered for a message only in the full-size
+  view, once it is on screen. Never add that button to a card or a thumbnail.
+- **A menu entry that cannot be used but has a reason** takes `aria-disabled`,
+  not `disabled`: the keyboard still reaches it, and choosing it says why.
+
 ### Verification report (verdict card)
 
 Spec 114 D6. The report card follows the turn's answer, so it must not read as

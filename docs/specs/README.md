@@ -272,9 +272,8 @@ gate that proves the sequence works as one system (Done, 2026-11-09).
   folder spec on 2026-12-11, following #117 §5.8 instead of its old
   declaration-only design, and the owner accepted its decisions O1–O6 as
   recommended the same day ([context.md](54_image_input/context.md)). Its
-  Tasks 1 and 2 may run together. Its Task 2 (`config.rs`), Task 4
-  (`model.rs`) and Task 5 (`chat/`) are Done, and its
-  Task 7 (`app.js`) never runs beside #117 Task 6.
+  Tasks 1 to 7 are Done; its documentation (Task 8) and the owner's live run
+  (Task 9) are left.
 - **Ready, but waits for `app.js`:**
   [#119](119_guided_pull_request_dialog/proposal.md) (a guided pull request
   dialog, recovery cards that close once their check is answered, and three MCP

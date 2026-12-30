@@ -328,6 +328,13 @@
             <div id="composer-context" class="composer-context" hidden>
               <div id="pinned-context-files" class="pinned-context-files"></div>
             </div>
+            <ul
+              id="composer-image-list"
+              class="composer-image-list"
+              aria-label="Images for the next message"
+              hidden
+            ></ul>
+            <p id="composer-image-note" class="composer-image-note" role="status"></p>
             <textarea
               id="chat-prompt"
               rows="2"
@@ -352,6 +359,9 @@
               <div id="composer-attach-popover" class="model-popover attach-popover" role="menu" hidden>
                 <button id="attach-add-file-btn" class="attach-menu-row" type="button" role="menuitem">
                   <span>Add file</span>
+                </button>
+                <button id="attach-add-image-btn" class="attach-menu-row" type="button" role="menuitem">
+                  <span>Add image</span>
                 </button>
                 <button
                   id="attach-add-folder-btn"

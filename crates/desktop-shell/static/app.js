@@ -19,6 +19,15 @@ let apiToken = "";
 let bootstrapPromise = null;
 let bootstrapError = null;
 let pinnedContextFiles = [];
+// Images for the next message by session, the shell's last answer about the
+// selected model and the request for it, and what each stored image is
+// estimated to cost, with the model that was for (spec 54 Task 7).
+const composerImageDrafts = new Map();
+const imageEstimates = new Map();
+let imagePermission = null;
+let imagePermissionRequest = null;
+let imageNoticeOpen = null;
+let composerImageLocked = false;
 // Repository-relative root paths for the selected repository, newest map
 // first. Used to qualify a basename or a patch file by the root that owns it
 // (`context.md` §4, §13). Loaded from `/api/repository-map`.
@@ -3638,6 +3647,7 @@ function loadPinnedContextFiles(sessionId = currentSessionId) {
   }
   contextChipsDismissed = false;
   renderPinnedContextFiles();
+  renderComposerImages();
 }
 
 function savePinnedContextFiles(sessionId = currentSessionId) {
@@ -4623,6 +4633,501 @@ function renderPinnedContextFiles() {
   });
 }
 
+// Images for the next message (spec 54 Task 7). An image is stored by the shell
+// as it is attached, and only its hash is kept here; nothing reaches a model
+// until the message is sent. A draft belongs to its session, like the typed
+// text, and the object itself moves when a new session gets its id, so an
+// upload that finishes later still lands in the right one.
+const imageNoticeStorageKey = "damaian:imageNoticeAccepted";
+const IMAGE_LIMITATION =
+  "Damaian cannot scan an image for secrets. Check what it shows before you send it.";
+const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "gif"];
+const IMAGE_PATH = /\.(?:png|jpe?g|webp|gif)$/i;
+
+function composerImageDraft(key = composerSkillKey()) {
+  if (!composerImageDrafts.has(key)) composerImageDrafts.set(key, { images: [], pending: 0 });
+  return composerImageDrafts.get(key);
+}
+
+function moveComposerImages(from, to) {
+  const draft = composerImageDrafts.get(from);
+  if (from === to || !draft || composerImageDrafts.has(to)) return;
+  composerImageDrafts.delete(from);
+  composerImageDrafts.set(to, draft);
+}
+
+function imagePermissionKey() {
+  const { provider, model } = selectedChatModelOptions();
+  return JSON.stringify([repo(), provider, model]);
+}
+
+// What the shell last said about the selected model, or null while that is not
+// known: an answer about another model or project is never used.
+function currentImagePermission() {
+  return imagePermission?.key === imagePermissionKey() ? imagePermission : null;
+}
+
+async function refreshImagePermission() {
+  if (!repo()) {
+    imagePermission = null;
+    renderComposerImages();
+    return { allowed: false, reason: "Open a project first." };
+  }
+  const key = imagePermissionKey();
+  const request = { key };
+  imagePermissionRequest = request;
+  const { provider, model } = selectedChatModelOptions();
+  const query = new URLSearchParams({ repo: repo(), model_provider: provider, model });
+  let answer;
+  try {
+    answer = { ...(await api(`/api/image-permission?${query}`)), key };
+  } catch (error) {
+    answer = {
+      key,
+      allowed: false,
+      reason: `Could not check whether the model accepts images: ${errorMessage(error)}`,
+    };
+  }
+  if (imagePermissionRequest === request) {
+    imagePermission = answer;
+    imagePermissionRequest = null;
+    renderComposerImages();
+  }
+  return answer;
+}
+
+// Why the composer cannot send as it stands, or "". An image is never left out
+// of a message to make it sendable: the user removes it or changes the model.
+function composerImageProblem() {
+  const { images, pending } = composerImageDraft();
+  if (pending) return "An image is still being added.";
+  if (!images.length) return "";
+  const permission = currentImagePermission();
+  if (!permission) return "Checking whether the selected model accepts images…";
+  if (!permission.allowed) return permission.reason;
+  const extra = images.length - permission.maxImages;
+  return extra > 0
+    ? `A message can carry at most ${permission.maxImages} images. Remove ${extra}.`
+    : "";
+}
+
+function imageFormatLabel(image) {
+  return String(image.mimeType || "")
+    .replace(/^image\//, "")
+    .toUpperCase();
+}
+
+function imageLabel(image) {
+  return `${image.width}×${image.height} ${imageFormatLabel(image)}`.trim();
+}
+
+function imageProvenanceLabel(image) {
+  return image.provenance === "agentCaptured" ? "Captured by Damaian" : "Attached by you";
+}
+
+// The estimate follows the model's own rule, so one made for another model
+// says which. An image taken from an older message may have none yet.
+function imageEstimateText({ image }) {
+  const estimate = imageEstimates.get(image.hash);
+  if (!estimate) return "Tokens not estimated yet";
+  const { model } = selectedChatModelOptions();
+  const suffix = estimate.model === model ? "" : ` for ${estimate.model}`;
+  return `~${formatContextTokens(estimate.tokens)} tokens, estimated${suffix}`;
+}
+
+function renderComposerImages() {
+  const { images, pending } = composerImageDraft();
+  const list = $("composer-image-list");
+  const chips = images.map((attachment) => {
+    attachment.chip ??= createImageChip(attachment);
+    attachment.chip.querySelector(".image-chip-estimate").textContent =
+      imageEstimateText(attachment);
+    return attachment.chip;
+  });
+  // Moving a chip that is already in place would take the focus out of it.
+  if (chips.length !== list.children.length || chips.some((chip, i) => chip !== list.children[i])) {
+    list.replaceChildren(...chips);
+  }
+  list.hidden = !chips.length;
+  const problem = composerImageProblem();
+  const note = $("composer-image-note");
+  note.textContent = pending ? "Adding image…" : problem;
+  note.classList.toggle("is-problem", Boolean(problem) && !pending);
+  if (images.length && !currentImagePermission()) {
+    if (repo() && imagePermissionRequest?.key !== imagePermissionKey()) {
+      void refreshImagePermission();
+    }
+  }
+  syncAttachImageButton();
+  syncComposerLock();
+}
+
+// `aria-disabled` rather than `disabled`: the entry stays reachable by keyboard,
+// and choosing it says why it cannot be used.
+function syncAttachImageButton() {
+  const permission = currentImagePermission();
+  const button = $("attach-add-image-btn");
+  const refused = Boolean(permission) && !permission.allowed;
+  button.setAttribute("aria-disabled", refused ? "true" : "false");
+  button.title = refused ? `${permission.reason} ${IMAGE_LIMITATION}` : IMAGE_LIMITATION;
+}
+
+function createImageChip(attachment) {
+  const { image } = attachment;
+  const chip = document.createElement("li");
+  chip.className = "image-chip";
+  const text = document.createElement("div");
+  text.className = "image-chip-text";
+  const addLine = (value, className = "") => {
+    const line = document.createElement("span");
+    line.className = className;
+    line.textContent = value;
+    text.append(line);
+  };
+  addLine(imageLabel(image), "image-chip-size");
+  if (attachment.downscaled) {
+    addLine(`Downscaled from ${attachment.originalWidth}×${attachment.originalHeight}`);
+  }
+  addLine("", "image-chip-estimate");
+  addLine(imageProvenanceLabel(image));
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "btn-icon image-chip-remove";
+  remove.setAttribute("aria-label", `Remove image ${imageLabel(image)}`);
+  remove.title = "Remove image";
+  remove.textContent = "×";
+  remove.addEventListener("click", () => removeComposerImage(attachment));
+  chip.append(imageThumbnail(image), text, remove);
+  return chip;
+}
+
+function removeComposerImage(attachment) {
+  const { images } = composerImageDraft();
+  const index = images.indexOf(attachment);
+  if (index < 0) return;
+  images.splice(index, 1);
+  renderComposerImages();
+  // The focused button is gone: go to its neighbour, else back to the text.
+  const next = images[index] || images[index - 1];
+  const field = $("chat-prompt");
+  if (next) next.chip.querySelector(".image-chip-remove").focus();
+  else if (field.disabled) $("composer-attach-btn").focus();
+  else field.focus();
+}
+
+// Puts images back after a turn that did not run. Those attached since stay;
+// too many are reported by `composerImageProblem`, not dropped.
+function restoreComposerImages(draft, images) {
+  const held = new Set(draft.images.map(({ image }) => image.hash));
+  draft.images = [...images.filter(({ image }) => !held.has(image.hash)), ...draft.images];
+  renderComposerImages();
+}
+
+// Adds what each source returns to the open session's draft. A source stores
+// one image and answers as the image routes do. False means the user declined
+// the notice; every other obstacle is thrown, worded to be shown.
+async function attachImages(sources) {
+  if (workerView) throw new Error("Messages to a worker carry text only, so it takes no images.");
+  if (isMcpServerSession()) throw new Error("This MCP server session is read-only.");
+  requireRepo();
+  const draft = composerImageDraft();
+  draft.pending += 1;
+  renderComposerImages();
+  const problems = new Set();
+  try {
+    const permission = await refreshImagePermission();
+    if (!permission.allowed) throw new Error(permission.reason);
+    if (!(await confirmImageNotice())) return false;
+    const { model } = selectedChatModelOptions();
+    for (const source of sources) {
+      if (draft.images.length >= permission.maxImages) {
+        problems.add(`A message can carry at most ${permission.maxImages} images.`);
+        break;
+      }
+      try {
+        const added = await source();
+        if (added.estimatedTokens !== undefined) {
+          imageEstimates.set(added.image.hash, { tokens: added.estimatedTokens, model });
+        }
+        if (draft.images.some(({ image }) => image.hash === added.image.hash)) {
+          problems.add("That image is already attached.");
+        } else {
+          draft.images.push(added);
+        }
+      } catch (error) {
+        problems.add(errorMessage(error));
+      }
+    }
+  } finally {
+    draft.pending -= 1;
+    renderComposerImages();
+  }
+  if (problems.size) throw new Error([...problems].join(" "));
+  return true;
+}
+
+function imageFromPath(path) {
+  return () =>
+    api("/api/image-from-path", form({ repo: requireRepo(), path, ...chatModelFormFields() }));
+}
+
+function imageFromClipboard(file) {
+  return () => {
+    const { model_provider, model } = chatModelFormFields();
+    const query = new URLSearchParams({ repo: requireRepo(), model_provider, model });
+    return api(`/api/image?${query}`, {
+      method: "POST",
+      headers: { "content-type": file.type },
+      body: file,
+    });
+  };
+}
+
+function imageFromDiagnostic(sessionId, diagnosticId, artifact) {
+  return () =>
+    api(
+      "/api/image-from-diagnostic",
+      form({
+        repo: requireRepo(),
+        session_id: sessionId,
+        diagnostic_id: diagnosticId,
+        artifact: String(artifact),
+        ...chatModelFormFields(),
+      }),
+    );
+}
+
+async function addImagesFromPicker() {
+  const open = tauriDialogOpen();
+  if (!open) throw new Error("File picker is available in the desktop app");
+  const selected = await open({
+    directory: false,
+    multiple: true,
+    title: "Add Image",
+    defaultPath: requireRepo(),
+    filters: [{ name: "Images", extensions: IMAGE_EXTENSIONS }],
+  });
+  const paths = Array.isArray(selected) ? selected : selected ? [selected] : [];
+  if (paths.length) await attachImages(paths.map(imageFromPath));
+}
+
+// Text on the clipboard always pastes as text, also when a picture of it comes
+// along, as from a spreadsheet. A copied file may bring its own name as text.
+function clipboardImages(data) {
+  const files = [...(data?.files || [])].filter((file) => file.type.startsWith("image/"));
+  const text = data?.getData("text/plain").trim() || "";
+  return text && !files.some((file) => file.name === text) ? [] : files;
+}
+
+// Shown once, before the first image is attached, and remembered only when it
+// is accepted.
+function confirmImageNotice() {
+  if (localStorage.getItem(imageNoticeStorageKey) === "true") return Promise.resolve(true);
+  imageNoticeOpen ??= new Promise((resolve) => {
+    let accepted = false;
+    const { dialog, addButton } = createImageDialog("Damaian cannot scan images for secrets");
+    dialog.classList.add("image-notice");
+    const text = document.createElement("p");
+    text.className = "app-dialog-message";
+    text.textContent =
+      "Secrets in text are removed before anything is sent. An image is sent as it is: a password, a key or private data it shows reaches the model provider. Check each image before you send it.";
+    dialog.querySelector(".app-dialog-title").after(text);
+    addButton("Cancel", () => dialog.close());
+    const accept = addButton("Add image", () => {
+      accepted = true;
+      localStorage.setItem(imageNoticeStorageKey, "true");
+      dialog.close();
+    });
+    accept.classList.add("app-dialog-confirm");
+    accept.autofocus = true;
+    dialog.addEventListener("close", () => {
+      imageNoticeOpen = null;
+      resolve(accepted);
+    });
+    openMemoryDialog(dialog);
+  });
+  return imageNoticeOpen;
+}
+
+function createImageDialog(title) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "app-dialog image-dialog";
+  dialog.setAttribute("aria-label", title);
+  const heading = document.createElement("h2");
+  heading.className = "app-dialog-title";
+  heading.textContent = title;
+  const actions = document.createElement("div");
+  actions.className = "app-dialog-actions";
+  dialog.append(heading, actions);
+  const addButton = (label, run) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "app-dialog-btn";
+    button.textContent = label;
+    button.addEventListener("click", run);
+    actions.append(button);
+    return button;
+  };
+  return { dialog, actions, addButton };
+}
+
+// The full-size view. `load` fills the picture and says whether it could.
+// `include` is offered only once the picture is on screen, because for a
+// screenshot Damaian took this is the one place the user sees what would be
+// sent (O6).
+function openImageViewer({ title, load, include = null, includeLabel = "" }) {
+  const { dialog, actions, addButton } = createImageDialog(title);
+  dialog.classList.add("image-viewer");
+  const frame = document.createElement("section");
+  frame.className = "image-viewer-frame";
+  frame.tabIndex = 0;
+  frame.setAttribute("aria-label", "Image at full size");
+  const picture = document.createElement("img");
+  picture.alt = title;
+  frame.append(picture);
+  const status = document.createElement("p");
+  status.className = "app-dialog-message";
+  status.setAttribute("role", "status");
+  status.textContent = "Loading…";
+  actions.before(frame, status);
+  let includeButton = null;
+  if (include) {
+    includeButton = addButton(includeLabel, async () => {
+      includeButton.disabled = true;
+      try {
+        if (await attachImages([include])) {
+          dialog.close();
+          if (!$("chat-prompt").disabled) $("chat-prompt").focus();
+          toast("Image added to your next message");
+          return;
+        }
+      } catch (error) {
+        status.textContent = errorMessage(error);
+      }
+      includeButton.disabled = false;
+    });
+    includeButton.classList.add("app-dialog-confirm");
+    includeButton.disabled = true;
+  }
+  addButton("Close", () => dialog.close()).autofocus = true;
+  openMemoryDialog(dialog);
+  void (async () => {
+    if (!(await load(picture))) {
+      frame.hidden = true;
+      status.textContent = "This image is no longer available.";
+      return;
+    }
+    status.textContent = include ? IMAGE_LIMITATION : "";
+    if (!include) return;
+    const permission = await refreshImagePermission();
+    if (permission.allowed) includeButton.disabled = false;
+    else status.textContent = permission.reason;
+  })();
+}
+
+async function loadStoredImage(picture, hash) {
+  let url = "";
+  try {
+    const endpoint = `/api/image?hash=${encodeURIComponent(hash)}`;
+    const response = await fetch(apiUrl(endpoint), withApiToken(endpoint));
+    if (!response.ok) throw new Error(response.statusText);
+    url = URL.createObjectURL(await response.blob());
+    picture.src = url;
+    await picture.decode();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (url) URL.revokeObjectURL(url);
+  }
+}
+
+// `again` makes the full-size view offer the image for the next message.
+function imageThumbnail(image, again = false) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "image-thumb";
+  button.setAttribute("aria-label", `Open image ${imageLabel(image)} full size`);
+  button.title = "Open full size";
+  const picture = document.createElement("img");
+  picture.alt = "";
+  button.append(picture);
+  button.addEventListener("click", () =>
+    openImageViewer({
+      title: `${imageLabel(image)} · ${imageProvenanceLabel(image)}`,
+      load: (target) => loadStoredImage(target, image.hash),
+      include: again ? async () => ({ image }) : null,
+      includeLabel: "Include again",
+    }),
+  );
+  void loadStoredImage(picture, image.hash).then((loaded) => {
+    if (loaded) return;
+    button.disabled = true;
+    button.textContent = "Not available";
+  });
+  return button;
+}
+
+// The images of a sent message. Later turns carry a placeholder, not the
+// picture (O4), so each can be included again: in one click when the user
+// attached it, and from its full-size view when Damaian captured it (O6).
+function appendMessageImages(body, images) {
+  if (!images?.length) return;
+  const list = document.createElement("ul");
+  list.className = "message-images";
+  list.setAttribute("aria-label", "Images in this message");
+  for (const image of images) {
+    const item = document.createElement("li");
+    const caption = document.createElement("span");
+    caption.textContent = `${imageLabel(image)} · ${imageProvenanceLabel(image)}`;
+    item.append(imageThumbnail(image, true), caption);
+    if (image.provenance === "userAttached") {
+      const again = document.createElement("button");
+      again.type = "button";
+      again.className = "btn-sm btn-quiet";
+      again.textContent = "Include again";
+      again.addEventListener("click", () => {
+        attachImages([async () => ({ image })]).catch((error) => toast(errorMessage(error)));
+      });
+      item.append(again);
+    }
+    list.append(item);
+  }
+  body.append(list);
+}
+
+// The inspector's image rows: what each picture is estimated to cost.
+function contextImagesRow(images) {
+  const details = document.createElement("details");
+  details.className = "context-category";
+  details.open = true;
+  const row = document.createElement("summary");
+  const cell = (className, text) => {
+    const span = document.createElement("span");
+    span.className = className;
+    span.textContent = text;
+    row.append(span);
+  };
+  cell("context-category-label", "Images");
+  cell("context-category-tokens", `~${formatContextTokens(contextImageTokens(images))} tokens`);
+  cell("context-category-count", `${images.length} · estimated`);
+  const list = document.createElement("ul");
+  list.className = "context-images";
+  for (const { image, tokens } of images) {
+    const item = document.createElement("li");
+    const text = document.createElement("span");
+    text.textContent = `${imageLabel(image)} · ${imageProvenanceLabel(image)} · ~${formatContextTokens(tokens)} tokens, estimated`;
+    item.append(imageThumbnail(image), text);
+    list.append(item);
+  }
+  details.append(row, list);
+  return details;
+}
+
+function contextImageTokens(images) {
+  return images.reduce((sum, entry) => sum + (Number(entry.tokens) || 0), 0);
+}
+
 const CONTEXT_CATEGORY_LABELS = {
   required: "Required",
   instructions: "Instructions",
@@ -4717,6 +5222,14 @@ function contextUsage(manifest) {
       key: "skill_catalogue",
       label: "Skill catalogue",
       tokens: manifest.skillCatalogueTokens,
+    });
+  }
+  // Beside `totalTokens`, which is the assembled text alone (spec 54 D7).
+  if (manifest.images?.length) {
+    rows.push({
+      key: "images",
+      label: "Images (estimated)",
+      tokens: contextImageTokens(manifest.images),
     });
   }
   const used = rows.reduce((sum, row) => sum + row.tokens, 0);
@@ -5150,6 +5663,7 @@ function renderContextPanel() {
     if (category === "conversation_summary") continue;
     body.append(contextCategoryRow(manifest, category));
   }
+  if (manifest.images?.length) body.append(contextImagesRow(manifest.images));
 
   if (manifest.conversationSummary) {
     const details = document.createElement("details");
@@ -5528,10 +6042,17 @@ async function addContextFilesFromPicker() {
     title: "Add Context File",
     defaultPath: requireRepo(),
   });
-  const count = await pinContextFilePaths(selected);
-  if (count) {
-    toast(`Added ${count} context file(s)`);
-  }
+  await addContextPaths(Array.isArray(selected) ? selected : selected ? [selected] : []);
+}
+
+// Picked or dropped files: an image goes with the next message, because pinned
+// it would only be left out as binary (spec 54 D9). A refused image does not
+// keep the other files from being pinned.
+async function addContextPaths(paths) {
+  const images = paths.filter((path) => IMAGE_PATH.test(path));
+  const count = await pinContextFilePaths(paths.filter((path) => !IMAGE_PATH.test(path)));
+  if (count) toast(`Added ${count} context file(s)`);
+  if (images.length) await attachImages(images.map(imageFromPath));
 }
 
 function setChatDropActive(active) {
@@ -5552,11 +6073,7 @@ async function setupContextFileDragDrop() {
     if (payload.type !== "drop") return;
     const paths = Array.isArray(payload.paths) ? payload.paths : [];
     if (!paths.length) return;
-    void pinContextFilePaths(paths)
-      .then((count) => {
-        if (count) toast(`Added ${count} context file(s)`);
-      })
-      .catch((error) => toast(error.message));
+    void addContextPaths(paths).catch((error) => toast(errorMessage(error)));
   });
 }
 
@@ -5749,6 +6266,8 @@ function openSettings(page = "providers") {
 function closeSettings() {
   $("settings-shell").hidden = true;
   document.body.classList.remove("settings-open");
+  // A provider setting may have changed what the attached images wait for.
+  if (composerImageDraft().images.length) void refreshImagePermission();
 }
 
 const TERMINAL_THEME = {
@@ -6798,6 +7317,7 @@ function applyChatModelOptions(options, { resetModel = false, persist = false } 
   $("chat-reasoning").value = reasoningForProvider(provider, options.reasoning);
   if (persist) saveChatModelPrefs();
   renderChatModelMenu();
+  void refreshImagePermission();
 }
 
 function syncChatModelControlsFromPolicy(policyText) {
@@ -6977,6 +7497,7 @@ function toggleAttachMenu() {
 function openAttachMenu() {
   $("composer-attach-popover").hidden = false;
   $("composer-attach-btn").setAttribute("aria-expanded", "true");
+  void refreshImagePermission();
 }
 
 function closeAttachMenu() {
@@ -9709,8 +10230,10 @@ async function loadWebDiagnosticArtifact(image, path) {
     if (!response.ok) throw new Error(response.statusText);
     const blob = await response.blob();
     image.src = URL.createObjectURL(blob);
+    return true;
   } catch (_error) {
     image.remove();
+    return false;
   }
 }
 
@@ -10441,6 +10964,7 @@ function renderMessages(
         const checkpoint = sessionCheckpoints.find((entry) => entry.userMessageId === message.id);
         if (checkpoint) markMessageRewindable(bubble, checkpoint);
       }
+      if (message.role === "user") appendMessageImages(bubble.body, message.images);
       if (message.role !== "assistant") prependThinkingRow(bubble.body, message.thinking);
       if (message.role === "assistant") {
         // The context link is added after the markdown render, because
@@ -14811,7 +15335,6 @@ function describeEvidence(entry) {
 // two ever read differently, this is the one to fix.
 const WEB_DIAGNOSTIC_ITEM_CHARS = 500;
 const WEB_DIAGNOSTIC_VISIBLE_ITEMS = 5;
-const WEB_DIAGNOSTIC_IMAGE = /\.(?:png|jpe?g|webp|gif)$/i;
 
 // Characters, not UTF-16 units, to match Rust's `chars().count()`.
 function truncateWebDiagnosticText(text, limit) {
@@ -14945,15 +15468,37 @@ function webDiagnosticDomPanel(dom) {
   return panel;
 }
 
-function webDiagnosticScreenshot(artifact) {
+// `include` names the screenshot for `/api/image-from-diagnostic`, or is null
+// where it cannot be sent. The card itself never offers that: only the
+// full-size view does (spec 54 O6).
+function webDiagnosticScreenshot(artifact, include) {
   const path = artifact.path;
   const name = path.split("/").pop() || "screenshot";
   const item = document.createElement("figure");
   item.className = "web-diagnostic-artifact";
 
   const image = document.createElement("img");
-  image.alt = name;
+  image.alt = "";
   image.loading = "lazy";
+  const open = document.createElement("button");
+  open.type = "button";
+  open.className = "web-diagnostic-artifact-open";
+  open.setAttribute("aria-label", `Open ${name} full size`);
+  open.title = "Open full size";
+  open.append(image);
+  open.addEventListener("click", () =>
+    openImageViewer({
+      title: `${name} · Captured by Damaian`,
+      load: async (target) =>
+        (await loadWebDiagnosticArtifact(target, path)) &&
+        target.decode().then(
+          () => true,
+          () => false,
+        ),
+      include: include && imageFromDiagnostic(currentSessionId, include.id, include.artifact),
+      includeLabel: "Include in next message",
+    }),
+  );
 
   const caption = document.createElement("figcaption");
   caption.title = path;
@@ -14980,8 +15525,10 @@ function webDiagnosticScreenshot(artifact) {
   });
   actions.append(reveal, failure);
 
-  item.append(image, caption, actions);
-  void loadWebDiagnosticArtifact(image, path);
+  item.append(open, caption, actions);
+  void loadWebDiagnosticArtifact(image, path).then((loaded) => {
+    if (!loaded) open.remove();
+  });
   return item;
 }
 
@@ -15090,17 +15637,20 @@ function renderWebDiagnosticCard(message, record) {
     panels.push(raw);
   }
 
-  const screenshots = (report.artifacts || []).filter(
-    (artifact) =>
+  // The index is the one in the whole report, which the shell looks it up by.
+  const screenshots = [...(report.artifacts || []).entries()].filter(
+    ([, artifact]) =>
       typeof artifact.path === "string" &&
       artifact.path.startsWith("web-diagnostics/") &&
-      WEB_DIAGNOSTIC_IMAGE.test(artifact.path),
+      IMAGE_PATH.test(artifact.path),
   );
   if (screenshots.length) {
     const grid = document.createElement("div");
     grid.className = "web-diagnostic-artifacts";
-    screenshots.forEach((artifact) => {
-      grid.append(webDiagnosticScreenshot(artifact));
+    screenshots.forEach(([index, artifact]) => {
+      // A worker takes text only, so its screenshots are only shown.
+      const include = record.id && !workerView ? { id: record.id, artifact: index } : null;
+      grid.append(webDiagnosticScreenshot(artifact, include));
     });
     card.append(grid);
   }
@@ -18308,6 +18858,18 @@ function syncComposerLock() {
     composerDecisionLock = null;
     if (!composerStopShown) button.disabled = false;
   }
+  // Last, over whatever the decision left: an image that cannot be sent holds
+  // Send back (spec 54 §5.2). A Stop and a worker's composer own the button.
+  const owned = composerStopShown || Boolean(workerView);
+  const problem = owned ? "" : composerImageProblem();
+  if (problem) {
+    button.disabled = true;
+    button.title = problem;
+  } else if (composerImageLocked && !owned) {
+    button.disabled = Boolean(state?.locked);
+    button.title = "";
+  }
+  composerImageLocked = Boolean(problem);
 }
 
 // The decline-with-changes of the pending plan review's card, or null. The
@@ -22888,6 +23450,24 @@ $("composer-attach-popover").addEventListener("click", (event) => {
   event.stopPropagation();
 });
 
+$("attach-add-image-btn").addEventListener("click", async () => {
+  closeAttachMenu();
+  try {
+    const permission = currentImagePermission();
+    if (permission && !permission.allowed) throw new Error(permission.reason);
+    await addImagesFromPicker();
+  } catch (error) {
+    toast(errorMessage(error));
+  }
+});
+
+$("chat-prompt").addEventListener("paste", (event) => {
+  const files = clipboardImages(event.clipboardData);
+  if (!files.length) return;
+  event.preventDefault();
+  attachImages(files.map(imageFromClipboard)).catch((error) => toast(errorMessage(error)));
+});
+
 $("attach-add-file-btn").addEventListener("click", async () => {
   closeAttachMenu();
   try {
@@ -23311,6 +23891,7 @@ function followTurnSession(owner, sessionId) {
   if (shown) {
     // The same view learning its session's id: what is typed stays.
     if (composerDraftSession === currentSessionId) composerDraftSession = sessionId;
+    moveComposerImages(composerSkillKey(), sessionId);
     currentSessionId = sessionId;
     localStorage.setItem(lastSessionStorageKey(), sessionId);
   }
@@ -23601,11 +24182,13 @@ function autoGrowPrompt() {
 
 // Puts a prompt back after a stop or a failure, unless the user has started
 // typing something new. Either way the original is in the session history.
+// Says whether it did.
 function restorePrompt(text) {
   const field = $("chat-prompt");
-  if (field.value.trim()) return;
+  if (field.value.trim()) return false;
   field.value = text;
   autoGrowPrompt();
+  return true;
 }
 
 // Spec 113 requirement 1: the composer's text goes to the pending plan's own
@@ -23654,7 +24237,18 @@ async function sendChatPrompt(options = {}) {
   // Spec 110 D7: while this session works, the composer's message goes into
   // the running turn instead of starting a second one.
   const working = !promptOverride && runningTurnStream(currentSessionId);
-  if (working) return sendSteeringNote(working.sessionId);
+  const imageDraft = composerImageDraft();
+  // Neither a note into a running turn nor an answer to a plan can carry an
+  // image, so the message stays in the composer rather than going without it.
+  const textOnly = (what) => {
+    if (!imageDraft.images.length && !imageDraft.pending) return false;
+    toast(`${what} carries text only. Remove the images to send the text, or send both later.`);
+    return true;
+  };
+  if (working) {
+    if (textOnly("A message to a running turn")) return false;
+    return sendSteeringNote(working.sessionId);
+  }
   // Work this window has no stream for (observation 103) cannot take a note
   // — it is not a chat turn this tab is driving — so sending here would just
   // repeat the 409 the shell already refused once. Say why instead of trying.
@@ -23671,8 +24265,20 @@ async function sendChatPrompt(options = {}) {
     const pending = pendingDecisionApplies();
     const state = composerDecisionState(pending);
     if (state?.locked) return false;
-    if (state) return declinePendingPlanWithChanges(planDeclineFor(pending));
+    if (state) {
+      if (textOnly("An answer to a plan")) return false;
+      return declinePendingPlanWithChanges(planDeclineFor(pending));
+    }
+    const problem = composerImageProblem();
+    if (problem) {
+      toast(problem);
+      // Asked again, so a changed setting or a passing failure does not stick.
+      void refreshImagePermission();
+      return false;
+    }
   }
+  // A message a card sends leaves the composer's images where they are.
+  let images = [];
   try {
     prompt = promptOverride || $("chat-prompt").value.trim();
     if (!prompt) throw new Error("Prompt is required");
@@ -23694,16 +24300,26 @@ async function sendChatPrompt(options = {}) {
       $("chat-prompt").value = "";
       autoGrowPrompt();
     }
+    if (!promptOverride && imageDraft.images.length) {
+      images = imageDraft.images;
+      imageDraft.images = [];
+      renderComposerImages();
+      appendMessageImages(
+        userMessage.body,
+        images.map(({ image }) => image),
+      );
+    }
     // A scoped repair from the findings panel needs the agentic turn, which
     // reads, edits and re-runs. Its text ("Fix the 2 findings… error…") would
     // otherwise match the edit heuristic and go to the one-shot patch flow
     // (spec 22 `context.md` §17). With native tools nothing takes that flow
     // (spec 72).
-    // That flow cannot carry a skill, so a chosen one always takes the turn.
+    // That flow cannot carry a skill or an image, so either takes the turn.
     // A turn with a `notice` asks for a new patch in place of a stale or a
     // rejected one: without native tools only that flow can return one.
     if (
       !skill &&
+      !images.length &&
       changeRequestsUseOneShotPatch() &&
       (options.notice || (!options.agentic && looksLikeEditRequest(prompt)))
     ) {
@@ -23733,6 +24349,7 @@ async function sendChatPrompt(options = {}) {
         // rather than the request as the user's words.
         ...(options.notice ? { notice: options.notice } : {}),
         ...(skill ? { skill } : {}),
+        ...(images.length ? { images: images.map(({ image }) => image.hash).join("\n") } : {}),
         ...chatModelFormFields(),
         ...(options.data || {}),
       },
@@ -23824,10 +24441,17 @@ async function sendChatPrompt(options = {}) {
     const shown = !assistantMessage || liveTurnShown(assistantMessage);
     // The skill goes back with the prompt, so sending again asks for the same.
     if (skill) setComposerSkill(skillKey, shown ? skill : "");
+    // The images go back with the prompt too: a refused turn records nothing,
+    // so here is the only place they are. A newer message the user has begun
+    // does not get them; the bubble above still offers each again.
+    const putBack = () => {
+      const restored = !shown || restorePrompt(prompt);
+      if (restored && images.length) restoreComposerImages(imageDraft, images);
+    };
     if (turn?.stopped || error.name === "AbortError") {
       if (indicator) indicator.finish("stopped");
       if (shown) {
-        if (restoreSubmittedPrompt) restorePrompt(prompt);
+        if (restoreSubmittedPrompt) putBack();
         await loadSessions(currentSessionId, false);
         await refreshFindings();
       }
@@ -23837,8 +24461,8 @@ async function sendChatPrompt(options = {}) {
       options.onFailure?.(error);
       if (shown) {
         toast(error.message);
-        if (restoreSubmittedPrompt) restorePrompt(prompt);
       }
+      if (restoreSubmittedPrompt) putBack();
     }
     return false;
   } finally {
@@ -24278,6 +24902,7 @@ syncProviderCatalogFromPolicy("");
 applyChatModelOptions(modelOptionsFromPolicy(""));
 renderProviderConfigSelect();
 renderPinnedContextFiles();
+renderComposerImages();
 
 bootstrapPromise = startBootstrap();
 // Classify what the last run left behind now rather than when a session

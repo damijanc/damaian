@@ -1203,6 +1203,23 @@ button:disabled {
   background: var(--surface);
 }
 
+/* The screenshot is the way to its full-size view. */
+.web-diagnostic-artifact-open {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: 7px 7px 0 0;
+  background: transparent;
+  padding: 0;
+}
+
+.web-diagnostic-artifact-open:focus-visible,
+.image-thumb:focus-visible,
+.image-viewer-frame:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .web-diagnostic-artifact figcaption {
   overflow: hidden;
   padding: 7px 8px;
@@ -1628,6 +1645,159 @@ button:disabled {
 .context-chip button:hover {
   background: var(--line);
   color: var(--ink);
+}
+
+/* Images (spec 54): the composer's attachments, a sent message's, and the
+   inspector's rows share one thumbnail, which opens the full-size view. */
+.composer-image-list,
+.message-images,
+.context-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.composer-image-list[hidden] {
+  display: none;
+}
+
+.composer-image-list {
+  max-height: 30vh;
+  margin-bottom: 8px;
+  overflow-y: auto;
+}
+
+.message-body > .message-images {
+  margin-top: 10px;
+  padding: 0;
+}
+
+.context-images {
+  flex-direction: column;
+  padding: 6px 0;
+}
+
+.message-images li,
+.context-images li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.image-chip {
+  max-width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-soft);
+  padding: 6px;
+}
+
+.image-chip-text {
+  min-width: 0;
+  display: grid;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.image-chip-size {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.image-chip-remove {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  line-height: 1;
+}
+
+.image-thumb {
+  width: 56px;
+  height: 56px;
+  flex: 0 0 auto;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 500;
+  padding: 0;
+}
+
+.image-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.composer-image-note {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.composer-image-note:empty {
+  display: none;
+}
+
+.composer-image-note.is-problem {
+  color: var(--danger);
+}
+
+.image-dialog {
+  color: var(--ink);
+  overscroll-behavior: contain;
+}
+
+.image-dialog:not([open]) {
+  display: none;
+}
+
+.image-dialog::backdrop {
+  background: rgba(31, 36, 40, 0.32);
+}
+
+.app-dialog.image-notice {
+  width: min(440px, calc(100vw - 32px));
+}
+
+/* The picture keeps its own size and scrolls, so what would be sent can be read. */
+.app-dialog.image-viewer {
+  width: fit-content;
+  min-width: min(420px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 32px);
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+}
+
+.image-viewer-frame {
+  min-width: 0;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-soft);
+}
+
+.image-viewer-frame[hidden] {
+  display: none;
+}
+
+.image-viewer-frame img {
+  display: block;
+  margin: 0 auto;
 }
 
 /* The repo bar (spec 58 §3.3): one control-height strip, the prompt box's
@@ -2228,11 +2398,12 @@ body.terminal-resizing {
   text-align: left;
 }
 
-.attach-menu-row:hover:not(:disabled) {
+.attach-menu-row:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--hover);
 }
 
-.attach-menu-row:disabled {
+.attach-menu-row:disabled,
+.attach-menu-row[aria-disabled="true"] {
   color: #b7b9ba;
   cursor: default;
 }
@@ -5408,9 +5579,11 @@ body.mcp-server-session .composer .composer-actions {
   filter: brightness(0.92);
 }
 
-/* Context files, a skill and the model choice do not reach a worker: it takes the
+/* Context files, images, a skill and the model choice do not reach a worker: it takes the
    configured provider and model, and its messages carry text only. */
 body.worker-view #composer-attach-menu,
+body.worker-view .composer-image-list,
+body.worker-view .composer-image-note,
 body.worker-view .skill-control,
 body.worker-view #chat-model-menu {
   display: none;

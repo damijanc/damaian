@@ -822,6 +822,10 @@ mod delivery_route_tests;
 #[cfg(test)]
 mod image_route_tests;
 
+// Spec 54 Task 7: images in the composer (source assertions over `app.js`).
+#[cfg(test)]
+mod image_ui_tests;
+
 /// Spec 123 Task 2: what may run, the stored runs, and the app's say that it
 /// can run them.
 #[cfg(test)]
