@@ -3343,7 +3343,9 @@ project is drawn, a session loads or the window regains focus.
 
 *Start worker* and *Work here instead* appear only on a block whose fence's
 info string is exactly `worker-prompt`, in an assistant message that has
-finished streaming, in a session that is not itself a worker. A block that
+finished streaming, in a session that is not itself a worker. In a folder that
+is not a Git repository of its own, or has no commit, no worker can start, so
+the model is not told to write such a block. A block that
 opens with a bare fence and has `worker-prompt` as its first line inside is
 deliberately not matched, so that no button lands on the wrong thing (proposal
 §4). The handoff paragraph shows the model the literal opening fence for this

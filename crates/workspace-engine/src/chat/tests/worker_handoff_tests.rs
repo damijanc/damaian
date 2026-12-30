@@ -111,6 +111,24 @@ fn temp_repo(name: &str) -> PathBuf {
     dir
 }
 
+fn git(repo: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .expect("git should run");
+    assert!(output.status.success(), "git {args:?} failed: {output:?}");
+}
+
+fn commit_all(repo: &Path) {
+    git(repo, &["init", "--quiet"]);
+    git(repo, &["add", "README.md"]);
+    git(repo, &["commit", "--quiet", "-m", "start"]);
+}
+
 fn engine_with_workers_on(repo: &Path) -> WorkspaceEngine {
     WorkspaceEngine::new(Config {
         data_dir: repo.join(".damaian"),
@@ -139,6 +157,7 @@ fn first_turn(engine: &WorkspaceEngine, repo: &Path, adapter: &mut MockModelAdap
 #[test]
 fn a_non_worker_session_gets_the_paragraph_when_enabled() {
     let repo = temp_repo("enabled");
+    commit_all(&repo);
     let engine = engine_with_workers_on(&repo);
 
     let mut adapter = MockModelAdapter::new("Here is the split.");
@@ -162,9 +181,37 @@ fn a_non_worker_session_gets_the_paragraph_when_enabled() {
     fs::remove_dir_all(repo).unwrap();
 }
 
+/// Owner report 2026-12-30: in a folder that only holds repositories the
+/// assistant wrote a worker prompt, and its **Start worker** could only fail.
+#[test]
+fn the_paragraph_is_left_out_where_no_worker_can_start() {
+    let folder = temp_repo("no-git");
+    let member = folder.join("member");
+    fs::create_dir_all(&member).unwrap();
+    fs::write(member.join("README.md"), "# Member\n").unwrap();
+    commit_all(&member);
+    let unborn = temp_repo("no-commit");
+    git(&unborn, &["init", "--quiet"]);
+    let inside = member.join("docs");
+    fs::create_dir_all(&inside).unwrap();
+
+    for place in [&folder, &unborn, &inside] {
+        let engine = engine_with_workers_on(place);
+        let mut adapter = MockModelAdapter::new("Here is the plan.");
+        first_turn(&engine, place, &mut adapter);
+        let system = system_message(&adapter);
+        assert!(!system.contains(WORKER_HANDOFF_PARAGRAPH), "{system}");
+        assert!(!system.contains(WORKTREE_TASK_PARAGRAPH), "{system}");
+    }
+
+    fs::remove_dir_all(folder).unwrap();
+    fs::remove_dir_all(unborn).unwrap();
+}
+
 #[test]
 fn a_worker_session_never_gets_the_paragraph() {
     let repo = temp_repo("worker");
+    commit_all(&repo);
     let engine = engine_with_workers_on(&repo);
     let mut warm = MockModelAdapter::new("Ready.");
     let session_id = first_turn(&engine, &repo, &mut warm);

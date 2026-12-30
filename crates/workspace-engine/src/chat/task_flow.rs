@@ -221,6 +221,21 @@ impl ChatOrchestrator {
         ))
     }
 
+    /// Whether this session may point the user at a worker: the setting is on,
+    /// it is no worker itself, and a worktree can be made here. A folder that
+    /// only holds repositories, a folder inside one, and a repository without
+    /// a commit have none, so an offered worker could never start.
+    pub(super) fn can_offer_worker(
+        &self,
+        repository_root: &Path,
+        session_id: &str,
+    ) -> Result<bool> {
+        Ok(self.config.enable_worker_sessions
+            && self.session_store.worker_record(session_id)?.is_none()
+            && repository_root.join(".git").exists()
+            && matches!(self.git.head_commit(repository_root), Ok(Some(_))))
+    }
+
     /// Records the one worker suggestion a code-changing task gets (spec 107
     /// D3, option C), at its first change: a plan review whose deferred work
     /// changes code, or a patch touching more than documentation.
@@ -253,9 +268,8 @@ impl ChatOrchestrator {
             return Ok(());
         };
         if !changes_code
-            || !self.config.enable_worker_sessions
             || self.session_store.session_mode(&session.id) != SessionMode::Code
-            || self.session_store.worker_record(&session.id)?.is_some()
+            || !self.can_offer_worker(repository_root, &session.id)?
         {
             return Ok(());
         }
@@ -267,14 +281,7 @@ impl ChatOrchestrator {
             .worker_suggestion_offers(&session.id)?
             .iter()
             .any(|(offered_task, _)| chain.contains(offered_task));
-        if already
-            || self
-                .git
-                .head_commit(repository_root)
-                .ok()
-                .flatten()
-                .is_none()
-        {
+        if already {
             return Ok(());
         }
         self.session_store.record_worker_suggestion_offered(

@@ -2848,8 +2848,7 @@ impl ChatOrchestrator {
             self.conversation_window_tokens(),
             &self.scanner,
         );
-        let offer_handoffs = self.config.enable_worker_sessions
-            && self.session_store.worker_record(&session.id)?.is_none();
+        let offer_handoffs = self.can_offer_worker(repository_root, &session.id)?;
         let messages = vec![
             ModelMessage::system(system_prompt_for_session(
                 SessionMode::Code,

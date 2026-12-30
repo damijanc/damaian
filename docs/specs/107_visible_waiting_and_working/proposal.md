@@ -118,7 +118,8 @@ command is no longer a sign that a plan changes code, because it may only read;
 such a task is offered a worker at its first patch. **Start worker** in the New
 worker dialog stays disabled while the folder cannot have one. After **Approve** the plan
 card says that the plan was approved, because the offer replaces the buttons at
-once.
+once. The same rule decides whether the model is told to write a
+`worker-prompt` block (specs 57 and 76).
 
 **Changed on 2026-12-27 by [#120](../120_patch_review_panel/proposal.md):** a patch
 is no longer shown as a card at the end of the conversation (requirement 1). Its

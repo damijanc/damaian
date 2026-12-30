@@ -582,6 +582,7 @@ impl Supervisor {
 }
 
 const NOT_RUNNING: &str = "This worker is not running.";
+const NO_WORKER_HERE: &str = "A worker cannot start here: this folder is not a Git repository of its own. Do the work in this conversation instead, or open the repository itself as a project.";
 const NO_ANSWER: &str = "The worker did not answer.";
 const WORKTREE_HELD: &str = "A live worker already holds this worktree.";
 
@@ -769,6 +770,11 @@ pub(crate) fn route(
         ("GET", "/api/worker-source-status") => {
             let repo = required(request.query, "repo")?;
             let prompt = request.query.get("prompt").cloned().unwrap_or_default();
+            // Said for the user, not in Git's words: the folder they opened
+            // often only holds the repositories (owner report 2026-12-30).
+            if !Path::new(&repo).join(".git").exists() {
+                return Err(Refusal::new(400, NO_WORKER_HERE));
+            }
             let changes = source_changes(Path::new(&repo), &prompt)
                 .map_err(|error| Refusal::new(400, error.to_string()))?;
             Ok(json!({"paths": changes.paths, "mentioned": changes.mentioned}).to_string())

@@ -1983,3 +1983,27 @@ fn a_silent_worker_is_shut_down_then_signalled() {
         StopOutcome::Terminated
     );
 }
+
+/// Owner report 2026-12-30: the dialog showed Git's own error for a folder that
+/// only holds repositories, and nothing to do next.
+#[test]
+fn a_folder_that_is_no_repository_says_what_to_do_instead() {
+    let fixture = Fixture::new();
+    let folder = fixture.repo.parent().unwrap();
+    let refusal = fixture
+        .route(
+            "GET",
+            "/api/worker-source-status",
+            &[("repo", folder.to_str().unwrap()), ("prompt", "x")],
+            &[],
+        )
+        .expect_err("no worktree can be made there");
+    assert_eq!(refusal.status, 400);
+    assert!(
+        refusal
+            .message
+            .contains("open the repository itself as a project"),
+        "{refusal:?}"
+    );
+    assert!(!refusal.message.contains("rev-parse"), "{refusal:?}");
+}

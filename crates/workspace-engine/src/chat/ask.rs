@@ -537,8 +537,7 @@ impl ChatOrchestrator {
         let model_prompt =
             build_model_prompt_with_conversation(&context, &prompt_conversation, None);
         // A worker is never invited to hand off further work (spec 57 §5.0).
-        let offer_handoffs = self.config.enable_worker_sessions
-            && self.session_store.worker_record(&session.id)?.is_none();
+        let offer_handoffs = self.can_offer_worker(repository_root, &session.id)?;
         let messages = vec![
             ModelMessage::system(system_prompt_for_session(
                 mode,
