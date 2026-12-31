@@ -46,6 +46,11 @@ time.
    cycle ends when the plan has no open steps.
 3. The report is still appended to the conversation before the continuation,
    and the turn's result keeps it, so the report card is still drawn.
+   Since 2026-12-31 a **blocked** step no longer prevents this. The patch is
+   usually the fix for the command that failed, and only running that command
+   again clears the step. The model also gets each blocked step with the exact
+   commands to run again. If it answers without clearing the step, the turn
+   ends as blocked, with **Accept as done** and **Continue task**.
 4. A failed verification, a repair-limit stop and `no_repair_applied` are not
    continued: #23's repair and report own them. A change made without a plan,
    such as the one-shot patch flow, ends with the report as before.
@@ -76,8 +81,8 @@ pass the result to `continue_task_after_verification`. That method returns the
 result unchanged unless:
 
 - the result carries a report;
-- the task is `complete`;
-- the plan has open steps of its own.
+- the task is `complete`, or `incomplete` only because of those steps;
+- the plan has open or blocked steps of its own.
 
 Otherwise it builds the continuation the way `run_repair_turn` builds a repair:
 

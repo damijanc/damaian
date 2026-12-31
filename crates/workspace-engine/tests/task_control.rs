@@ -833,6 +833,75 @@ fn a_continued_blocked_step_recovers_when_the_same_command_passes() {
     assert!(report.reasons.is_empty(), "{report:?}");
 }
 
+/// A patch proposed while a step is blocked is usually the fix for the command
+/// that failed. Once it is applied the task goes on by itself and is told which
+/// command to run again; stopping here asked the user for **Continue task**
+/// after every such patch (found in a real task on 2026-12-31).
+#[test]
+fn a_patch_applied_while_a_step_is_blocked_continues_the_task() {
+    let repo = temp_repo("patch-while-blocked");
+    write_recovering_check(&repo);
+    let mut engine = engine_for(&repo);
+    engine.chat_orchestrator.disable_setup_step_for_tests();
+    let (session_id, source_task_id) = seed_incomplete_with_a_blocked_command(&engine, &repo);
+
+    let mut request = scripted(vec![vec![patch_call("src/fix.rs")]]);
+    let proposed = continue_task(
+        &engine,
+        &repo,
+        &session_id,
+        &source_task_id,
+        None,
+        &mut request,
+    )
+    .expect("the engine authorizes the continuation");
+    let patch = proposed.patch_proposal.expect("the patch is proposed");
+    engine
+        .edit_orchestrator
+        .apply_stored_patch(&repo, &patch.patch_id, None, None, "tester", false)
+        .expect("the patch should apply");
+
+    let mut adapter = scripted(vec![vec![check_call()]]);
+    let cancel = CancelToken::new();
+    let mut on_token = |_token: &str| {};
+    let mut on_progress = |_event: TurnProgress| {};
+    let mut turn_sink = sink(&cancel, &mut on_token, &mut on_progress);
+    let paused = engine
+        .chat_orchestrator
+        .verify_due(&repo, &session_id, &mut adapter, &mut turn_sink)
+        .expect("the applied patch is due for verification");
+
+    let prompt = adapter
+        .requests
+        .first()
+        .expect("the model is called again without the user")
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.role == "user")
+        .map(|message| message.content.clone())
+        .unwrap_or_default();
+    assert!(
+        prompt.contains("- Run the check (step_1): `./check`"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("- Report (step_2)"), "{prompt}");
+
+    // The rerun still asks, and only its success clears the block.
+    let command = paused
+        .command_proposal
+        .expect("the rerun needs its own command approval");
+    let mut finish = scripted(vec![vec![complete_step_call()], vec![complete_step_call()]]);
+    let result = approve_command(&engine, &command.id, &mut finish);
+    let plan = engine
+        .session_store
+        .read_task_plan(&session_id, &result.task.id)
+        .unwrap()
+        .expect("the carried plan stays attached");
+    assert_eq!(plan.steps[0].status, StepStatus::Completed);
+    assert_eq!(plan.steps[1].status, StepStatus::Completed);
+}
+
 /// The other side: a continuation that calls `complete_step` without rerunning
 /// the failed command cannot clear the block, and the task stays incomplete
 /// with `blocked_plan_steps`.

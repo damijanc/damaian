@@ -2765,17 +2765,32 @@ impl ChatOrchestrator {
             .unwrap_or_default();
         let prompt = match plan.as_ref().filter(|plan| has_primary_steps(plan)) {
             Some(plan) => {
-                let may_continue = reason_codes.is_empty()
-                    || reason_codes == vec![CompletionReasonCode::OpenPlanSteps];
+                // A blocked step does not stop the task here. The patch that
+                // was just applied is usually the fix for the command that
+                // failed, and only running that command again can clear it. If
+                // the model answers without doing so, the turn ends blocked.
+                let may_continue = reason_codes.iter().all(|code| {
+                    matches!(
+                        code,
+                        CompletionReasonCode::OpenPlanSteps
+                            | CompletionReasonCode::BlockedPlanSteps
+                    )
+                });
                 if !may_continue {
                     return Ok(result);
                 }
-                let open: Vec<&PlanStep> = plan
-                    .steps
-                    .iter()
-                    .filter(|step| !step.id.starts_with("verify_") && !step.status.is_terminal())
+                let own_steps = || {
+                    plan.steps
+                        .iter()
+                        .filter(|step| !step.id.starts_with("verify_"))
+                };
+                let open: Vec<&PlanStep> = own_steps()
+                    .filter(|step| !step.status.is_terminal())
                     .collect();
-                if open.is_empty() {
+                let blocked: Vec<&PlanStep> = own_steps()
+                    .filter(|step| step.status == StepStatus::Blocked)
+                    .collect();
+                if open.is_empty() && blocked.is_empty() {
                     return Ok(result);
                 }
                 let steps = open
@@ -2783,8 +2798,9 @@ impl ChatOrchestrator {
                     .map(|step| format!("- {} ({})", step.title, step.id))
                     .collect::<Vec<_>>()
                     .join("\n");
+                let blocked = self.blocked_steps_to_rerun(&session.id, &blocked)?;
                 format!(
-                    "{CONTINUE_AFTER_VERIFICATION_PROMPT}\n\n{original_request}Verification: {}\n\nOpen plan steps:\n{steps}",
+                    "{CONTINUE_AFTER_VERIFICATION_PROMPT}\n\n{original_request}Verification: {}{blocked}\n\nOpen plan steps:\n{steps}",
                     report.summary(&plan.report()),
                 )
             }
@@ -2951,6 +2967,39 @@ impl ChatOrchestrator {
         // is still drawn above the continuation's answer.
         continued.verification_report = Some(report);
         Ok(continued)
+    }
+
+    /// The blocked steps for the model, each with the exact commands that have
+    /// to succeed before it closes. Empty when no step is blocked, so that the
+    /// prompt of a plan without one stays as it was.
+    fn blocked_steps_to_rerun(&self, session_id: &str, blocked: &[&PlanStep]) -> Result<String> {
+        if blocked.is_empty() {
+            return Ok(String::new());
+        }
+        let commands = self.session_store.commands_by_hash(session_id)?;
+        let steps = blocked
+            .iter()
+            .map(|step| {
+                let failed = crate::plan::blocking_evidence(&step.evidence)
+                    .into_iter()
+                    .filter_map(|evidence| match evidence {
+                        crate::plan::Evidence::CommandExit {
+                            command_hash: Some(hash),
+                            ..
+                        } => commands
+                            .get(hash)
+                            .map(|command| format!("`{}`", self.scanner.redact(command).text)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("- {} ({}): {failed}", step.title, step.id)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        Ok(format!(
+            "\n\nBlocked steps, first. A command listed here failed before this patch. Once its cause is fixed, run exactly that command again, then call `complete_step`; another command does not clear the step:\n{steps}"
+        ))
     }
 
     /// Whether `task_id`'s verification was the answer-time completion run:
