@@ -1,5 +1,6 @@
 //! Changes are written at once and the turn goes on, per
-//! `docs/specs/128_review_at_the_end/proposal.md` requirements 3, 4 and 6–10.
+//! `docs/specs/128_review_at_the_end/proposal.md` requirements 3, 4, 6–10
+//! and 12–14.
 //!
 //! Every test turns **Review after each patch** off itself: it is still on by
 //! default. What a turn does with it on is in the tests that were there before.
@@ -13,9 +14,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use workspace_engine::hooks::{HookConfig, HookEvent, HookMode, HookSource};
 use workspace_engine::plan::Evidence;
 use workspace_engine::recovery::classify_session;
+use workspace_engine::verification::{VerificationEvent, VerificationOutcome};
 use workspace_engine::{
     CancelToken, ChatTurnResult, CheckpointRestoreOptions, Config, MockModelAdapter, ModelAdapter,
-    ModelRequest, ModelRun, SessionMode, TaskStatus, ToolCall, TurnProgress, TurnSink,
+    ModelRequest, ModelRun, SessionMode, Task, TaskStatus, ToolCall, TurnProgress, TurnSink,
     WorkspaceEngine,
 };
 
@@ -181,6 +183,10 @@ fn audit_events(repo: &Path, event: &str) -> Vec<String> {
     found
 }
 
+fn tasks(engine: &WorkspaceEngine, result: &ChatTurnResult) -> Vec<Task> {
+    engine.session_store.read_tasks(&result.session.id).unwrap()
+}
+
 /// The patch waits, no file of it was written, and the user reads why.
 fn assert_asks(repo: &Path, result: &ChatTurnResult, reason: &str, says: &str) {
     assert!(
@@ -269,7 +275,10 @@ fn one_file_changed_three_times_goes_back_to_its_first_bytes() {
     assert_eq!(read(&repo, "src/a.rs"), "fn d() {}\n");
     let checkpoint = engine
         .checkpoint_store
-        .read_checkpoint_for_task(&result.session.repository_id, &result.task.id)
+        .read_checkpoint_for_task(
+            &result.session.repository_id,
+            &tasks(&engine, &result)[0].id,
+        )
         .unwrap()
         .expect("the turn's checkpoint");
     engine
@@ -714,4 +723,462 @@ fn a_crash_during_a_write_is_the_recovery_of_a_patch() {
     let action = recovered[0].dangling.as_ref().expect("the open action");
     assert_eq!(action.action, "apply_patch");
     assert!(engine.patch_store.load(&action.reference).is_ok());
+}
+
+/// A Cargo project in Git whose commands are played by a script. A file with
+/// `UNFINISHED` does not build, and one with `BROKEN` fails the tests.
+struct Checked {
+    repo: PathBuf,
+    log: PathBuf,
+    engine: WorkspaceEngine,
+}
+
+impl Checked {
+    fn new(name: &str, allowed: &[&str]) -> Self {
+        let repo = temp_repo(name);
+        fs::write(
+            repo.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        fs::write(repo.join(".gitignore"), ".damaian\n").unwrap();
+        for args in [
+            &["init", "--quiet"][..],
+            &["config", "user.email", "test@damaian.invalid"],
+            &["config", "user.name", "Damaian Test"],
+            &["config", "commit.gpgsign", "false"],
+            &["add", "."],
+            &["commit", "--quiet", "-m", "start"],
+        ] {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .expect("git runs");
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+        }
+        let data = repo.join(".damaian");
+        fs::create_dir_all(&data).unwrap();
+        let log = data.join("commands.txt");
+        let shell = data.join("shell.sh");
+        fs::write(
+            &shell,
+            format!(
+                r#"#!/bin/sh
+for command; do :; done
+echo "$command" >> '{}'
+fail() {{
+  file=$(grep -rl "$1" src | head -1)
+  [ -z "$file" ] && exit 0
+  echo "error[E0425]: cannot find value $1 in this scope" >&2
+  echo " --> $file:1:1" >&2
+  exit 101
+}}
+case "$command" in
+  *"cargo check"*) fail UNFINISHED ;;
+  *"cargo test"*) fail BROKEN ;;
+  *"cargo fmt"*) echo "fn formatted() {{}}" > src/formatted.rs ;;
+esac
+"#,
+                log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
+        let engine = engine_with(Config {
+            shell: shell.to_string_lossy().into_owned(),
+            command_allowlist: allowed.iter().map(|entry| entry.to_string()).collect(),
+            ..config_for(&repo)
+        });
+        Self { repo, log, engine }
+    }
+
+    /// The Cargo commands that ran, in order, without the comparison with the
+    /// files before the task.
+    fn commands(&self) -> Vec<String> {
+        fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains("cargo"))
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn events(&self, result: &ChatTurnResult) -> Vec<VerificationEvent> {
+        self.engine
+            .session_store
+            .read_verification_events(&result.session.id, &[])
+            .unwrap()
+    }
+
+    fn attempts(&self, result: &ChatTurnResult) -> Vec<u32> {
+        self.events(result)
+            .iter()
+            .filter_map(|event| match event {
+                VerificationEvent::Started { attempt, .. } => Some(*attempt),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+const BUILD: &str = "cargo check --tests";
+
+fn outcome(result: &ChatTurnResult) -> Option<VerificationOutcome> {
+    result
+        .verification_report
+        .as_ref()
+        .and_then(|report| report.outcome)
+}
+
+/// Acceptance criterion 4, for a task without a plan.
+#[test]
+fn a_change_that_needs_the_next_one_builds_later_and_the_tests_run_once() {
+    let project = Checked::new("later", &[BUILD, "cargo test"]);
+    let mut adapter = scripted(vec![
+        vec![patch(&[("src/one.rs", "fn one() { UNFINISHED }\n")])],
+        vec![patch(&[("src/one.rs", "fn one() {}\n")])],
+    ]);
+
+    let result = ask(&project.engine, &project.repo, &mut adapter);
+
+    assert_eq!(project.commands(), [BUILD, BUILD, "cargo test"]);
+    assert_eq!(result.task.status, TaskStatus::Complete);
+    assert_eq!(outcome(&result), Some(VerificationOutcome::Passed));
+    assert_eq!(project.attempts(&result), [0]);
+    // The errors are part of the change's result, not the end of the turn.
+    assert_eq!(adapter.requests.len(), 3);
+    let read_by_model = |request: usize, text: &str| {
+        adapter.requests[request]
+            .messages
+            .last()
+            .is_some_and(|message| message.content.contains(text))
+    };
+    assert!(read_by_model(1, "does not build yet"));
+    assert!(read_by_model(1, "src/one.rs:1: "));
+    assert!(read_by_model(1, "cannot find value UNFINISHED"));
+    assert!(read_by_model(2, "The build check"));
+}
+
+#[test]
+fn build_errors_reach_the_model_without_credentials_and_with_a_limit() {
+    let project = Checked::new("redacted", &[BUILD, "cargo test"]);
+    let shell = project.repo.join(".damaian/shell.sh");
+    let secret = ["ghp", "_", "1234567890abcdefghijklmnopqrstuvwxyzAB"].concat();
+    fs::write(
+        &shell,
+        format!(
+            "#!/bin/sh\nfor command; do :; done\ncase \"$command\" in *'cargo check'*)\n\
+             for n in 1 2 3 4 5 6 7; do\n  echo \"error[E0425]: no value {secret} number $n\" >&2\n  \
+             echo \" --> src/one.rs:$n:1\" >&2\ndone\nexit 101 ;; esac\n"
+        ),
+    )
+    .unwrap();
+    let mut adapter = scripted(vec![vec![patch(&[("src/one.rs", "fn one() {}\n")])]]);
+
+    ask(&project.engine, &project.repo, &mut adapter);
+
+    let told = &adapter.requests[1].messages.last().unwrap().content;
+    assert!(told.contains("7 errors"), "{told}");
+    assert!(told.contains("and 2 more errors not shown"), "{told}");
+    assert!(!told.contains(&secret), "{told}");
+}
+
+/// Review focus 5: no card in the middle, and nothing left undecided.
+#[test]
+fn a_build_check_that_would_ask_does_not_run_after_a_change() {
+    let project = Checked::new("asks", &["cargo test"]);
+    let mut adapter = scripted(vec![
+        vec![patch(&[("src/one.rs", "fn one() {}\n")])],
+        vec![patch(&[("src/two.rs", "fn two() {}\n")])],
+    ]);
+
+    let result = ask(&project.engine, &project.repo, &mut adapter);
+
+    assert!(result.command_proposal.is_none() && result.check_batch.is_none());
+    assert_eq!(project.commands(), ["cargo test"]);
+    assert_eq!(result.task.status, TaskStatus::Complete);
+    assert!(
+        audit_events(&project.repo, "command_proposal_stored")
+            .iter()
+            .all(|line| !line.contains(BUILD))
+    );
+}
+
+#[test]
+fn a_check_that_asks_asks_once_after_the_last_change() {
+    let project = Checked::new("card", &[BUILD]);
+    let mut adapter = scripted(vec![
+        vec![patch(&[("src/one.rs", "fn one() {}\n")])],
+        vec![patch(&[("src/two.rs", "fn two() {}\n")])],
+    ]);
+
+    let result = ask(&project.engine, &project.repo, &mut adapter);
+
+    let batch = result.check_batch.expect("the card for the checks");
+    assert_eq!(batch.checks.len(), 1);
+    assert!(project.repo.join("src/two.rs").exists());
+    assert_eq!(project.commands(), [BUILD, BUILD]);
+}
+
+#[test]
+fn a_failure_at_the_end_is_repaired_without_a_review() {
+    let project = Checked::new("repair", &[BUILD, "cargo test"]);
+    let mut adapter = scripted(vec![
+        vec![patch(&[("src/one.rs", "fn one() { BROKEN }\n")])],
+        vec![],
+        vec![patch(&[("src/one.rs", "fn one() {}\n")])],
+    ]);
+
+    let result = ask(&project.engine, &project.repo, &mut adapter);
+
+    assert!(result.patch_proposal.is_none(), "{}", result.response);
+    assert_eq!(read(&project.repo, "src/one.rs"), "fn one() {}\n");
+    assert_eq!(result.task.status, TaskStatus::Complete);
+    assert_eq!(outcome(&result), Some(VerificationOutcome::Passed));
+    assert_eq!(project.attempts(&result), [0, 1]);
+    assert!(audit_events(&project.repo, "patch_waits_for_review").is_empty());
+    // The repair has a way back of its own, which is no message of the user.
+    let tasks = tasks(&project.engine, &result);
+    let checkpoint = project
+        .engine
+        .checkpoint_store
+        .read_checkpoint_for_task(&result.session.repository_id, &tasks[1].id)
+        .unwrap()
+        .expect("the repair's checkpoint");
+    assert_eq!(checkpoint.user_message_id, None);
+    assert_eq!(checkpoint.files.len(), 1);
+}
+
+#[test]
+fn several_changes_are_one_repair() {
+    let project = Checked::new("one-repair", &[BUILD, "cargo test"]);
+    let mut adapter = scripted(vec![
+        vec![patch(&[("src/one.rs", "fn one() { BROKEN }\n")])],
+        vec![],
+        vec![patch(&[("src/one.rs", "fn one() { 1; BROKEN }\n")])],
+        vec![patch(&[("src/one.rs", "fn one() { 2; BROKEN }\n")])],
+        vec![patch(&[("src/one.rs", "fn one() { 2 }\n")])],
+    ]);
+
+    let result = ask(&project.engine, &project.repo, &mut adapter);
+
+    assert_eq!(read(&project.repo, "src/one.rs"), "fn one() { 2 }\n");
+    assert_eq!(outcome(&result), Some(VerificationOutcome::Passed));
+    assert_eq!(project.attempts(&result), [0, 1]);
+}
+
+/// A written repair obeys the same stop as a reviewed one (spec 102).
+#[test]
+fn a_repair_that_repeats_itself_is_not_written_again() {
+    let project = Checked::new("stalled", &[BUILD, "cargo test"]);
+    let broken = "fn one() { BROKEN }\n";
+    let still_broken = "fn one() { 1; BROKEN }\n";
+    let mut adapter = scripted(vec![
+        vec![patch(&[("src/one.rs", broken)])],
+        vec![],
+        vec![patch(&[("src/one.rs", still_broken)])],
+        vec![],
+        vec![patch(&[("src/one.rs", broken)])],
+    ]);
+
+    let result = ask(&project.engine, &project.repo, &mut adapter);
+
+    assert!(result.patch_proposal.is_none());
+    assert_eq!(outcome(&result), Some(VerificationOutcome::RepairStalled));
+    assert_eq!(result.task.status, TaskStatus::Failed);
+    assert_eq!(read(&project.repo, "src/one.rs"), still_broken);
+}
+
+/// A plan step's check that ran after the last change is not run again.
+#[test]
+fn the_check_of_a_step_counts_at_the_end() {
+    let project = Checked::new("step", &[BUILD, "cargo test"]);
+    let write = || vec![patch(&[("src/one.rs", "fn one() {}\n")])];
+    let mut adapter = scripted(vec![
+        vec![call(
+            "propose_plan",
+            serde_json::json!({"steps": [
+                {"title": "Write it"},
+                {"title": "Test it", "check": {"command": "cargo test", "workingDirectory": "",
+                    "purpose": "tests the change", "required": true}},
+            ]}),
+        )],
+        write(),
+    ]);
+    let paused = ask(&project.engine, &project.repo, &mut adapter);
+    let plan = paused.plan_proposal.expect("the plan waits for approval");
+    let done = || vec![call("complete_step", serde_json::json!({}))];
+    let mut adapter = scripted(vec![
+        write(),
+        done(),
+        vec![call(
+            "run_command",
+            serde_json::json!({"command": "cargo test", "reason": "Run the step's check"}),
+        )],
+        done(),
+    ]);
+
+    let result = with_sink(&CancelToken::new(), |sink| {
+        project.engine.chat_orchestrator.resume_after_plan_decision(
+            &plan.id,
+            true,
+            None,
+            "tester",
+            &mut adapter,
+            sink,
+        )
+    })
+    .expect("the resumed turn should run");
+
+    assert_eq!(project.commands(), [BUILD, "cargo test"]);
+    assert_eq!(result.task.status, TaskStatus::Complete);
+}
+
+#[test]
+fn a_stopped_turn_makes_no_checks_due() {
+    let project = Checked::new("stopped", &[BUILD, "cargo test"]);
+    let cancel = CancelToken::new();
+    let mut adapter = meanwhile(
+        2,
+        vec![vec![patch(&[("src/one.rs", "fn one() {}\n")])]],
+        |_| cancel.cancel(),
+    );
+
+    let result = ask_until(&project.engine, &project.repo, &mut adapter, &cancel);
+
+    assert!(result.cancelled);
+    assert_eq!(project.commands(), [BUILD]);
+    assert!(
+        project
+            .events(&result)
+            .iter()
+            .all(|event| !matches!(event, VerificationEvent::Due { .. }))
+    );
+}
+
+/// The files of an approved command are checked together with the changes.
+#[test]
+fn a_command_that_changes_a_file_is_checked_with_the_rest_at_the_end() {
+    let project = Checked::new("command", &[BUILD, "cargo test"]);
+    let mut adapter = scripted(vec![
+        vec![patch(&[("src/one.rs", "fn one() {}\n")])],
+        vec![call(
+            "run_command",
+            serde_json::json!({"command": "cargo fmt", "reason": "Format it"}),
+        )],
+    ]);
+    let paused = ask(&project.engine, &project.repo, &mut adapter);
+    let command = paused.command_proposal.expect("the command asks");
+    let mut adapter = scripted(vec![vec![patch(&[("src/two.rs", "fn two() {}\n")])]]);
+
+    let result = with_sink(&CancelToken::new(), |sink| {
+        project
+            .engine
+            .chat_orchestrator
+            .resume_after_command_decision(&command.id, true, "tester", &mut adapter, sink)
+    })
+    .expect("the resumed turn should run");
+
+    assert_eq!(
+        project.commands(),
+        [BUILD, "cargo fmt", BUILD, "cargo test"]
+    );
+    assert_eq!(result.task.status, TaskStatus::Complete);
+    let report = result.verification_report.expect("the report");
+    for path in ["src/formatted.rs", "src/one.rs", "src/two.rs"] {
+        assert!(report.files_changed.iter().any(|file| file == path));
+    }
+}
+
+/// A written and a reviewed change in one task: each is verified once, and
+/// what the model says after that is the end.
+#[test]
+fn a_task_with_a_reviewed_change_too_is_not_checked_twice() {
+    let repo = temp_repo("mixed");
+    let engine = engine_for(&repo);
+    let mut adapter = scripted(vec![
+        vec![patch(&[("src/one.rs", "text\n")])],
+        vec![patch(&[("AGENTS.md", "Be brief.\n")])],
+    ]);
+    let asked = ask(&engine, &repo, &mut adapter);
+    let review = asked.patch_proposal.expect("the instructions wait");
+    engine
+        .edit_orchestrator
+        .apply_stored_patch(&repo, &review.patch_id, None, None, "tester", false)
+        .unwrap();
+    let started = |result: &ChatTurnResult| {
+        engine
+            .session_store
+            .read_verification_events(&result.session.id, &[])
+            .unwrap()
+            .iter()
+            .filter(|event| matches!(event, VerificationEvent::Started { .. }))
+            .count()
+    };
+
+    // The model goes on after the review and has nothing left to do.
+    let run = |adapter: &mut MockModelAdapter, session: &str| {
+        with_sink(&CancelToken::new(), |sink| {
+            engine
+                .chat_orchestrator
+                .verify_due(&repo, session, adapter, sink)
+        })
+        .expect("the verification should run")
+    };
+    let mut adapter = scripted(vec![]);
+    let result = run(&mut adapter, &asked.session.id);
+    assert_eq!(adapter.requests.len(), 1);
+    assert_eq!(started(&result), 1);
+    assert_eq!(result.task.status, TaskStatus::Complete);
+}
+
+/// The same, with one more written change after the review: that one gets the
+/// last run, and the model is not sent back to work after it.
+#[test]
+fn a_change_after_a_reviewed_one_gets_the_last_run() {
+    let repo = temp_repo("mixed-last");
+    let engine = engine_for(&repo);
+    let mut adapter = scripted(vec![vec![patch(&[("AGENTS.md", "Be brief.\n")])]]);
+    let asked = ask(&engine, &repo, &mut adapter);
+    let review = asked.patch_proposal.expect("the instructions wait");
+    engine
+        .edit_orchestrator
+        .apply_stored_patch(&repo, &review.patch_id, None, None, "tester", false)
+        .unwrap();
+
+    let mut adapter = scripted(vec![vec![patch(&[("src/one.rs", "text\n")])]]);
+    let result = with_sink(&CancelToken::new(), |sink| {
+        engine
+            .chat_orchestrator
+            .verify_due(&repo, &asked.session.id, &mut adapter, sink)
+    })
+    .expect("the verification should run");
+
+    assert_eq!(adapter.requests.len(), 2);
+    assert_eq!(read(&repo, "src/one.rs"), "text\n");
+    assert_eq!(
+        outcome(&result),
+        Some(VerificationOutcome::NoChecksAvailable)
+    );
+    assert_eq!(result.task.status, TaskStatus::Complete);
+}
+
+/// With nothing to run, the report says so instead of staying silent.
+#[test]
+fn a_task_without_any_check_says_that_nothing_was_checked() {
+    for (path, expected) in [
+        ("src/new.rs", VerificationOutcome::NoChecksAvailable),
+        ("NOTES.md", VerificationOutcome::OnlyDocumentationChanged),
+    ] {
+        let repo = temp_repo("nothing");
+        let engine = engine_for(&repo);
+        let mut adapter = scripted(vec![vec![patch(&[(path, "text\n")])]]);
+
+        let result = ask(&engine, &repo, &mut adapter);
+
+        assert_eq!(outcome(&result), Some(expected), "{path}");
+        assert_eq!(result.task.status, TaskStatus::Complete, "{path}");
+    }
 }

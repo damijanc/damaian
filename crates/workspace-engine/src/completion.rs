@@ -1133,6 +1133,35 @@ impl<'a> CompletionGateService<'a> {
         ))
     }
 
+    /// Whether nothing in the project, the plan or the setups asks for a check
+    /// of what the task changed.
+    pub(crate) fn requires_no_check(&self, session_id: &str, task_id: &str) -> Result<bool> {
+        let Some(session) = self.session_store.read_session(session_id)? else {
+            return Ok(true);
+        };
+        let has_plan_check = self
+            .session_store
+            .read_task_plan(session_id, task_id)?
+            .is_some_and(|plan| {
+                plan.steps
+                    .iter()
+                    .filter(|step| !step.id.starts_with(VERIFICATION_STEP_PREFIX))
+                    .any(|step| step.check.as_ref().is_some_and(|check| check.required))
+            });
+        let chain = self
+            .session_store
+            .task_continuation_chain(session_id, task_id)?;
+        let ids = chain.iter().map(String::as_str).collect::<Vec<_>>();
+        let events = self
+            .session_store
+            .read_verification_events(session_id, &ids)?;
+        let verification = fold_verification(events.iter());
+        Ok(!has_plan_check
+            && self
+                .floor_checks(&session, task_id, &verification)?
+                .is_empty())
+    }
+
     /// The floor checks a completion verification must run now.
     ///
     /// Review follow-up to R16: a plan-declared required check must not suppress

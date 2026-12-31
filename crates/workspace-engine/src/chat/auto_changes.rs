@@ -28,6 +28,9 @@ pub(super) enum ReviewReason {
     Hook(String),
     /// A repair reaches beyond the files that the failure is about.
     RepairScope,
+    /// The repair repeats one that did not help. The verification ends as
+    /// stalled instead, so nobody reviews this patch.
+    RepairStalled,
     SensitiveFile(String, SensitiveKind),
     NoCheckpoint,
     Credential(String),
@@ -43,6 +46,7 @@ impl ReviewReason {
             Self::NotInCodeMode => "not_in_code_mode",
             Self::Hook(_) => "hook",
             Self::RepairScope => "repair_scope",
+            Self::RepairStalled => "repair_stalled",
             Self::SensitiveFile(..) => "sensitive_file",
             Self::NoCheckpoint => "no_checkpoint",
             Self::Credential(_) => "credential",
@@ -54,7 +58,7 @@ impl ReviewReason {
     /// they chose.
     pub(super) fn line(&self) -> Option<String> {
         Some(match self {
-            Self::SettingOn => return None,
+            Self::SettingOn | Self::RepairStalled => return None,
             Self::SettingUnreadable(error) => {
                 format!("It needs your review because the settings could not be read: {error}")
             }
@@ -337,7 +341,7 @@ impl ChatOrchestrator {
     /// **Review after each patch**, read from the files again so that turning
     /// it on holds the next change of a turn that is already running. Turning
     /// it off waits for the next turn.
-    fn review_after_each_patch(&self) -> Result<bool> {
+    pub(super) fn review_after_each_patch(&self) -> Result<bool> {
         if self.config.require_approval_for_file_edits {
             return Ok(true);
         }
@@ -360,6 +364,11 @@ impl ChatOrchestrator {
                 "The user stopped the turn, so this change was not written.".to_string(),
                 ActionOutcome::Failed,
             )));
+        }
+        if cx.turn_options.verification_turn
+            && self.repair_repeats_itself(cx.repository_root, cx.session, cx.task, patch)?
+        {
+            return Ok(WriteOrAsk::Ask(ReviewReason::RepairStalled));
         }
         // What the step has seen so far was there before the change, so it
         // goes to the log first.
@@ -418,6 +427,17 @@ impl ChatOrchestrator {
         for warning in applied.warnings.iter().chain(&applied.hook_warnings) {
             result.push_str("\nNote: ");
             result.push_str(warning);
+        }
+        if let Some(build) = self.build_after_change(
+            cx.repository_root,
+            cx.session,
+            cx.task,
+            cx.plan.as_ref(),
+            patch,
+            cx.sink,
+        ) {
+            result.push_str("\n\n");
+            result.push_str(&build);
         }
         Ok(WriteOrAsk::Written((summary, result, ActionOutcome::Ok)))
     }

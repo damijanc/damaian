@@ -1088,6 +1088,47 @@ impl BuildErrors {
     }
 }
 
+/// A failed build check's errors as the model reads them.
+pub(crate) fn build_errors_text(check: &CheckId, errors: Option<&BuildErrors>) -> String {
+    let Some(errors) = errors.filter(|errors| errors.total > 0) else {
+        return format!(
+            "{} failed and printed no error Damaian could read.",
+            check.label()
+        );
+    };
+    let mut text = vec![format!(
+        "{} reported {}:",
+        check.label(),
+        count(errors.total, "error")
+    )];
+    for (index, error) in errors.shown.iter().enumerate() {
+        let location = match (&error.path, error.line) {
+            (Some(path), Some(line)) => format!("{path}:{line}: "),
+            (Some(path), None) => format!("{path}: "),
+            _ => String::new(),
+        };
+        let mut entry = format!("{}. {location}{}", index + 1, error.summary);
+        if error.outside_task {
+            entry.push_str(
+                " (in a file this task has not changed: it may have been broken before the task)",
+            );
+        }
+        if let Some(details) = &error.details {
+            entry.push('\n');
+            entry.push_str(details);
+        }
+        text.push(entry);
+    }
+    let rest = errors.total.saturating_sub(errors.shown.len());
+    if rest > 0 {
+        text.push(format!(
+            "…and {rest} more {} not shown.",
+            if rest == 1 { "error" } else { "errors" }
+        ));
+    }
+    text.join("\n\n")
+}
+
 fn bounded_chars(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_string();
@@ -1571,6 +1612,13 @@ impl VerificationDue {
     /// An approved command, not a patch, made this run due (spec 85).
     pub fn from_command(&self) -> bool {
         self.patch_id.is_empty()
+    }
+
+    /// The model said that the task is done, so this run is its last. It names
+    /// the checks that are left, or nothing at all when none is required (spec
+    /// 128). A command's run always has the files that it changed.
+    pub(crate) fn is_at_the_end(&self) -> bool {
+        !self.checks.is_empty() || (self.patch_id.is_empty() && self.paths.is_empty())
     }
 }
 
@@ -3245,43 +3293,7 @@ impl VerificationReport {
             .iter()
             .filter(|build| build.status == "does_not_build")
         {
-            let Some(errors) = build.errors.as_ref().filter(|errors| errors.total > 0) else {
-                text.push(format!(
-                    "{} failed and printed no error Damaian could read.",
-                    build.check.label()
-                ));
-                continue;
-            };
-            text.push(format!(
-                "{} reported {}:",
-                build.check.label(),
-                count(errors.total, "error")
-            ));
-            for (index, error) in errors.shown.iter().enumerate() {
-                let location = match (&error.path, error.line) {
-                    (Some(path), Some(line)) => format!("{path}:{line}: "),
-                    (Some(path), None) => format!("{path}: "),
-                    _ => String::new(),
-                };
-                let mut entry = format!("{}. {location}{}", index + 1, error.summary);
-                if error.outside_task {
-                    entry.push_str(
-                        " (in a file this task has not changed: it may have been broken before the task)",
-                    );
-                }
-                if let Some(details) = &error.details {
-                    entry.push('\n');
-                    entry.push_str(details);
-                }
-                text.push(entry);
-            }
-            let rest = errors.total.saturating_sub(errors.shown.len());
-            if rest > 0 {
-                text.push(format!(
-                    "…and {rest} more {} not shown.",
-                    if rest == 1 { "error" } else { "errors" }
-                ));
-            }
+            text.push(build_errors_text(&build.check, build.errors.as_ref()));
         }
         Some(text.join("\n\n"))
     }

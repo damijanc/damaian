@@ -24830,11 +24830,12 @@ async function sendChatPrompt(options = {}) {
     // newest unrestored one of the session may be another turn's (spec 112
     // requirement 6). The live bubble has no user message id, but the turn's
     // task id names the same checkpoint, which is taken once per task with
-    // that user message.
+    // that user message. A check or a repair that Damaian started has one
+    // without a message, and it is no way back to this one.
     await loadSessionCheckpoints(currentSessionId);
     const turnTaskId = assistantMessage?.message.dataset.taskId;
     const checkpoint = turnTaskId
-      ? sessionCheckpoints.find((entry) => entry.taskId === turnTaskId)
+      ? sessionCheckpoints.find((entry) => entry.taskId === turnTaskId && entry.userMessageId)
       : null;
     if (checkpoint) markMessageRewindable(userMessage, checkpoint);
     await loadSessions(currentSessionId, false);

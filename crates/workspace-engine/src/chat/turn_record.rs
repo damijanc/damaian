@@ -12,7 +12,7 @@ impl ChatOrchestrator {
         task: &Task,
         prompt: &str,
         position: u64,
-        user_message_id: &str,
+        user_message_id: Option<&str>,
     ) {
         let summary = checkpoint_summary(prompt);
         let created = self.checkpoint_store.create_checkpoint(
@@ -20,7 +20,7 @@ impl ChatOrchestrator {
             CheckpointRequest {
                 session_id: &session.id,
                 task_id: Some(&task.id),
-                user_message_id: Some(user_message_id),
+                user_message_id,
                 summary: &summary,
                 conversation: CheckpointConversation {
                     last_event_seq: position,

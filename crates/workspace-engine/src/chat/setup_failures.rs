@@ -767,6 +767,7 @@ impl ChatOrchestrator {
                 self.session_store
                     .update_task_status(&task, TaskStatus::PreparingContext, None)?;
             self.session_store.resume_plan(&task, &left.task.id)?;
+            self.take_checkpoint_for_own_task(repository_root, &left.session, &task)?;
             let task =
                 self.session_store
                     .update_task_status(&task, TaskStatus::Validating, None)?;

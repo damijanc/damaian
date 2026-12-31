@@ -261,6 +261,7 @@ impl ChatOrchestrator {
         // Step state and evidence come across verbatim, so the repair request
         // is built from the checks that actually failed.
         self.session_store.resume_plan(&task, &limited_task_id)?;
+        self.take_checkpoint_for_own_task(repository_root, &session, &task)?;
         task = self
             .session_store
             .update_task_status(&task, TaskStatus::Validating, None)?;
@@ -461,6 +462,7 @@ impl ChatOrchestrator {
                 (context.files, messages, CompletedToolTracker::default())
             }
         };
+        let repair_task_id = task.id.clone();
         let result = self.run_agentic_turn(
             repository_root,
             session,
@@ -478,6 +480,11 @@ impl ChatOrchestrator {
             options,
             None,
         )?;
+        // The repair was written at once, and the checks after it ran in a task
+        // of their own, which has settled or waits for the user.
+        if result.task.id != repair_task_id {
+            return Ok(result);
+        }
         // A pause is not the end of the attempt: a command approval or a round
         // budget resumes the same turn and still counts as this attempt.
         let paused = result.command_proposal.is_some()
@@ -589,6 +596,11 @@ impl ChatOrchestrator {
         changed: &[String],
         proposal: &AgentPatchProposal,
     ) -> Result<bool> {
+        // One state for each attempt: a repair that writes its changes at once
+        // can make several, and the second must not count as a repeated try.
+        if self.is_repair_state_recorded(session_id, task_id)? {
+            return Ok(false);
+        }
         let entry = repair_state_entry(
             repository_root,
             changed,
@@ -618,6 +630,78 @@ impl ChatOrchestrator {
             },
         )?;
         Ok(true)
+    }
+
+    fn is_repair_state_recorded(&self, session_id: &str, task_id: &str) -> Result<bool> {
+        Ok(self
+            .session_store
+            .read_verification_events(session_id, &[task_id])?
+            .iter()
+            .any(|event| {
+                matches!(
+                    event,
+                    VerificationEvent::RepairState { .. } | VerificationEvent::RepairStalled { .. }
+                )
+            }))
+    }
+
+    /// Whether a repair that is about to be written repeats an earlier one
+    /// (spec 102). Records its state when it does not. When it does, nothing
+    /// is recorded or written: the patch ends the turn, and the caller settles
+    /// the verification as stalled, as for any repair patch.
+    pub(super) fn repair_repeats_itself(
+        &self,
+        repository_root: &Path,
+        session: &Session,
+        task: &Task,
+        patch: &ProposedPatch,
+    ) -> Result<bool> {
+        if self.is_repair_state_recorded(&session.id, &task.id)? {
+            return Ok(false);
+        }
+        let state = fold_verification(
+            self.session_store
+                .read_verification_events(&session.id, &[])?
+                .iter(),
+        );
+        let changed = self.verification_changed_files(&session.id, &task.id, state.due.as_ref())?;
+        let file_hashes = hash_existing_files(repository_root, &changed);
+        let plan = self
+            .session_store
+            .read_task_plan(&session.id, &task.id)?
+            .unwrap_or_else(|| TaskPlan::new(&task.id, now_millis()));
+        let report = VerificationReport::build(&state, &plan, &changed, &file_hashes);
+        // A repair the user asked for is about failures that are no automatic
+        // target.
+        let targets = [
+            report.repair_targets.clone(),
+            uncertain_repair_targets(&report),
+            undecided_repair_targets(&report),
+        ]
+        .into_iter()
+        .find(|targets| !targets.is_empty())
+        .unwrap_or_default();
+        let entry = repair_state_entry(
+            repository_root,
+            &changed,
+            &targets,
+            &patch.files,
+            &self.scanner,
+        );
+        let history = self
+            .session_store
+            .task_verification_repair_history(&session.id, &task.id)?;
+        if detect_repair_stall(&history, &entry).is_some() {
+            return Ok(true);
+        }
+        self.session_store.append_verification_event(
+            &session.id,
+            &VerificationEvent::RepairState {
+                task_id: task.id.clone(),
+                entry,
+            },
+        )?;
+        Ok(false)
     }
 
     /// Settle a verification whose automatic repair stalled.

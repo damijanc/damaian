@@ -5278,6 +5278,32 @@ impl SessionStore {
         Ok(paths.into_iter().collect())
     }
 
+    /// Whether the task wrote a change without a review (spec 128) after the
+    /// last verification of its continuation chain began.
+    pub fn has_unchecked_automatic_changes(&self, session_id: &str, task_id: &str) -> Result<bool> {
+        let Ok(content) = fs::read_to_string(self.session_log_path(session_id)) else {
+            return Ok(false);
+        };
+        let chain = self.task_continuation_chain(session_id, task_id)?;
+        let mut unchecked = false;
+        for event in active_events(&content) {
+            let is_own = || {
+                event
+                    .text("taskId")
+                    .is_some_and(|task| chain.contains(&task))
+            };
+            match event.event_type.as_str() {
+                "patch_file_decided" if is_own() => {
+                    unchecked |= serde_json::from_value::<PatchFileDecision>(event.payload.clone())
+                        .is_ok_and(|decision| decision.applied && decision.automatic);
+                }
+                "verification_started" if is_own() => unchecked = false,
+                _ => {}
+            }
+        }
+        Ok(unchecked)
+    }
+
     /// Appends one verification event (spec 23 §5.1). One session-event kind
     /// per variant, so a reader of the log can tell what appended it.
     pub fn append_verification_event(

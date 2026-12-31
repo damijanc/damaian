@@ -142,6 +142,7 @@ impl ChatOrchestrator {
         task = self
             .session_store
             .update_task_status(&task, TaskStatus::Validating, None)?;
+        self.take_checkpoint_for_own_task(repository_root, &session, &task)?;
         sink.session(&session.id);
         self.verify_with_task(
             repository_root,
@@ -231,9 +232,12 @@ impl ChatOrchestrator {
                 .iter()
                 .filter(|step| !step.id.starts_with("verify_"))
                 .all(|step| step.status.is_terminal() && step.status != StepStatus::Blocked),
-            None => !self
-                .session_store
-                .planless_continues(session_id, &due.task_id)?,
+            None => {
+                due.is_at_the_end()
+                    || !self
+                        .session_store
+                        .planless_continues(session_id, &due.task_id)?
+            }
         };
         // Spec 109 D6: a check whose latest run in this task chain covered
         // exactly the current tree is not proposed or run again; its recorded
@@ -266,28 +270,18 @@ impl ChatOrchestrator {
         }
         .with_setup(setup.as_ref());
         if !at_completion && due.checks.is_empty() {
-            let step_build = match plan.as_ref() {
+            let approved_plan = match plan.as_ref() {
                 Some(plan)
                     if self
                         .session_store
                         .read_plan_approved(session_id, &task.id)? =>
                 {
-                    plan_current_step_build(repository_root, plan)
+                    Some(plan)
                 }
                 _ => None,
             };
-            // A setup's checks replace the build check Damaian detects too, for
-            // the files they cover. The plan's own build check stays.
-            let detected = build_checks_for_change(
-                &map,
-                &declared.files_for_detection(&changed),
-                step_build.as_ref(),
-            );
-            let build_checks: Vec<CheckId> =
-                build_checks_for_change(&map, &changed, step_build.as_ref())
-                    .into_iter()
-                    .filter(|check| step_build.as_ref() == Some(check) || detected.contains(check))
-                    .collect();
+            let build_checks =
+                self.build_checks_of(repository_root, &map, &changed, approved_plan, &declared);
             match self.run_build_checks(
                 repository_root,
                 &session,
@@ -685,7 +679,7 @@ impl ChatOrchestrator {
     /// a missing target is a skip the report names. A script may belong to a
     /// library or a server that has no page, so it selects the check only once
     /// this session has opened one.
-    fn browser_check(
+    pub(super) fn browser_check(
         &self,
         session_id: &str,
         session: &Session,
@@ -1828,7 +1822,7 @@ impl ChatOrchestrator {
     /// the same parsers a check's findings do, so they are secret-redacted
     /// and bounded the same way.
     #[allow(clippy::too_many_arguments)]
-    fn run_build_check(
+    pub(super) fn run_build_check(
         &self,
         repository_root: &Path,
         task: &Task,
@@ -1924,7 +1918,12 @@ impl ChatOrchestrator {
 
     /// Appends a `verification_build` event for each build, after the
     /// verification's `Started` (spec 109 D10).
-    fn record_builds(&self, session: &Session, task: &Task, builds: &[BuildRecord]) -> Result<()> {
+    pub(super) fn record_builds(
+        &self,
+        session: &Session,
+        task: &Task,
+        builds: &[BuildRecord],
+    ) -> Result<()> {
         for build in builds {
             self.session_store.append_verification_event(
                 &session.id,
@@ -2983,7 +2982,13 @@ impl ChatOrchestrator {
         )?;
         // The report stays with the turn, so the card the user would have seen
         // is still drawn above the continuation's answer.
-        continued.verification_report = Some(report);
+        // Changes the continuation wrote by itself were checked after it (spec
+        // 128), and then that later report is the one that counts.
+        if continued.verification_report.is_none()
+            || !matches!(self.review_after_each_patch(), Ok(false))
+        {
+            continued.verification_report = Some(report);
+        }
         Ok(continued)
     }
 
@@ -3021,22 +3026,20 @@ impl ChatOrchestrator {
     }
 
     /// Whether `task_id`'s verification was the answer-time completion run:
-    /// the `verification_due` that started it named its checks (review
-    /// follow-up to R16). Read from the log so a resumed check card answers
+    /// what [`crate::verification::VerificationDue::is_at_the_end`] says about
+    /// the `verification_due` that started it. Read from the log so a resumed check card answers
     /// the same way as a run that never paused.
     fn verification_was_completion_run(&self, session_id: &str, task_id: &str) -> Result<bool> {
         let events = self
             .session_store
             .read_verification_events(session_id, &[])?;
-        let mut due_named_checks = false;
+        let mut state = crate::verification::VerificationState::default();
         let mut completion = false;
         for event in &events {
-            match event {
-                VerificationEvent::Due { checks, .. } => due_named_checks = !checks.is_empty(),
-                VerificationEvent::Started {
-                    task_id: started, ..
-                } if started == task_id => completion = due_named_checks,
-                _ => {}
+            state.apply(event);
+            if matches!(event, VerificationEvent::Started { task_id: started, .. } if started == task_id)
+            {
+                completion = state.due.as_ref().is_some_and(|due| due.is_at_the_end());
             }
         }
         Ok(completion)
@@ -3473,7 +3476,7 @@ fn plan_deferring_step<'a>(
 /// The in-progress primary step's build check (spec 109 D10), its directory in
 /// `CheckId` form; `None` when the step has none or its directory leaves the
 /// repository. The caller passes only an approved plan, as for D4's checks.
-fn plan_current_step_build(repository_root: &Path, plan: &TaskPlan) -> Option<CheckId> {
+pub(super) fn plan_current_step_build(repository_root: &Path, plan: &TaskPlan) -> Option<CheckId> {
     let planned = plan
         .steps
         .iter()

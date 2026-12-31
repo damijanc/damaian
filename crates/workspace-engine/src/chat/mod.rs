@@ -143,6 +143,7 @@ pub use code_memory_view::{
 mod command_resume;
 mod context_review;
 mod dispatch;
+mod end_checks;
 use dispatch::*;
 mod conversation_compaction;
 mod fallback_budget;

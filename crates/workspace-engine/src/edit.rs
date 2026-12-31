@@ -1651,6 +1651,10 @@ impl EditOrchestrator {
                 automatic,
             },
         )?;
+        // The checks run once, when the model says that the task is done.
+        if automatic {
+            return Ok(());
+        }
         self.record_verification_due_if_settled(patch, task_id)
     }
 

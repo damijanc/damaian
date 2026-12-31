@@ -8,7 +8,10 @@ require_approval_for_file_edits = false
 
 # Spec 128: with **Review after each patch** off, a change is written at once
 # and the same turn goes on. Three patches, one of them a second change of the
-# same file, and no review card.
+# same file, and no review card. The checks run once, after the last one.
+verify_after_apply = true
+check_decisions = [{ command = "cargo test", approved = true }]
+
 [[turn]]
 content = ""
 tool_calls = [
@@ -37,9 +40,14 @@ tool_calls = [
 [[turn]]
 content = "Uploads are tried five times now."
 
+# Damaian asks for the project's setup before the checks (spec 122).
+[[turn]]
+content = ""
+
 [assert]
-approval_required = false
+verification_outcome = "passed"
+verification_passed_commands = ["cargo test"]
+final_task_status = "complete"
 patch_applied = true
 tool_calls_at_least = 3
-model_calls_at_most = 4
-response_contains = ["five times"]
+model_calls_at_most = 5

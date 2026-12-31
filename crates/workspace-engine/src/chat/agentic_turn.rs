@@ -2850,6 +2850,15 @@ impl ChatOrchestrator {
                     // `complete` cannot be asserted by the model or reached with
                     // open plan work, a due verification or pending evidence.
                     StopReason::Answered => {
+                        // Spec 128: changes written without a review are
+                        // checked once, now.
+                        let unchecked_changes = self.prepare_checks_at_the_end(
+                            st.repository_root,
+                            &st.session,
+                            &st.task,
+                            model_adapter,
+                            sink,
+                        )?;
                         let settled = self
                             .completion_gate(st.repository_root)
                             .settle(&st.task, CompletionSettlement::Gate)?;
@@ -2885,18 +2894,18 @@ impl ChatOrchestrator {
                                 }
                             }
                         }
-                        if !needed_floor_checks.is_empty() {
-                            let paths = self
-                                .session_store
-                                .task_touched_paths(&st.session.id, &settled.task.id)?;
-                            self.session_store.append_verification_event(
+                        if !needed_floor_checks.is_empty()
+                            || (unchecked_changes
+                                && self.verifies_without_a_required_check(
+                                    st.repository_root,
+                                    &st.session,
+                                    &settled.task,
+                                )?)
+                        {
+                            self.record_checks_at_the_end_due(
                                 &st.session.id,
-                                &VerificationEvent::Due {
-                                    task_id: settled.task.id.clone(),
-                                    patch_id: String::new(),
-                                    paths,
-                                    checks: needed_floor_checks,
-                                },
+                                &settled.task.id,
+                                needed_floor_checks,
                             )?;
                             completion_verification = true;
                         }

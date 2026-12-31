@@ -361,7 +361,7 @@ impl ChatOrchestrator {
             &task,
             prompt,
             position,
-            &user_message.id,
+            Some(&user_message.id),
         );
 
         // Before context assembly, which can take a while on a large repository:

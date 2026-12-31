@@ -2895,7 +2895,11 @@ fn app_js_offers_rewind_only_for_the_turns_own_files() {
 
     let send = app_js_function("sendChatPrompt");
     assert!(
-        send.contains("sessionCheckpoints.find((entry) => entry.taskId === turnTaskId)"),
+        // A check or a repair that Damaian started has a checkpoint without a
+        // message, which is no way back to this one (spec 128).
+        send.contains(
+            "sessionCheckpoints.find((entry) => entry.taskId === turnTaskId && entry.userMessageId)"
+        ),
         "{send}"
     );
     assert!(

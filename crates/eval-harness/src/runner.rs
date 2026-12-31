@@ -1988,13 +1988,16 @@ fn drive(
     let mut verification = None;
     if scenario.verify_after_apply
         && let Ok(result) = &outcome
-        && result.patch_proposal.is_some()
+        && (result.patch_proposal.is_some() || result.check_batch.is_some())
     {
-        if let Some(patch) = result.patch_proposal.clone() {
-            apply_eval_patch(engine, &materialized.root, &patch.patch_id, scenario)?;
-        }
         let session_id = result.session.id.clone();
+        // Changes written without a review (spec 128) are checked in the turn
+        // itself, so it can end at the card for the checks.
         let mut current = None;
+        match result.patch_proposal.clone() {
+            Some(patch) => apply_eval_patch(engine, &materialized.root, &patch.patch_id, scenario)?,
+            None => current = Some(result.clone()),
+        }
         // Each card answered takes one pass, and since spec 109 D10 every
         // per-change verification in a Cargo fixture may ask for its build
         // check first, so a repair loop needs twice the passes it did.
