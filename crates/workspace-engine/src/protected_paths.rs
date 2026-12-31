@@ -982,6 +982,7 @@ mod tests {
         WorkspaceEngine::new(Config {
             data_dir: root.join(".damaian"),
             enable_index_watcher: false,
+            require_approval_for_file_edits: true,
             ..Config::default()
         })
     }
@@ -1011,6 +1012,7 @@ mod tests {
         let mut config = Config {
             data_dir: root.join(".damaian"),
             enable_index_watcher: false,
+            require_approval_for_file_edits: true,
             ..Config::default()
         };
         config.model_providers.push(native_provider());

@@ -410,7 +410,8 @@ pub use task_budget::{
     TaskBudgetPolicy, TaskBudgetReview, TaskBudgetReviewRow, TaskExecutionBudget,
 };
 pub use task_changes::{
-    ChangedLines, TaskChanges, TaskChangesUndone, TaskFileChange, TaskFileStatus, TaskUndo,
+    ChangedLines, SessionTaskChanges, TaskChanges, TaskChangesReviewed, TaskChangesUndone,
+    TaskFileChange, TaskFileReview, TaskFileStatus, TaskUndo,
 };
 pub use task_control::{
     BlockedStepChoice, PendingDecisionFacts, PendingDecisionKind, TaskAction, TaskActionInput,

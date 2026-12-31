@@ -80,6 +80,7 @@ impl Fixture {
         Config {
             data_dir: self.data_dir.clone(),
             enable_index_watcher: false,
+            require_approval_for_file_edits: true,
             ..Config::default()
         }
     }

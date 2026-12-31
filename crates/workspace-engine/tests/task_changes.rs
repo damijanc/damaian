@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use workspace_engine::{
-    CancelToken, ChangedLines, ChatTurnResult, Config, MockModelAdapter, ModelAdapter,
-    ModelRequest, ModelRun, SecretScanner, TaskChanges, TaskFileStatus, TaskUndo, ToolCall,
-    TurnProgress, TurnSink, WorkspaceEngine,
+    CancelToken, ChangedLines, ChatTurnResult, CommitCandidateSource, Config, MockModelAdapter,
+    ModelAdapter, ModelRequest, ModelRun, SecretScanner, TaskChanges, TaskFileStatus, TaskStatus,
+    TaskUndo, ToolCall, TurnProgress, TurnSink, VerificationEvent, WorkspaceEngine,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -169,6 +169,20 @@ impl Project {
             path,
             "tester",
         )
+    }
+
+    /// Which source the commit draft names for a file, and whether it is
+    /// selected.
+    fn commit_source(&self, result: &ChatTurnResult, path: &str) -> (CommitCandidateSource, bool) {
+        self.engine
+            .commit
+            .prepare(&self.repo, &result.session.id)
+            .unwrap()
+            .candidates
+            .into_iter()
+            .find(|candidate| candidate.path == path)
+            .map(|candidate| (candidate.source, candidate.selected_by_default))
+            .unwrap_or_else(|| panic!("{path} is not in the draft"))
     }
 
     fn assert_as_before(&self) {
@@ -457,6 +471,25 @@ fn a_new_request_is_another_task() {
     project.assert_as_before();
 }
 
+/// What comes after an undo is not the undone task's, whoever wrote it.
+#[test]
+fn an_undone_task_stays_undone_when_its_files_change_again() {
+    let project = Project::new("stays-undone");
+    let first = project.change(&[&[("src/a.rs", Some("fn b() {}\n"))]]);
+    project.undo(&first, None);
+    let second = project.change_in(
+        Some(&first.session.id),
+        "And now something else",
+        &[&[("src/a.rs", Some("fn c() {}\n"))]],
+    );
+
+    let changes = project.changes(&first);
+    assert!(changes.undone && changes.files.is_empty(), "{changes:?}");
+    assert_eq!(project.undo(&first, None), Default::default());
+    assert_eq!(project.read("src/a.rs").as_deref(), Some("fn c() {}\n"));
+    assert_eq!(paths(&project.changes(&second)), ["src/a.rs"]);
+}
+
 /// **Continue** after a crash sends the request again. With no plan there is
 /// nothing else that says it is the same work.
 #[test]
@@ -574,7 +607,8 @@ fn a_file_back_at_its_start_is_no_change() {
     assert!(changes.files.is_empty() && !changes.undone);
     // What the user writes there now is theirs.
     project.write("src/a.rs", "fn mine() {}\n");
-    assert_eq!(project.undo(&result, None).conflicted_files, ["src/a.rs"]);
+    assert!(project.changes(&result).files.is_empty());
+    assert_eq!(project.undo(&result, None), Default::default());
     assert_eq!(project.read("src/a.rs").as_deref(), Some("fn mine() {}\n"));
 }
 
@@ -773,4 +807,146 @@ fn an_unknown_task_is_an_error() {
             .is_err()
     );
     assert!(project.changes(&result).files.is_empty());
+}
+
+/// Requirement 15: one entry per task, whatever its number of patches, and
+/// nothing for a session in which the user reviews each patch.
+#[test]
+fn a_session_lists_its_tasks_with_the_newest_first() {
+    let project = Project::new("list");
+    let first = project.change(&[
+        &[("src/a.rs", Some("fn b() {}\n"))],
+        &[("src/one.rs", Some("fn one() {}\n"))],
+    ]);
+    let session = first.session.id.clone();
+    let second = project.change_in(
+        Some(&session),
+        "And now something else",
+        &[&[("src/two.rs", Some("fn two() {}\n"))]],
+    );
+
+    let store = &project.engine.checkpoint_store;
+    let tasks = store.session_task_changes(&project.repo, &session).unwrap();
+    assert_eq!(tasks.len(), 2, "{tasks:?}");
+    assert!(tasks[0].latest && !tasks[1].latest);
+    assert!(tasks[0].changes.task_ids.contains(&second.task.id));
+    assert_eq!(paths(&tasks[0].changes), ["src/two.rs"]);
+    assert_eq!(paths(&tasks[1].changes), ["src/a.rs", "src/one.rs"]);
+    // The patches have no lines of their own after a reload.
+    let shown = project
+        .engine
+        .edit_orchestrator
+        .session_patches(&session)
+        .unwrap();
+    assert!(shown.is_empty(), "{shown:?}");
+}
+
+#[test]
+fn a_task_that_waits_for_the_user_is_unfinished() {
+    let project = Project::new("unfinished");
+    let mut adapter = scripted(vec![
+        vec![patch(&[("src/a.rs", Some("fn b() {}\n"))])],
+        vec![command("printf 'made' > made.txt")],
+    ]);
+    let paused = project.send(None, "Change it", &mut adapter, &CancelToken::new());
+    assert!(paused.command_proposal.is_some());
+    let tasks = project
+        .engine
+        .checkpoint_store
+        .session_task_changes(&project.repo, &paused.session.id)
+        .unwrap();
+    assert!(tasks[0].unfinished && tasks[0].latest, "{tasks:?}");
+}
+
+/// The build check may ask before the verification has started. Its turn is
+/// part of the task all the same.
+#[test]
+fn checks_that_wait_for_the_user_belong_to_the_task() {
+    let project = Project::new("waiting-checks");
+    let result = project.change(&[&[("src/a.rs", Some("fn b() {}\n"))]]);
+    let store = &project.engine.session_store;
+    let session = &result.session.id;
+    store
+        .append_verification_event(
+            session,
+            &VerificationEvent::Due {
+                task_id: result.task.id.clone(),
+                patch_id: String::new(),
+                paths: vec!["src/a.rs".to_string()],
+                checks: Vec::new(),
+            },
+        )
+        .unwrap();
+    let checks = store.create_task(session, "Check", "mock", "mock").unwrap();
+    store
+        .update_task_status(&checks, TaskStatus::Validating, None)
+        .unwrap();
+    store
+        .update_task_status(&checks, TaskStatus::WaitingForApproval, None)
+        .unwrap();
+
+    let tasks = project
+        .engine
+        .checkpoint_store
+        .session_task_changes(&project.repo, session)
+        .unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert!(tasks[0].latest && tasks[0].unfinished, "{tasks:?}");
+}
+
+/// Requirement 19.
+#[test]
+fn the_commit_draft_says_what_nobody_has_looked_at() {
+    let project = Project::new("commit");
+    let mut adapter = scripted(vec![
+        vec![patch(&[
+            ("src/a.rs", Some("fn b() {}\n")),
+            ("src/new.rs", Some("fn new() {}\n")),
+        ])],
+        vec![command("printf 'made' > made.txt")],
+    ]);
+    let paused = project.send(None, "Change it", &mut adapter, &CancelToken::new());
+    let result = project.approve_command(&paused, &mut adapter);
+
+    let unseen = (CommitCandidateSource::ChangedByDamaian, true);
+    for path in ["src/a.rs", "src/new.rs", "made.txt"] {
+        assert_eq!(project.commit_source(&result, path), unseen, "{path}");
+    }
+    let draft = project.commit_source(&result, "src/draft.rs");
+    assert!(!draft.1, "the user's own work is not selected: {draft:?}");
+
+    project
+        .engine
+        .checkpoint_store
+        .mark_task_changes_reviewed(&project.repo, &result.session.id, &result.task.id)
+        .unwrap();
+    let seen = (CommitCandidateSource::AcceptedPatch, true);
+    for path in ["src/a.rs", "src/new.rs", "made.txt"] {
+        assert_eq!(project.commit_source(&result, path), seen, "{path}");
+    }
+
+    // What came after the review has not been looked at.
+    let later = project.change_in(
+        Some(&result.session.id),
+        "And now something else",
+        &[&[("src/a.rs", Some("fn c() {}\n"))]],
+    );
+    assert_eq!(project.commit_source(&later, "src/a.rs"), unseen);
+    assert_eq!(project.commit_source(&later, "src/new.rs"), seen);
+    // The user's own edit on top of it is not Damaian's.
+    project.write("src/a.rs", "fn mine() {}\n");
+    assert!(!project.commit_source(&later, "src/a.rs").1);
+}
+
+/// An undo leaves the user's own uncommitted work behind, and the draft must
+/// not offer it as a change of Damaian.
+#[test]
+fn an_undone_file_is_the_users_in_the_commit_draft() {
+    let project = Project::new("undone-commit");
+    let result = project.change(&[&[("src/draft.rs", Some("// changed\n"))]]);
+    assert!(project.commit_source(&result, "src/draft.rs").1);
+    project.undo(&result, None);
+    project.assert_as_before();
+    let source = project.commit_source(&result, "src/draft.rs");
+    assert_eq!(source, (CommitCandidateSource::Untracked, false));
 }

@@ -43,6 +43,7 @@ fn engine_for(repo: &Path) -> WorkspaceEngine {
     WorkspaceEngine::new(Config {
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
+        require_approval_for_file_edits: true,
         ..Config::default()
     })
 }
@@ -1349,6 +1350,7 @@ fn a_question_names_its_decision_and_card() {
     let mut config = Config {
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
+        require_approval_for_file_edits: true,
         ..Config::default()
     };
     config.model_providers.push(ModelProviderConfig {
@@ -1421,6 +1423,7 @@ fn a_round_limit_pause_names_its_decision_and_card() {
         data_dir: repo.join(".damaian"),
         agent_max_tool_rounds: 2,
         enable_index_watcher: false,
+        require_approval_for_file_edits: true,
         ..Config::default()
     });
     let read_only = "DAMAIAN_COMMAND_V1\nCOMMAND: ls src\nREASON: Look again.\nEND_COMMAND\n";

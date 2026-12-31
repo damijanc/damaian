@@ -49,6 +49,7 @@ fn engine_with(repo: &Path, change: impl FnOnce(&mut Config)) -> WorkspaceEngine
         enable_index_watcher: false,
         model_provider: "deepseek".to_string(),
         model_name: "deepseek-v4-flash".to_string(),
+        require_approval_for_file_edits: true,
         ..Config::default()
     };
     change(&mut config);

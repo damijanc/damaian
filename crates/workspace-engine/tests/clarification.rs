@@ -531,6 +531,7 @@ fn load_config(
     fs::write(&repository_config, repository).unwrap();
     let base = Config {
         data_dir,
+        require_approval_for_file_edits: true,
         ..Config::default()
     };
     let loaded = Config::load_scoped(
@@ -628,6 +629,7 @@ fn the_cap_round_trips_through_both_policy_texts() {
     );
     let config = Config {
         agent_max_questions_per_turn: 3,
+        require_approval_for_file_edits: true,
         ..Config::default()
     };
     assert!(
@@ -685,6 +687,7 @@ fn engine_for(repo: &Path, max_questions: u32) -> WorkspaceEngine {
         // Throwaway repository: a watcher would only cost FSEvents registration.
         enable_index_watcher: false,
         agent_max_questions_per_turn: max_questions,
+        require_approval_for_file_edits: true,
         ..Config::default()
     };
     config

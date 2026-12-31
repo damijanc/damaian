@@ -37,6 +37,7 @@ fn engine_with_shell(repo: &Path, shell: &str) -> WorkspaceEngine {
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
         shell: shell.to_string(),
+        require_approval_for_file_edits: true,
         ..Config::default()
     })
 }

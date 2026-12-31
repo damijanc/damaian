@@ -57,6 +57,7 @@ fn test_config(repo: &Path) -> Config {
     Config {
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
+        require_approval_for_file_edits: true,
         ..Config::default()
     }
 }

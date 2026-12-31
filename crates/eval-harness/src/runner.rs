@@ -900,6 +900,8 @@ pub fn live_config_for_mode(
 pub fn profile_config(data_dir: &Path, provider: &str, model: &str) -> Result<Config> {
     let mut config = Config {
         data_dir: data_dir.to_path_buf(),
+        // As in `base_config`: the harness decides on every patch.
+        require_approval_for_file_edits: true,
         ..Config::default()
     };
     config.model_provider = provider.to_string();
@@ -993,6 +995,8 @@ pub fn capability_set(config: &Config, mode: CapabilityMode) -> CapabilitySet {
 pub fn live_config(data_dir: &Path, provider: &str, model: &str) -> Config {
     let mut config = Config {
         data_dir: data_dir.to_path_buf(),
+        // As in `base_config`: the harness decides on every patch.
+        require_approval_for_file_edits: true,
         ..Config::default()
     };
     config.model_provider = provider.to_string();
@@ -1104,6 +1108,9 @@ fn base_config(materialized: &Materialized) -> Config {
         // index, so a watcher buys no freshness here and costs seconds of
         // FSEvents registration per scenario.
         enable_index_watcher: false,
+        // The harness decides on every patch, and a scenario scripts one
+        // answer for each. One about writing at once turns this off.
+        require_approval_for_file_edits: true,
         ..Config::default()
     }
 }

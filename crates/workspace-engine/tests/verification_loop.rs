@@ -714,6 +714,7 @@ impl Monorepo {
             data_dir: self.data_dir.clone(),
             enable_index_watcher: false,
             shell: "/usr/bin/true".to_string(),
+            require_approval_for_file_edits: true,
             ..Config::default()
         }
     }
@@ -983,6 +984,7 @@ fn a_member_change_runs_only_the_members_check_per_change() {
             "cargo test".to_string(),
             "cd crates/engine && cargo check --tests".to_string(),
         ],
+        require_approval_for_file_edits: true,
         ..Config::default()
     });
     let (session, task) = applied_change(
@@ -1032,6 +1034,7 @@ fn a_member_change_takes_no_baseline_before_it_applies() {
         enable_index_watcher: false,
         shell: "/usr/bin/true".to_string(),
         command_allowlist: vec!["cargo test".to_string()],
+        require_approval_for_file_edits: true,
         ..Config::default()
     });
     write(
@@ -1069,6 +1072,7 @@ fn a_root_owned_change_still_runs_the_root_check_per_change() {
         enable_index_watcher: false,
         shell: "/usr/bin/true".to_string(),
         command_allowlist: vec!["cargo test".to_string(), "cargo check --tests".to_string()],
+        require_approval_for_file_edits: true,
         ..Config::default()
     });
     let (session, task) = applied_change(
@@ -1357,6 +1361,7 @@ fn a_repository_with_no_detected_checks_says_so() {
     let engine = without_setup_step(Config {
         data_dir: data_dir.clone(),
         enable_index_watcher: false,
+        require_approval_for_file_edits: true,
         ..Config::default()
     });
     let map = engine.repository_map(&root).unwrap().0;
@@ -1394,6 +1399,7 @@ fn edit_engine(root: &std::path::Path, data_dir: &std::path::Path) -> WorkspaceE
         data_dir: data_dir.to_path_buf(),
         enable_index_watcher: false,
         shell: "/usr/bin/true".to_string(),
+        require_approval_for_file_edits: true,
         ..Config::default()
     })
 }
@@ -1862,6 +1868,7 @@ fn verify_engine_with_retry(
         command_allowlist: allow.iter().map(|entry| (*entry).to_string()).collect(),
         command_blocklist: block.iter().map(|entry| (*entry).to_string()).collect(),
         agent_tool_retry_limit: retry_limit,
+        require_approval_for_file_edits: true,
         ..Config::default()
     })
 }
@@ -2736,6 +2743,7 @@ fn require_approval_for_all_commands_puts_an_allowlisted_check_on_the_card() {
         shell: "/usr/bin/true".to_string(),
         command_allowlist: vec!["cargo test".to_string()],
         require_approval_for_all_commands: true,
+        require_approval_for_file_edits: true,
         ..Config::default()
     });
     let (session, _task) = applied_change(
@@ -3046,6 +3054,7 @@ fn an_after_check_hook_sees_the_verification_run() {
         command_allowlist: vec!["cargo test".to_string()],
         agent_tool_retry_limit: 0,
         hooks: vec![hook],
+        require_approval_for_file_edits: true,
         ..Config::default()
     });
     let (session, _task) = applied_change(
@@ -4562,6 +4571,7 @@ fn before_task_complete_fires_for_a_repair_answer_but_not_for_a_report() {
         command_allowlist: vec!["cargo test".to_string()],
         agent_tool_retry_limit: 0,
         hooks: vec![hook_for(&root)],
+        require_approval_for_file_edits: true,
         ..Config::default()
     });
     let (session, _task) = applied_change(
@@ -4584,6 +4594,7 @@ fn before_task_complete_fires_for_a_repair_answer_but_not_for_a_report() {
         command_allowlist: vec!["cargo test".to_string()],
         agent_tool_retry_limit: 1,
         hooks: vec![hook_for(&root)],
+        require_approval_for_file_edits: true,
         ..Config::default()
     });
     let (session, _task) = applied_change(
@@ -4614,6 +4625,7 @@ fn a_repair_turn_that_hits_the_round_budget_pauses_instead_of_failing() {
         command_allowlist: vec!["cargo test".to_string()],
         agent_tool_retry_limit: 2,
         agent_max_tool_rounds: 1,
+        require_approval_for_file_edits: true,
         ..Config::default()
     });
     let (session, _task) = applied_change(
@@ -4689,6 +4701,7 @@ fn a_repair_turn_pauses_for_context_review_and_resumes_as_a_repair() {
         command_allowlist: vec!["cargo test".to_string()],
         agent_tool_retry_limit: 2,
         pause_for_context_review: true,
+        require_approval_for_file_edits: true,
         ..Config::default()
     });
     let (session, _task) = applied_change(
@@ -7581,6 +7594,7 @@ fn mapped_fixture(
         data_dir: temp_dir(&format!("{name}-data")),
         enable_index_watcher: false,
         shell: "/usr/bin/true".to_string(),
+        require_approval_for_file_edits: true,
         ..Config::default()
     });
     let map = engine

@@ -3443,7 +3443,10 @@ fn source_kinds(policy: &EffectivePolicy, key: &str) -> Vec<SourceKind> {
 
 #[test]
 fn apply_overlay_scoped_reports_what_it_applied_alongside_what_it_refused() {
-    let mut config = Config::default();
+    let mut config = Config {
+        require_approval_for_file_edits: true,
+        ..Config::default()
+    };
     let outcome = config.apply_overlay_scoped(
         ConfigOverlay::parse(concat!(
             "restricted_patterns=secrets/**\n",
@@ -3709,7 +3712,7 @@ fn a_refused_request_is_shown_by_key_and_class_never_by_value() {
         file_edits.refused,
         [RefusedRequest {
             key: "require_approval_for_file_edits".into(),
-            label: "Ask before changing files".into(),
+            label: "Review after each patch".into(),
             class: "restrict_only".into(),
             by: RefusedBy::Repository,
         }]

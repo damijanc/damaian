@@ -17,7 +17,7 @@ use crate::diff::{FileDiff, diff_file};
 use crate::error::{ClientError, Result};
 use crate::hash::{repository_id_for_root, sha256};
 use crate::secret_scanner::SecretScanner;
-use crate::session::SessionStore;
+use crate::session::{SessionStore, Task, TaskStatus};
 use crate::visible_text::visible_line;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -26,6 +26,9 @@ use std::path::{Path, PathBuf};
 /// A larger file is listed without its lines: comparing it takes too long for
 /// something the user waits for.
 const MAX_COMPARED_BYTES: usize = 2_000_000;
+
+/// The most tasks of a session that are listed. Each has all its files read.
+const MAX_LISTED_TASKS: usize = 20;
 
 /// The most files that the note to the model names.
 const MAX_NAMED_FILES: usize = 30;
@@ -79,6 +82,27 @@ pub struct ChangedLines {
     pub removed: usize,
 }
 
+/// One task of a session that changed files without a review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTaskChanges {
+    #[serde(flatten)]
+    pub changes: TaskChanges,
+    /// The last turn did not end with the work done: it was stopped, failed,
+    /// waits for the user or still runs.
+    pub unfinished: bool,
+    /// Nothing came after it in the session.
+    pub latest: bool,
+}
+
+/// One file in the review of a task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskFileReview {
+    pub change: TaskFileChange,
+    /// Without credentials. `None` for a file that is not text or too large.
+    pub diff: Option<FileDiff>,
+}
+
 /// What **Undo** did. With a conflict it did nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -96,12 +120,23 @@ pub struct TaskChangesUndone {
     pub paths: Vec<String>,
 }
 
+/// The record that the user opened a task's review, with the hash of each file
+/// as it was shown, or an empty one for a deleted file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskChangesReviewed {
+    pub task_id: String,
+    pub hashes: BTreeMap<String, String>,
+}
+
 /// One path over the whole task.
 struct PathHistory {
     /// The state before the task, with the copy to go back to.
     before: CheckpointFile,
     /// What Damaian last left there: the hash, or `None` for no file.
     left: Option<String>,
+    /// `left` was recorded. After a crash it is not, and nothing is known.
+    left_known: bool,
     by_command: bool,
     changed_by_others: bool,
 }
@@ -111,6 +146,7 @@ impl PathHistory {
         Self {
             before: file.clone(),
             left: file.left_state().map(str::to_string),
+            left_known: file.expected_existed.is_some(),
             by_command: file.origin == CheckpointOrigin::Command || file.changed_by_command,
             changed_by_others: file.changed_by_others,
         }
@@ -130,6 +166,15 @@ impl PathHistory {
         self.changed_by_others |= next.changed_by_others || !is_known;
         self.by_command |= next.by_command;
         self.left = next.left;
+        self.left_known = next.left_known;
+    }
+
+    /// The task left the file as it was before, or it was undone. Whatever is
+    /// there now came later and is not the task's.
+    fn left_as_before(&self) -> bool {
+        self.left_known
+            && !self.changed_by_others
+            && self.left.as_deref() == self.before.captured_state()
     }
 }
 
@@ -143,6 +188,72 @@ struct TaskCheckpoints {
     undone: bool,
 }
 
+/// What the session's log and checkpoints say about all of its tasks.
+struct SessionHistory {
+    manifests: Vec<CheckpointManifest>,
+    tasks: Vec<Task>,
+    changed_files: HashSet<String>,
+    undone: Vec<TaskChangesUndone>,
+}
+
+impl SessionHistory {
+    /// The checkpoints of the task that these turns are.
+    fn task(&self, chain: &HashSet<String>) -> TaskCheckpoints {
+        let mut manifests: Vec<CheckpointManifest> = self
+            .manifests
+            .iter()
+            .filter(|manifest| {
+                manifest
+                    .task_id
+                    .as_ref()
+                    .is_some_and(|task| chain.contains(task))
+            })
+            .cloned()
+            .collect();
+        let task_ids: Vec<String> = self
+            .tasks
+            .iter()
+            .map(|task| task.id.clone())
+            .filter(|task| chain.contains(task))
+            .collect();
+        // Two checkpoints of one millisecond are in the order of their tasks.
+        manifests.sort_by_key(|manifest| {
+            let position = task_ids
+                .iter()
+                .position(|task| manifest.task_id.as_ref() == Some(task));
+            (manifest.created_at_ms, position)
+        });
+
+        let mut paths: BTreeMap<String, PathHistory> = BTreeMap::new();
+        for file in manifests.iter().flat_map(|manifest| &manifest.files) {
+            match paths.get_mut(&file.path) {
+                Some(history) => history.then(file),
+                None => {
+                    paths.insert(file.path.clone(), PathHistory::new(file));
+                }
+            }
+        }
+        let kept: HashSet<&str> = manifests
+            .iter()
+            .filter_map(|manifest| manifest.task_id.as_deref())
+            .collect();
+        let expired = self
+            .changed_files
+            .iter()
+            .any(|task| chain.contains(task) && !kept.contains(task.as_str()));
+        TaskCheckpoints {
+            expired,
+            undone: self
+                .undone
+                .iter()
+                .any(|event| chain.contains(&event.task_id)),
+            task_ids,
+            manifests,
+            paths,
+        }
+    }
+}
+
 impl CheckpointStore {
     /// What the task changed, up to now. `task_id` is any task of the chain.
     pub fn task_changes(
@@ -153,10 +264,98 @@ impl CheckpointStore {
     ) -> Result<TaskChanges> {
         let root = self.path_policy.canonical_root(&repository_root)?;
         let task = self.task_checkpoints(&root, session_id, task_id)?;
-        let store = ObjectStore::open(&self.config.data_dir, &repository_id_for_root(&root))?;
+        self.changes_of(&root, task)
+    }
+
+    /// The tasks of the session that changed files without a review, the
+    /// newest first. A session with the setting on has none.
+    pub fn session_task_changes(
+        &self,
+        repository_root: impl AsRef<Path>,
+        session_id: &str,
+    ) -> Result<Vec<SessionTaskChanges>> {
+        let root = self.path_policy.canonical_root(&repository_root)?;
+        let sessions = SessionStore::new(&self.config.data_dir);
+        let automatic = sessions.tasks_with_automatic_changes(session_id)?;
+        if automatic.is_empty() {
+            return Ok(Vec::new());
+        }
+        let history = self.session_history(&root, session_id)?;
+        sessions
+            .whole_tasks(session_id)?
+            .iter()
+            .enumerate()
+            .filter(|(_, chain)| !chain.is_disjoint(&automatic))
+            .take(MAX_LISTED_TASKS)
+            .map(|(age, chain)| {
+                let last = history.tasks.iter().rfind(|task| chain.contains(&task.id));
+                Ok(SessionTaskChanges {
+                    changes: self.changes_of(&root, history.task(chain))?,
+                    unfinished: last.is_none_or(|task| task.status != TaskStatus::Complete),
+                    latest: age == 0,
+                })
+            })
+            .collect()
+    }
+
+    /// Every file of the task against its state before it, to read.
+    pub fn review_task_changes(
+        &self,
+        repository_root: impl AsRef<Path>,
+        session_id: &str,
+        task_id: &str,
+        scanner: &SecretScanner,
+    ) -> Result<(TaskChanges, Vec<TaskFileReview>)> {
+        let mut changes = self.task_changes(&repository_root, session_id, task_id)?;
+        let files = std::mem::take(&mut changes.files)
+            .into_iter()
+            .map(|change| {
+                Ok(TaskFileReview {
+                    diff: self.task_file_diff(
+                        &repository_root,
+                        session_id,
+                        task_id,
+                        &change.path,
+                        scanner,
+                    )?,
+                    change,
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok((changes, files))
+    }
+
+    /// Records that the user has seen the task's changes as they are now.
+    pub fn mark_task_changes_reviewed(
+        &self,
+        repository_root: impl AsRef<Path>,
+        session_id: &str,
+        task_id: &str,
+    ) -> Result<()> {
+        let root = self.path_policy.canonical_root(&repository_root)?;
+        let task = self.task_checkpoints(&root, session_id, task_id)?;
+        let mut hashes = BTreeMap::new();
+        for path in task.paths.keys() {
+            let state = self.current_bytes(&root, path)?.as_deref().map(sha256);
+            hashes.insert(path.clone(), state.unwrap_or_default());
+        }
+        SessionStore::new(&self.config.data_dir).append_task_changes_reviewed(
+            session_id,
+            &TaskChangesReviewed {
+                task_id: task_id.to_string(),
+                hashes,
+            },
+        )
+    }
+
+    fn changes_of(&self, root: &Path, task: TaskCheckpoints) -> Result<TaskChanges> {
+        let store = ObjectStore::open(&self.config.data_dir, &repository_id_for_root(root))?;
         let mut files = Vec::new();
         for (path, history) in &task.paths {
-            let current = self.current_bytes(&root, path)?;
+            if history.left_as_before() {
+                continue;
+            }
+            let current = self.current_bytes(root, path)?;
             let state = current.as_deref().map(sha256);
             if state.as_deref() == history.before.captured_state() {
                 continue;
@@ -251,7 +450,7 @@ impl CheckpointStore {
         let mut undo = TaskUndo::default();
         let mut planned = Vec::new();
         for (path, history) in &task.paths {
-            if only_path.is_some_and(|only| only != path) {
+            if only_path.is_some_and(|only| only != path) || history.left_as_before() {
                 continue;
             }
             let state = self.current_bytes(&root, path)?.as_deref().map(sha256);
@@ -330,55 +529,18 @@ impl CheckpointStore {
     ) -> Result<TaskCheckpoints> {
         let sessions = SessionStore::new(&self.config.data_dir);
         let chain = sessions.task_with_continuations(session_id, task_id)?;
-        let mut manifests = self.list_checkpoints(&repository_id_for_root(root))?;
-        manifests.retain(|manifest| {
-            manifest.session_id == session_id
-                && manifest
-                    .task_id
-                    .as_ref()
-                    .is_some_and(|task| chain.contains(task))
-        });
-        let task_ids: Vec<String> = sessions
-            .read_tasks(session_id)?
-            .into_iter()
-            .map(|task| task.id)
-            .filter(|task| chain.contains(task))
-            .collect();
-        // Two checkpoints of one millisecond are in the order of their tasks.
-        manifests.sort_by_key(|manifest| {
-            let position = task_ids
-                .iter()
-                .position(|task| manifest.task_id.as_ref() == Some(task));
-            (manifest.created_at_ms, position)
-        });
+        Ok(self.session_history(root, session_id)?.task(&chain))
+    }
 
-        let mut paths: BTreeMap<String, PathHistory> = BTreeMap::new();
-        for file in manifests.iter().flat_map(|manifest| &manifest.files) {
-            match paths.get_mut(&file.path) {
-                Some(history) => history.then(file),
-                None => {
-                    paths.insert(file.path.clone(), PathHistory::new(file));
-                }
-            }
-        }
-        let kept: HashSet<&str> = manifests
-            .iter()
-            .filter_map(|manifest| manifest.task_id.as_deref())
-            .collect();
-        let expired = sessions
-            .tasks_that_changed_files(session_id)?
-            .iter()
-            .any(|task| chain.contains(task) && !kept.contains(task.as_str()));
-        let undone = sessions
-            .read_task_changes_undone(session_id)?
-            .iter()
-            .any(|event| chain.contains(&event.task_id));
-        Ok(TaskCheckpoints {
-            task_ids,
+    fn session_history(&self, root: &Path, session_id: &str) -> Result<SessionHistory> {
+        let sessions = SessionStore::new(&self.config.data_dir);
+        let mut manifests = self.list_checkpoints(&repository_id_for_root(root))?;
+        manifests.retain(|manifest| manifest.session_id == session_id);
+        Ok(SessionHistory {
             manifests,
-            paths,
-            expired,
-            undone,
+            tasks: sessions.read_tasks(session_id)?,
+            changed_files: sessions.tasks_that_changed_files(session_id)?,
+            undone: sessions.read_task_changes_undone(session_id)?,
         })
     }
 

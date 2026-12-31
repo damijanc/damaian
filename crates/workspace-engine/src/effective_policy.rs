@@ -165,7 +165,7 @@ pub fn rule_label(key: &str) -> Option<String> {
         "web_domain_allowlist" => "Hosts Damaian may read pages from",
         "command_blocklist" => "Commands that are always blocked",
         "secret_patterns" => "Extra patterns redacted as secrets",
-        "require_approval_for_file_edits" => "Ask before changing files",
+        "require_approval_for_file_edits" => "Review after each patch",
         "require_approval_for_risky_commands" => "Ask before test, build and lint commands",
         "require_approval_for_all_commands" => "Ask before every command",
         "allow_file_edits" => "File changes allowed",

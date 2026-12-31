@@ -80,6 +80,7 @@ fn engine_with_data_dir(
         // can state its window directly in tokens.
         conversation_window_share: 10_000,
         enable_index_watcher: false,
+        require_approval_for_file_edits: true,
         ..Config::default()
     };
     config
@@ -1772,6 +1773,7 @@ fn default_limit_engine(data_dir: &Path, context_window: Option<u32>) -> Workspa
         command_allowlist: vec!["./check".to_string()],
         conversation_window_share: 10_000,
         enable_index_watcher: false,
+        require_approval_for_file_edits: true,
         ..Config::default()
     };
     config

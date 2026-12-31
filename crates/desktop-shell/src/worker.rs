@@ -1877,6 +1877,31 @@ mod tests {
         );
     }
 
+    /// Spec 128 requirement 20: a worker writes at once like any session, and
+    /// its project can hold it to a review of each patch.
+    #[test]
+    fn a_worker_follows_review_after_each_patch() {
+        let data_dir = scratch("review");
+        let repo = data_dir.join("repo");
+        fs::create_dir_all(repo.join(".damaian")).unwrap();
+        fs::create_dir_all(data_dir.join("config")).unwrap();
+        let user = data_dir.join("config").join("user.conf");
+        let asks = || {
+            let (config, _) = load_worker_config(&data_dir, Some(&repo)).unwrap();
+            config.require_approval_for_file_edits
+        };
+        assert!(!asks());
+        fs::write(&user, "require_approval_for_file_edits=true\n").unwrap();
+        assert!(asks());
+        fs::write(&user, "require_approval_for_file_edits=false\n").unwrap();
+        fs::write(
+            repo.join(".damaian/config.conf"),
+            "require_approval_for_file_edits=true\n",
+        )
+        .unwrap();
+        assert!(asks());
+    }
+
     #[test]
     fn the_socket_is_0600_in_a_0700_directory() {
         let data_dir = scratch("mode");

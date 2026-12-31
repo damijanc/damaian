@@ -3,7 +3,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 use workspace_engine::{MemoryCategory, MemoryProposal, MemoryScope, ProposalOrigin, SessionStore};
 
-fn isolated_data_dir() -> &'static Path {
+pub(super) fn isolated_data_dir() -> &'static Path {
     static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
     DATA_DIR.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!(
@@ -19,7 +19,7 @@ fn isolated_data_dir() -> &'static Path {
     })
 }
 
-fn repo_fixture(name: &str) -> PathBuf {
+pub(super) fn repo_fixture(name: &str) -> PathBuf {
     let repo = std::env::temp_dir().join(format!(
         "damaian-memory-route-{name}-{}",
         SystemTime::now()
@@ -55,7 +55,7 @@ fn repo_fixture(name: &str) -> PathBuf {
     repo
 }
 
-fn serve() -> (u16, String) {
+pub(super) fn serve() -> (u16, String) {
     let options = ShellOptions::new(0, None);
     let token = options.api_token.clone();
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -86,7 +86,7 @@ fn encode(value: &str) -> String {
         .collect()
 }
 
-fn post(port: u16, token: &str, path: &str, fields: &[(&str, &str)]) -> String {
+pub(super) fn post(port: u16, token: &str, path: &str, fields: &[(&str, &str)]) -> String {
     let body = fields
         .iter()
         .map(|(key, value)| format!("{key}={}", encode(value)))
@@ -107,7 +107,7 @@ fn post(port: u16, token: &str, path: &str, fields: &[(&str, &str)]) -> String {
     response
 }
 
-fn get(port: u16, token: &str, path: &str) -> String {
+pub(super) fn get(port: u16, token: &str, path: &str) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
         .write_all(
@@ -122,7 +122,7 @@ fn get(port: u16, token: &str, path: &str) -> String {
     response
 }
 
-fn body_json(response: &str) -> serde_json::Value {
+pub(super) fn body_json(response: &str) -> serde_json::Value {
     let body = response
         .split_once("\r\n\r\n")
         .map(|(_, b)| b)

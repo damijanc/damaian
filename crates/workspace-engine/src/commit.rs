@@ -64,6 +64,9 @@ pub const GIT_COMMIT_HOOKS: [&str; 4] = [
 pub enum CommitCandidateSource {
     /// Damaian applied it and the file is still exactly as Damaian left it.
     AcceptedPatch,
+    /// Damaian wrote it by itself, and the user has not opened the review of
+    /// it yet (spec 128). The file is still exactly as Damaian left it.
+    ChangedByDamaian,
     /// Damaian applied it, then the file was edited by hand or another tool.
     AcceptedThenEdited,
     /// An approved command changed it (from the session's checkpoint).
@@ -85,12 +88,13 @@ pub enum CommitCandidateSource {
 impl CommitCandidateSource {
     /// Whether this source is part of the commit's candidate set by default.
     fn selected_by_default(self) -> bool {
-        matches!(self, Self::AcceptedPatch)
+        matches!(self, Self::AcceptedPatch | Self::ChangedByDamaian)
     }
 
     fn label(self) -> &'static str {
         match self {
             Self::AcceptedPatch => "Accepted change",
+            Self::ChangedByDamaian => "Changed by Damaian",
             Self::AcceptedThenEdited => {
                 "Damaian changed this file, then it was edited by hand — not selected"
             }
@@ -1394,19 +1398,28 @@ impl CommitEngine {
             return Ok(Vec::new());
         }
         let mut pending = BTreeMap::<String, PendingAcceptance>::new();
+        // Taken back and not changed again: what is there now is the user's.
+        let mut undone = BTreeSet::new();
+        let mut reviewed = BTreeMap::new();
         for event in self.session_store.read_change_timeline(session_id)? {
             match event {
                 ChangeEvent::Applied {
                     paths,
                     applied_hashes,
                     accepted_hunks,
+                    automatic,
                 } => {
                     for path in paths {
+                        undone.remove(&path);
+                        let unseen = pending.get(&path).is_some_and(|before| before.automatic);
                         pending.insert(
                             path.clone(),
                             PendingAcceptance {
                                 applied_hash: applied_hashes.get(&path).cloned(),
                                 hunks: accepted_hunks.get(&path).cloned().unwrap_or_default(),
+                                // An accepted patch on top of a change that
+                                // nobody saw does not show that change.
+                                automatic: automatic || unseen,
                             },
                         );
                     }
@@ -1414,6 +1427,13 @@ impl CommitEngine {
                 ChangeEvent::Committed { paths } => {
                     for path in paths {
                         pending.remove(&path);
+                    }
+                }
+                ChangeEvent::Reviewed { hashes } => reviewed.extend(hashes),
+                ChangeEvent::Undone { paths } => {
+                    for path in paths {
+                        pending.remove(&path);
+                        undone.insert(path);
                     }
                 }
             }
@@ -1424,7 +1444,7 @@ impl CommitEngine {
         for change in changes {
             let path = change.path.clone();
             let acceptance = pending.get(&path);
-            let checkpoint_entry = checkpoint.get(&path);
+            let checkpoint_entry = checkpoint.get(&path).filter(|_| !undone.contains(&path));
             let metadata = fs::symlink_metadata(root.join(&path)).ok();
             if metadata.as_ref().is_some_and(|meta| meta.is_dir()) {
                 candidates.push(CommitCandidate {
@@ -1499,6 +1519,17 @@ impl CommitEngine {
             };
             let source = if change.conflicted {
                 CommitCandidateSource::Conflict
+            } else if checkpoint_entry.is_some_and(|entry| {
+                acceptance.map_or(entry.unreviewed_task, |own| own.automatic)
+                    && entry.file.is_damaians_work(content_sha256.as_deref())
+            }) {
+                if reviewed.get(&path).map(String::as_str)
+                    == Some(content_sha256.as_deref().unwrap_or_default())
+                {
+                    CommitCandidateSource::AcceptedPatch
+                } else {
+                    CommitCandidateSource::ChangedByDamaian
+                }
             } else if let Some(acceptance) = acceptance {
                 let recorded = acceptance.applied_hash.as_deref();
                 let matches = match recorded {
@@ -1510,7 +1541,7 @@ impl CommitEngine {
                     // to what the checkpoint says Damaian last left.
                     None => {
                         checkpoint_entry
-                            .and_then(|entry| entry.expected_hash.as_deref())
+                            .and_then(|entry| entry.file.expected_hash.as_deref())
                             .is_some_and(|hash| content_sha256.as_deref() == Some(hash))
                             || (blob.is_none() && acceptance.hunks.is_empty())
                     }
@@ -1521,10 +1552,10 @@ impl CommitEngine {
                     CommitCandidateSource::AcceptedThenEdited
                 }
             } else if let Some(entry) = checkpoint_entry {
-                match entry.origin {
+                match entry.file.origin {
                     CheckpointOrigin::Command => CommitCandidateSource::CommandEffect,
                     CheckpointOrigin::Patch => {
-                        if content_sha256.as_deref() == entry.expected_hash.as_deref() {
+                        if content_sha256.as_deref() == entry.file.expected_hash.as_deref() {
                             CommitCandidateSource::AcceptedPatch
                         } else {
                             CommitCandidateSource::DamaianChange
@@ -1642,7 +1673,10 @@ impl CommitEngine {
         &self,
         root: &Path,
         session_id: &str,
-    ) -> Result<BTreeMap<String, crate::checkpoint::CheckpointFile>> {
+    ) -> Result<BTreeMap<String, CheckpointEntry>> {
+        let unreviewed = self
+            .session_store
+            .tasks_changed_without_review(session_id)?;
         let repository_id = repository_id_for_root(root);
         let manifests = self.checkpoint_store.list_checkpoints(&repository_id)?;
         let mut paths = BTreeMap::new();
@@ -1650,8 +1684,14 @@ impl CommitEngine {
             if manifest.session_id != session_id {
                 continue;
             }
+            let unreviewed_task = manifest
+                .task_id
+                .is_some_and(|task| unreviewed.contains(&task));
             for file in manifest.files {
-                paths.entry(file.path.clone()).or_insert(file);
+                paths.entry(file.path.clone()).or_insert(CheckpointEntry {
+                    file,
+                    unreviewed_task,
+                });
             }
         }
         Ok(paths)
@@ -2484,6 +2524,16 @@ impl CommitEngine {
 struct PendingAcceptance {
     applied_hash: Option<String>,
     hunks: Vec<String>,
+    /// Damaian wrote it, or an earlier uncommitted change of it, by itself.
+    automatic: bool,
+}
+
+/// What the newest checkpoint of the session says about a path.
+struct CheckpointEntry {
+    file: crate::checkpoint::CheckpointFile,
+    /// Its task wrote changes without a review, so the files that a command of
+    /// the task changed belong to it too.
+    unreviewed_task: bool,
 }
 
 /// A rename carries a source deletion; a copy does not, because its source

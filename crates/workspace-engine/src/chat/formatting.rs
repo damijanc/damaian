@@ -129,6 +129,7 @@ pub(super) fn agent_patch_proposal(patch: &ProposedPatch) -> AgentPatchProposal 
         summary: patch.summary.clone(),
         files: patch.files.clone(),
         repair_scope: patch.repair_scope.clone(),
+        review_reason: None,
     }
 }
 

@@ -126,6 +126,7 @@ fn policy() -> PathPolicy {
 fn policy_allowing(root: &Path) -> PathPolicy {
     PathPolicy::new(&Config {
         allowed_roots: vec![root.to_path_buf()],
+        require_approval_for_file_edits: true,
         ..Config::default()
     })
 }
@@ -455,6 +456,7 @@ fn a_file_inside_a_restricted_directory_is_absent_from_status_and_diff() {
         scanner,
         PathPolicy::new(&Config {
             restricted_patterns: vec!["config/private".to_string()],
+            require_approval_for_file_edits: true,
             ..Config::default()
         }),
         GitReadCaps::from_config(&Config::default()),
@@ -782,6 +784,7 @@ impl Fixture {
         let mut config = Config {
             data_dir: data.clone(),
             enable_index_watcher: false,
+            require_approval_for_file_edits: true,
             ..Config::default()
         };
         config.model_providers.push(native_tool_provider());

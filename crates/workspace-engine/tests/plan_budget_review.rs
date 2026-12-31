@@ -40,6 +40,7 @@ fn engine_for(repo: &Path, adjust: impl FnOnce(&mut Config)) -> WorkspaceEngine 
     let mut config = Config {
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
+        require_approval_for_file_edits: true,
         ..Config::default()
     };
     adjust(&mut config);

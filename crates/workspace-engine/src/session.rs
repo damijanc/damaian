@@ -20,7 +20,7 @@ use crate::protected_paths::{
 };
 use crate::secret_scanner::SecretScanner;
 use crate::task_budget::TaskExecutionBudget;
-use crate::task_changes::TaskChangesUndone;
+use crate::task_changes::{TaskChangesReviewed, TaskChangesUndone};
 use crate::verification::CheckId;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -572,9 +572,16 @@ pub struct PatchEvents {
     events: Vec<PatchEvent>,
     /// The patches a task of the session is still waiting on.
     pending: BTreeSet<String>,
+    /// What the user reads above a review they did not choose, by patch.
+    review_reasons: BTreeMap<String, String>,
 }
 
 impl PatchEvents {
+    /// Why the patch waits although changes are written at once (spec 128).
+    pub fn review_reason(&self, patch_id: &str) -> Option<&str> {
+        self.review_reasons.get(patch_id).map(String::as_str)
+    }
+
     /// Every patch with at least one event, as `(patch id, task id)`, in the
     /// order of each one's first event.
     pub fn patches(&self) -> Vec<(&str, &str)> {
@@ -584,6 +591,15 @@ impl PatchEvents {
             .filter(|event| seen.insert(event.patch_id()))
             .map(|event| (event.patch_id(), event.task_id()))
             .collect()
+    }
+
+    /// Whether Damaian wrote the patch by itself. The task's one line stands
+    /// for it then, so it has no line of its own (spec 128).
+    pub(crate) fn is_automatic(&self, patch_id: &str) -> bool {
+        self.events.iter().any(|event| {
+            matches!(event, PatchEvent::Decided(decision)
+                if decision.patch_id == patch_id && decision.automatic)
+        })
     }
 
     /// The state of each file of one patch. A file's last event wins.
@@ -671,8 +687,17 @@ pub enum ChangeEvent {
         paths: Vec<String>,
         applied_hashes: BTreeMap<String, String>,
         accepted_hunks: BTreeMap<String, Vec<String>>,
+        automatic: bool,
     },
     Committed {
+        paths: Vec<String>,
+    },
+    /// The user saw these files in the review of a task, with this content.
+    Reviewed {
+        hashes: BTreeMap<String, String>,
+    },
+    /// The user took Damaian's changes to these files back.
+    Undone {
         paths: Vec<String>,
     },
 }
@@ -4666,6 +4691,42 @@ impl SessionStore {
             .collect())
     }
 
+    /// The tasks of the session in which Damaian wrote a patch by itself.
+    pub(crate) fn tasks_with_automatic_changes(&self, session_id: &str) -> Result<HashSet<String>> {
+        Ok(self
+            .read_all_patch_file_decisions(session_id)?
+            .into_iter()
+            .filter(|decision| decision.applied && decision.automatic)
+            .map(|decision| decision.task_id)
+            .collect())
+    }
+
+    /// All turns of the tasks in which Damaian wrote a patch by itself.
+    pub(crate) fn tasks_changed_without_review(&self, session_id: &str) -> Result<HashSet<String>> {
+        let automatic = self.tasks_with_automatic_changes(session_id)?;
+        if automatic.is_empty() {
+            return Ok(automatic);
+        }
+        Ok(self
+            .whole_tasks(session_id)?
+            .into_iter()
+            .filter(|chain| !chain.is_disjoint(&automatic))
+            .flatten()
+            .collect())
+    }
+
+    /// Records that the user has opened the review of a task's changes.
+    pub(crate) fn append_task_changes_reviewed(
+        &self,
+        session_id: &str,
+        event: &TaskChangesReviewed,
+    ) -> Result<()> {
+        let payload = serde_json::to_string(event).map_err(|error| {
+            crate::error::ClientError::Io(format!("task review serialization: {error}"))
+        })?;
+        self.append_session_event(session_id, "task_changes_reviewed", &payload)
+    }
+
     /// Every event of the session that decided something about a patch, and
     /// the patches a task still waits on.
     pub fn read_patch_events(&self, session_id: &str) -> Result<PatchEvents> {
@@ -4676,8 +4737,16 @@ impl SessionStore {
         // Each task's newest status event decides what it waits on, as in
         // `pending_approval_for`: one without a link clears an earlier one.
         let mut waiting: BTreeMap<String, Option<String>> = BTreeMap::new();
+        let mut review_reasons = BTreeMap::new();
         for event in active_events(&content) {
             match event.event_type.as_str() {
+                "patch_needs_review" => {
+                    if let (Some(patch), Some(reason)) =
+                        (event.text("patchId"), event.text("reason"))
+                    {
+                        review_reasons.insert(patch, reason);
+                    }
+                }
                 "patch_file_decided" => {
                     events.extend(serde_json::from_value(event.payload).map(PatchEvent::Decided));
                 }
@@ -4710,7 +4779,18 @@ impl SessionStore {
         Ok(PatchEvents {
             events,
             pending: waiting.into_values().flatten().collect(),
+            review_reasons,
         })
+    }
+
+    pub(crate) fn append_patch_needs_review(
+        &self,
+        session_id: &str,
+        patch_id: &str,
+        reason: &str,
+    ) -> Result<()> {
+        let payload = serde_json::json!({ "patchId": patch_id, "reason": reason }).to_string();
+        self.append_session_event(session_id, "patch_needs_review", &payload)
     }
 
     /// Records the line a reloaded conversation shows for `task_id` instead of
@@ -5276,9 +5356,21 @@ impl SessionStore {
                             paths: decision.paths,
                             applied_hashes: decision.applied_hashes,
                             accepted_hunks: decision.accepted_hunks,
+                            automatic: decision.automatic,
                         });
                     }
                 }
+                "task_changes_reviewed" => timeline.extend(
+                    serde_json::from_value::<TaskChangesReviewed>(event.payload).map(|event| {
+                        ChangeEvent::Reviewed {
+                            hashes: event.hashes,
+                        }
+                    }),
+                ),
+                "task_changes_undone" => timeline.extend(
+                    serde_json::from_value::<TaskChangesUndone>(event.payload)
+                        .map(|event| ChangeEvent::Undone { paths: event.paths }),
+                ),
                 "commit_created" => {
                     let Ok(commit) =
                         serde_json::from_value::<CommitSessionEvent>(event.payload.clone())
@@ -5598,29 +5690,28 @@ impl SessionStore {
         session_id: &str,
         task_id: &str,
     ) -> Result<HashSet<String>> {
-        let mut chain = self.task_continuation_chain(session_id, task_id)?;
-        let replaced = self.superseded_task_ids(session_id)?;
-        if replaced.is_empty() {
-            return Ok(chain);
-        }
+        let events = self.task_lineage_events(session_id, task_id)?;
+        let sent_again = sent_again(
+            &self.read_tasks(session_id)?,
+            &self.superseded_task_ids(session_id)?,
+        );
+        Ok(chain_with_continuations(&events, &sent_again, task_id))
+    }
+
+    /// The session's tasks as the user sees them: each with all turns that
+    /// belong to it, the newest first (spec 128).
+    pub(crate) fn whole_tasks(&self, session_id: &str) -> Result<Vec<HashSet<String>>> {
+        let content = fs::read_to_string(self.session_log_path(session_id)).unwrap_or_default();
+        let events = active_events(&content);
         let tasks = self.read_tasks(session_id)?;
-        let sent_again: Vec<(&str, &str)> = tasks
-            .windows(2)
-            .filter(|pair| {
-                replaced.contains(&pair[0].id) && pair[0].user_prompt == pair[1].user_prompt
-            })
-            .map(|pair| (pair[0].id.as_str(), pair[1].id.as_str()))
-            .collect();
-        while let Some(missing) = sent_again.iter().find_map(|(first, second)| {
-            match (chain.contains(*first), chain.contains(*second)) {
-                (true, false) => Some(*second),
-                (false, true) => Some(*first),
-                _ => None,
+        let sent_again = sent_again(&tasks, &self.superseded_task_ids(session_id)?);
+        let mut whole: Vec<HashSet<String>> = Vec::new();
+        for task in tasks.iter().rev() {
+            if !whole.iter().any(|chain| chain.contains(&task.id)) {
+                whole.push(chain_with_continuations(&events, &sent_again, &task.id));
             }
-        }) {
-            chain.extend(self.task_continuation_chain(session_id, missing)?);
         }
-        Ok(chain)
+        Ok(whole)
     }
 
     /// The active events of a session, after confirming the task exists in it.
@@ -7320,6 +7411,33 @@ fn task_exists_in_events(events: &[SessionEvent], task_id: &str) -> bool {
 /// Membership in the same session is deliberately not an edge, so a new
 /// user-started task inherits nothing — neither protected paths nor another
 /// task's verification disposition.
+/// Each request that **Continue** sent again, as (replaced, new).
+fn sent_again(tasks: &[Task], replaced: &HashSet<String>) -> Vec<(String, String)> {
+    tasks
+        .windows(2)
+        .filter(|pair| replaced.contains(&pair[0].id) && pair[0].user_prompt == pair[1].user_prompt)
+        .map(|pair| (pair[0].id.clone(), pair[1].id.clone()))
+        .collect()
+}
+
+fn chain_with_continuations(
+    events: &[SessionEvent],
+    sent_again: &[(String, String)],
+    task_id: &str,
+) -> HashSet<String> {
+    let mut chain = continuation_chain(events, task_id);
+    while let Some(missing) = sent_again.iter().find_map(|(first, second)| {
+        match (chain.contains(first), chain.contains(second)) {
+            (true, false) => Some(second),
+            (false, true) => Some(first),
+            _ => None,
+        }
+    }) {
+        chain.extend(continuation_chain(events, missing));
+    }
+    chain
+}
+
 fn continuation_edges(
     events: &[SessionEvent],
 ) -> (HashMap<String, String>, HashMap<String, String>) {
@@ -7338,8 +7456,17 @@ fn continuation_edges(
             "verification_due" => {
                 pending_due = event.text("taskId");
             }
-            "verification_started" => {
-                if let Some(task) = event.text("taskId")
+            // Only a verification's own task is ever validating. Its build
+            // check may wait for the user before the verification starts.
+            "verification_started" | "task_status_updated" => {
+                let task = if event.event_type == "verification_started" {
+                    event.text("taskId")
+                } else {
+                    let task = event.payload.get("task").unwrap_or(&event.payload);
+                    let field = |name: &str| task.get(name)?.as_str().map(str::to_string);
+                    field("id").filter(|_| field("status").as_deref() == Some("validating"))
+                };
+                if let Some(task) = task
                     && let Some(due) = &pending_due
                     && due != &task
                 {

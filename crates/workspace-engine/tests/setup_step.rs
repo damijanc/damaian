@@ -432,6 +432,7 @@ impl Project {
             command_allowlist: vec!["npm".to_string()],
             model_provider: "scripted".to_string(),
             model_name: "scripted".to_string(),
+            require_approval_for_file_edits: true,
             ..Config::default()
         };
         config.model_providers.push(provider(native_tools));
@@ -1347,6 +1348,7 @@ fn without_a_setup_a_request_stays_as_it_was() {
             command_allowlist: vec!["npm".to_string()],
             model_provider: "scripted".to_string(),
             model_name: "scripted".to_string(),
+            require_approval_for_file_edits: true,
             ..Config::default()
         };
         config.model_providers.push(provider(true));

@@ -893,12 +893,66 @@ fn a_worker_crosses_the_preplan_round_budget_without_pausing() {
     assert_eq!(tasks[0].status, TaskStatus::Complete);
 }
 
+/// The project turns **Review after each patch** on for its workers.
+fn review_each_patch(repo: &Path) {
+    fs::create_dir_all(repo.join(".damaian")).unwrap();
+    fs::write(
+        repo.join(".damaian/config.conf"),
+        "require_approval_for_file_edits=true\n",
+    )
+    .unwrap();
+}
+
+/// Spec 128 requirement 20: by default a worker writes its changes at once in
+/// its own copy, and the shell shows and undoes them there.
+#[test]
+fn a_worker_writes_at_once_and_its_task_is_undone_in_its_copy() {
+    let repo = fixture("once");
+    let (host, session) = hosted(
+        &repo,
+        calls_then(
+            "propose_patch",
+            r#"{"summary":"Add a file","files":[{"path":"new.txt","content":"hello\n"}]}"#,
+            "Added.",
+        ),
+    );
+    assert_eq!(send(&host, message("Add a file."))["ok"], true);
+    settle(&host);
+    let approvals = payloads(&progress(&session), "approval");
+    assert!(
+        approvals.iter().all(|entry| entry["kind"] != "patch"),
+        "{approvals:?}"
+    );
+    assert_eq!(fs::read_to_string(repo.join("new.txt")).unwrap(), "hello\n");
+
+    let (port, token) = serve_for_test();
+    let encoded = percent_encode_for_test(&repo.to_string_lossy());
+    let response = get_for_test(
+        port,
+        &token,
+        &format!("/api/task-changes?repo={encoded}&session_id={session}"),
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(body["tasks"][0]["files"][0]["path"], "new.txt", "{body}");
+    let task = body["tasks"][0]["taskIds"][0].as_str().unwrap();
+    let response = post_form_for_test(
+        port,
+        &token,
+        "/api/task-undo",
+        &format!("repo={encoded}&session_id={session}&task_id={task}"),
+    );
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(!repo.join("new.txt").exists());
+}
+
 /// §5.6: a patch ends the turn; the worker stays alive and idle, and
 /// the shell's own `/api/apply-patch` applies it with the worktree as
 /// `repo`.
 #[test]
 fn a_patch_proposal_leaves_the_worker_idle_and_alive() {
     let repo = fixture("ptch");
+    review_each_patch(&repo);
     let (host, session) = hosted(
         &repo,
         calls_then(
@@ -993,6 +1047,7 @@ fn a_worker_message_with_a_notice_records_it_for_the_reload() {
 #[test]
 fn verify_runs_the_due_verification_in_the_worker() {
     let repo = fixture("vrfy");
+    review_each_patch(&repo);
     let (host, session) = hosted(
         &repo,
         calls_then(

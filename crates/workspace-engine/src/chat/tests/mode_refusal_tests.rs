@@ -53,6 +53,7 @@ fn test_config(repo: &Path) -> Config {
         // inspections still exercise the note; spec 96 raised the product
         // default, which `Config::default` is tested for separately.
         agent_tool_retry_limit: 2,
+        require_approval_for_file_edits: true,
         ..Config::default()
     };
     config.model_providers.push(native_provider());

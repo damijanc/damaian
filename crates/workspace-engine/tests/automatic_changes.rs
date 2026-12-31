@@ -385,6 +385,63 @@ fn a_patch_with_one_sensitive_file_waits_as_a_whole() {
     for (path, _) in files {
         assert!(!repo.join(path).exists(), "{path} was written");
     }
+    // The panel says it too, now and after a reload.
+    let proposal = result.patch_proposal.unwrap();
+    let events = engine
+        .session_store
+        .read_patch_events(&result.session.id)
+        .unwrap();
+    let kept = events.review_reason(&proposal.patch_id);
+    assert!(kept.is_some_and(|reason| reason.contains("is a CI workflow")));
+    assert_eq!(proposal.review_reason.as_deref(), kept);
+}
+
+/// The offer of a worker belongs to the first change of a task. Later it would
+/// hide the change that waits, and split the task over two copies.
+#[test]
+fn a_change_that_waits_after_written_ones_offers_no_worker() {
+    for written_first in [false, true] {
+        let repo = temp_repo("offer");
+        for args in [
+            &["init", "-q"][..],
+            &["add", "src"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-qm",
+                "start",
+            ],
+        ] {
+            let done = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(done.success());
+        }
+        let engine = engine_with(Config {
+            enable_worker_sessions: true,
+            ..config_for(&repo)
+        });
+        let waits = vec![patch(&[(".github/workflows/ci.yml", "on: push\n")])];
+        let mut rounds = vec![waits];
+        if written_first {
+            rounds.insert(0, vec![patch(&[("src/one.rs", "pub fn one() {}\n")])]);
+        }
+
+        let result = ask(&engine, &repo, &mut scripted(rounds));
+
+        assert!(result.patch_proposal.is_some(), "the workflow waits");
+        assert_eq!(repo.join("src/one.rs").exists(), written_first);
+        assert_eq!(
+            result.turn_presentation.worker_suggestion.is_some(),
+            !written_first
+        );
+    }
 }
 
 #[test]

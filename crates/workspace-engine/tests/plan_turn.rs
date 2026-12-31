@@ -48,6 +48,7 @@ fn engine_for(repo: &Path) -> WorkspaceEngine {
         data_dir: repo.join(".damaian"),
         // Throwaway repository: a watcher would only cost FSEvents registration.
         enable_index_watcher: false,
+        require_approval_for_file_edits: true,
         ..Config::default()
     })
 }
@@ -450,6 +451,7 @@ fn a_step_whose_command_failed_is_blocked_however_the_model_describes_it() {
         command_allowlist: vec!["./check".to_string()],
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
+        require_approval_for_file_edits: true,
         ..Config::default()
     });
     let mut adapter = scripted(vec![
@@ -501,6 +503,7 @@ fn a_second_complete_step_after_a_block_is_refused_and_starts_nothing() {
         command_allowlist: vec!["./check".to_string()],
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
+        require_approval_for_file_edits: true,
         ..Config::default()
     });
     let mut adapter = scripted(vec![
@@ -565,6 +568,7 @@ fn engine_with_a_check_that_passes_on_its_second_run(repo: &Path) -> WorkspaceEn
         command_allowlist: vec!["./check".to_string(), "ls src".to_string()],
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
+        require_approval_for_file_edits: true,
         ..Config::default()
     })
 }
@@ -744,6 +748,7 @@ fn a_search_that_matched_nothing_does_not_block_its_step() {
         command_allowlist: vec!["grep -rn nothing-matches src".to_string()],
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
+        require_approval_for_file_edits: true,
         ..Config::default()
     });
     let mut adapter = scripted(vec![
@@ -2081,6 +2086,7 @@ fn engine_with_a_command_that_fails_until_the_patch_lands(repo: &Path) -> Worksp
         command_allowlist: vec!["./check".to_string()],
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
+        require_approval_for_file_edits: true,
         ..Config::default()
     })
 }
@@ -2931,6 +2937,7 @@ fn a_plan_with_only_a_blocked_step_gets_no_reminder() {
         command_allowlist: vec!["./check".to_string()],
         data_dir: repo.join(".damaian"),
         enable_index_watcher: false,
+        require_approval_for_file_edits: true,
         ..Config::default()
     });
     let mut adapter = scripted(vec![
@@ -3663,6 +3670,7 @@ fn check_engine(repo: &Path, shell: &Path, allow: &[&str]) -> WorkspaceEngine {
         enable_index_watcher: false,
         shell: shell.to_string_lossy().to_string(),
         command_allowlist: allow.iter().map(|entry| (*entry).to_string()).collect(),
+        require_approval_for_file_edits: true,
         ..Config::default()
     })
 }
@@ -4296,6 +4304,7 @@ fn a_trivial_plan_check_does_not_replace_the_discovered_floor() {
         enable_index_watcher: false,
         shell: "/usr/bin/true".to_string(),
         command_blocklist: vec!["cargo test".to_string()],
+        require_approval_for_file_edits: true,
         ..Config::default()
     });
     let mut first = scripted(vec![
@@ -6092,6 +6101,7 @@ fn worker_check_engine(repo: &Path, shell: &Path, workers: bool) -> WorkspaceEng
         shell: shell.to_string_lossy().to_string(),
         command_allowlist: vec!["cargo test".to_string()],
         enable_worker_sessions: workers,
+        require_approval_for_file_edits: true,
         ..Config::default()
     })
 }
@@ -6359,6 +6369,7 @@ fn makefile_engine(repo: &Path, project_checks: &[&str]) -> WorkspaceEngine {
         enable_index_watcher: false,
         command_allowlist: vec!["make test".to_string()],
         project_checks_by_repository,
+        require_approval_for_file_edits: true,
         ..Config::default()
     })
 }

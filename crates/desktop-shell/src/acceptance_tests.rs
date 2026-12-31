@@ -290,7 +290,8 @@ fn script() -> MockModelAdapter {
 
 /// Small segments, so the run crosses an internal segment boundary (spec 103)
 /// without the user.
-const WORKER_CONFIG: &str = "agent_max_tool_rounds=4
+const WORKER_CONFIG: &str = "require_approval_for_file_edits=true
+agent_max_tool_rounds=4
 agent_max_exploration_rounds=24
 worker_task_budget_action_rounds=24
 worker_task_budget_exploration_rounds=24

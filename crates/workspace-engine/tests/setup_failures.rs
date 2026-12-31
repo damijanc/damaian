@@ -113,6 +113,7 @@ impl Project {
             command_allowlist: ["pnpm test src/price.test.ts", "composer lint"]
                 .map(str::to_string)
                 .to_vec(),
+            require_approval_for_file_edits: true,
             ..Config::default()
         };
         Self {

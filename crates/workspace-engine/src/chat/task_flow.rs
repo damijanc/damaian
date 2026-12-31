@@ -284,6 +284,15 @@ impl ChatOrchestrator {
         if already {
             return Ok(());
         }
+        // The first change was written here already (spec 128). An offer now
+        // would hide the change that waits and split the task over two copies.
+        if self
+            .session_store
+            .tasks_changed_without_review(&session.id)?
+            .contains(&task.id)
+        {
+            return Ok(());
+        }
         self.session_store.record_worker_suggestion_offered(
             &session.id,
             &task.id,

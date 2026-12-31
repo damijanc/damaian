@@ -1634,6 +1634,8 @@ let repoBarRefreshedAt = 0;
 const repoBarFocusThrottleMs = 5000;
 
 async function refreshRepoBar() {
+  // The same moments may have changed what a task changed.
+  void refreshTaskChanges();
   const repoPath = repo();
   const seq = ++repoBarRefreshSeq;
   repoBarRefreshedAt = Date.now();
@@ -9850,6 +9852,7 @@ async function loadConfigFile() {
   void refreshConversationAutoCompact();
   void refreshSemanticSearchEnabled();
   void refreshPauseForContextReview();
+  void refreshReviewAfterEachPatch();
   void refreshTaskBudgetSettings();
   void refreshQuickCheckSetting();
   void refreshModelKeyStatus().catch((error) => setModelKeyStatus(error.message, "error"));
@@ -12625,6 +12628,32 @@ async function refreshConversationAutoCompact() {
   } catch {
     // Unknown reads as unchecked and disabled: a control must not appear to
     // hold a setting it could not read.
+    input.checked = false;
+    input.disabled = true;
+  }
+}
+
+// Spec 128: on when any source says so. One that is not the user's own keeps
+// it on whatever the user chooses, so the box says who and cannot be changed.
+async function refreshReviewAfterEachPatch() {
+  const input = $("review-after-each-patch-input");
+  const note = $("review-after-each-patch-source");
+  note.hidden = true;
+  try {
+    const payload = await api(`/api/effective-policy?repo=${encodeURIComponent(repo() || "")}`);
+    const rule = (payload.rules || []).find(
+      (entry) => entry.key === "require_approval_for_file_edits",
+    );
+    input.checked = rule?.value === "true";
+    const others = (rule?.sources || []).filter(
+      (source) => source.kind !== "user" && source.kind !== "default",
+    );
+    input.disabled = !rule || (input.checked && others.length > 0);
+    if (input.checked && others.length) {
+      note.textContent = `Turned on for this project by ${others.map((source) => source.label).join(", ")}.`;
+      note.hidden = false;
+    }
+  } catch {
     input.checked = false;
     input.disabled = true;
   }
@@ -20487,9 +20516,451 @@ function renderPatchLines(patches, patchRepo) {
     placed.set(bubble, element);
   });
   // A rewind took the patch out of the conversation: its review goes too.
-  if (openPatchReview && !openPatchReview.isWaiting() && !openPatchReview.line.isConnected) {
+  // A task's review follows its own line (`placeTaskChanges`).
+  if (
+    openPatchReview &&
+    !openPatchReview.taskLine &&
+    !openPatchReview.isWaiting() &&
+    !openPatchReview.line.isConnected
+  ) {
     hidePatchReview();
   }
+}
+
+// What a task changed without a review (spec 128): one line for the whole task
+// with Review and Undo, however many turns it took. The engine says what the
+// task is and what became of its files; the page only draws it.
+const taskChangesNoteKey = "damaian:changesAtOnceNoteSeen";
+
+// The open session's lines by the first turn of their task, so that a redraw
+// keeps the element the review panel belongs to.
+const taskChangeLines = new Map();
+let taskChangesRequest = 0;
+
+async function refreshTaskChanges() {
+  const sessionId = currentSessionId;
+  const taskRepo = sessionId ? patchRepoFor(sessionId) : "";
+  // The running turn draws below; its end comes back through here.
+  if (!taskRepo || runningTurnStream(sessionId)) return;
+  const request = ++taskChangesRequest;
+  let tasks = [];
+  try {
+    const query = new URLSearchParams({ repo: taskRepo, session_id: sessionId });
+    tasks = (await api(`/api/task-changes?${query}`)).tasks || [];
+  } catch {
+    // What is shown stays. Undo asks the engine again anyway.
+    return;
+  }
+  if (request !== taskChangesRequest || sessionId !== currentSessionId) return;
+  if (workersBoardOpen || runningTurnStream(sessionId)) return;
+  placeTaskChanges(tasks, sessionId, taskRepo);
+}
+
+// `tasks` is the newest first.
+function placeTaskChanges(tasks, sessionId, taskRepo) {
+  const log = $("chat-log");
+  const shown = new Set();
+  let noteAnchor = null;
+  tasks.forEach((task) => {
+    const described = describeTaskChanges(task);
+    if (!described) return;
+    const key = task.taskIds[0];
+    let line = taskChangeLines.get(key);
+    if (line?.sessionId !== sessionId) {
+      line = createTaskChangesLine(sessionId, taskRepo);
+      taskChangeLines.set(key, line);
+    }
+    shown.add(line);
+    line.sync(task, described);
+    const { element } = line;
+    const hadFocus = element.contains(document.activeElement) ? document.activeElement : null;
+    const isNew = !element.isConnected;
+    if (task.latest) {
+      if (log.lastElementChild !== element) log.append(element);
+      if (isNew) element.scrollIntoView({ block: "nearest" });
+    } else {
+      const last = [...log.querySelectorAll("[data-task-id]")].findLast((entry) =>
+        task.taskIds.includes(entry.dataset.taskId),
+      );
+      if (last && last.nextElementSibling !== element) last.after(element);
+      else if (!last && isNew) log.append(element);
+    }
+    hadFocus?.focus({ preventScroll: true });
+    noteAnchor ||= element;
+  });
+  taskChangeLines.forEach((line, key) => {
+    if (shown.has(line)) return;
+    line.element.remove();
+    taskChangeLines.delete(key);
+  });
+  if (openPatchReview?.taskLine && !shown.has(openPatchReview.taskLine)) hidePatchReview();
+  showChangesAtOnceNote(noteAnchor);
+}
+
+function taskLinesText(files) {
+  const total = (key) => files.reduce((sum, file) => sum + (file.lines?.[key] || 0), 0);
+  return `+${total("added")} −${total("removed")}`;
+}
+
+// What the line says, or null for a task of which nothing is left to see.
+function describeTaskChanges(task) {
+  if (task.expired) {
+    return {
+      state: "expired",
+      mark: "–",
+      text: "This task can no longer be undone: its copy of the files from before is gone",
+    };
+  }
+  if (task.undone) {
+    return { state: "undone", mark: "↩", text: "Undone. The files are as before the task" };
+  }
+  if (!task.files.length) return null;
+  const count = plural(task.files.length, "file", "files");
+  const unfinished = task.unfinished ? " · task not finished" : "";
+  return {
+    state: "changed",
+    mark: "✓",
+    text: `Changed ${count} · ${taskLinesText(task.files)}${unfinished}`,
+  };
+}
+
+function createTaskChangesLine(sessionId, taskRepo) {
+  const element = document.createElement("div");
+  element.className = "review-line task-changes-line";
+  const mark = document.createElement("span");
+  mark.className = "review-line-mark";
+  mark.setAttribute("aria-hidden", "true");
+  const text = document.createElement("span");
+  text.className = "review-line-text";
+  const button = (label, onClick) => {
+    const created = document.createElement("button");
+    created.type = "button";
+    created.className = "btn-sm btn-quiet";
+    created.textContent = label;
+    created.addEventListener("click", onClick);
+    return created;
+  };
+  const line = { element, sessionId, taskRepo, task: null, sync };
+  const reviewButton = button("Review", () => void openTaskReview(line, reviewButton));
+  const undoButton = button("Undo", () => void undoTask(line, undoButton));
+  undoButton.setAttribute("aria-label", "Undo this task");
+  element.append(mark, text, reviewButton, undoButton);
+
+  function sync(task, described) {
+    line.task = task;
+    element.dataset.state = described.state;
+    mark.textContent = described.mark;
+    text.textContent = described.text;
+    text.title = described.text;
+    const open = openPatchReview?.taskLine === line;
+    reviewButton.hidden = open || described.state !== "changed";
+    undoButton.hidden = described.state !== "changed";
+  }
+  return line;
+}
+
+// Said once, below the first task that changed files by itself (requirement 5).
+function showChangesAtOnceNote(anchor) {
+  const existing = $("changes-at-once-note");
+  let seen = false;
+  try {
+    seen = localStorage.getItem(taskChangesNoteKey) === "1";
+  } catch {
+    // Without storage it is said again after a restart.
+  }
+  if (seen || !anchor) {
+    existing?.remove();
+    return;
+  }
+  if (existing) {
+    if (anchor.nextElementSibling !== existing) anchor.after(existing);
+    return;
+  }
+  const note = document.createElement("div");
+  note.id = "changes-at-once-note";
+  note.className = "changes-at-once-note";
+  const text = document.createElement("p");
+  text.textContent =
+    "New: Damaian now writes its changes at once, and you review them when the task is done. " +
+    "Undo brings every file back as it was before the task. To decide on each change first, " +
+    "turn on “Review after each patch” in Settings › General.";
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn-sm";
+  button.textContent = "Got it";
+  button.addEventListener("click", () => {
+    try {
+      localStorage.setItem(taskChangesNoteKey, "1");
+    } catch {
+      // See above.
+    }
+    const hadFocus = document.activeElement === button;
+    note.remove();
+    if (hadFocus) $("chat-prompt").focus({ preventScroll: true });
+  });
+  note.append(text, button);
+  anchor.after(note);
+  note.scrollIntoView({ block: "nearest" });
+}
+
+// A worker's turns run in a process of its own, which the shell's lane for
+// this session does not cover.
+function workerWritesFiles(sessionId) {
+  if (!isWorkerSession(sessionId)) return false;
+  if (workerView?.sessionId === sessionId) {
+    return workerView.alive && workerView.state === "running";
+  }
+  const row = workerRowFor(sessionId);
+  return Boolean(row?.alive && row.state === "running");
+}
+
+// The whole task, or `path` alone. Says whether files were put back.
+async function requestTaskUndo(line, path = "") {
+  if (workerWritesFiles(line.sessionId)) {
+    toast("The worker is still working. Pause or stop it, then undo.");
+    return false;
+  }
+  const result = await api(
+    "/api/task-undo",
+    form({
+      repo: line.taskRepo,
+      session_id: line.sessionId,
+      task_id: line.task.taskIds[0],
+      path,
+    }),
+  );
+  if (result.conflictedFiles.length) {
+    await noticeDialog("Nothing was undone", taskConflictText(result.conflictedFiles));
+  }
+  const count = result.restoredFiles.length + result.deletedFiles.length;
+  if (count) toast(path ? `Undone: ${path}` : `Undone: ${plural(count, "file", "files")}`);
+  await refreshTaskChanges();
+  void refreshRepoBar();
+  return count > 0;
+}
+
+function taskConflictText(paths) {
+  const one = paths.length === 1;
+  return (
+    `${paths.join(", ")} ${one ? "was" : "were"} also changed outside this task, by you, ` +
+    "another program or a later task. Undo would lose that work. You can undo the other files " +
+    "one by one under Review."
+  );
+}
+
+async function undoTask(line, button) {
+  const hadFocus = document.activeElement === button;
+  button.disabled = true;
+  try {
+    // What is on the page may be older than the files.
+    await refreshTaskChanges();
+    const { task, element } = line;
+    if (!element.isConnected || !task.files.length || task.undone || task.expired) return;
+    const conflicts = task.files.filter((file) => file.changedByOthers).map((file) => file.path);
+    if (conflicts.length) {
+      await noticeDialog("This task cannot be undone as a whole", taskConflictText(conflicts));
+      return;
+    }
+    const one = task.files.length === 1;
+    const parts = [
+      `${plural(task.files.length, "file goes", "files go")} back to what ${one ? "it was" : "they were"} ` +
+        "before the task. Work you had not committed by then is kept. The conversation stays.",
+      ...taskCoverageNotes(task),
+    ];
+    const label = (file) =>
+      `${file.path}${file.byCommand ? "  (changed by a command)" : ""}${
+        file.status === "added" ? "  (will be deleted)" : ""
+      }`;
+    const confirmed = await showAppDialog({
+      title: "Undo this task?",
+      message: parts.join(" "),
+      detail: task.files.map(label).join("\n"),
+      confirmLabel: "Undo",
+      danger: true,
+    });
+    if (!confirmed) return;
+    const review = openPatchReview;
+    const undone = await requestTaskUndo(line);
+    if (undone && review && review === openPatchReview && review.taskLine === line) {
+      hidePatchReview({ refocus: false });
+    }
+  } catch (error) {
+    toast(errorMessage(error));
+  } finally {
+    button.disabled = false;
+    if (hadFocus && document.activeElement === document.body) {
+      (button.hidden || !button.isConnected ? $("chat-prompt") : button).focus({
+        preventScroll: true,
+      });
+    }
+  }
+}
+
+// What Undo does not reach.
+function taskCoverageNotes(task) {
+  const notes = [];
+  if (task.notKept.length) {
+    notes.push(
+      `Damaian keeps no copy of protected files, so ${task.notKept.join(", ")} ` +
+        `${task.notKept.length === 1 ? "stays" : "stay"} as now.`,
+    );
+  }
+  if (!task.commandsCovered) {
+    notes.push("Files that a command changed are not known here, so they may be missing.");
+  }
+  return notes;
+}
+
+async function openTaskReview(line, button) {
+  const hadFocus = document.activeElement === button;
+  button.disabled = true;
+  try {
+    const review = await createTaskReview(line);
+    if (!line.element.isConnected || workersBoardOpen) return;
+    showPatchReview(review);
+    if (hadFocus) $("review-panel").focus({ preventScroll: true });
+    // For the commit draft, which says what nobody has looked at yet. While
+    // the session works it is refused, and the draft goes on saying so.
+    const { sessionId, taskRepo, task } = line;
+    api(
+      "/api/task-reviewed",
+      form({ repo: taskRepo, session_id: sessionId, task_id: task.taskIds[0] }),
+    ).catch(() => {});
+  } catch (error) {
+    toast(errorMessage(error));
+  } finally {
+    button.disabled = false;
+    if (hadFocus && document.activeElement === document.body) button.focus();
+  }
+}
+
+// The task's files against their state before it, to read. It is what the
+// panel calls a review (see `createPatchReview`), with nothing to decide.
+async function createTaskReview(line) {
+  const heading = document.createElement("div");
+  heading.className = "review-panel-title";
+  const title = document.createElement("strong");
+  title.textContent = "What this task changed";
+  const meta = document.createElement("p");
+  heading.append(title, meta);
+  const content = document.createElement("div");
+  content.className = "review-panel-content";
+  const footer = document.createElement("footer");
+  footer.className = "review-panel-footer";
+  footer.hidden = true;
+
+  const review = {
+    patchId: "",
+    taskLine: line,
+    sessionId: line.sessionId,
+    heading,
+    content,
+    footer,
+    line: line.element,
+    scrollTop: 0,
+    isWaiting: () => false,
+    hasUnsentChanges: () => false,
+    syncLine: () => {
+      const described = describeTaskChanges(line.task);
+      if (described) line.sync(line.task, described);
+    },
+  };
+
+  async function load() {
+    const query = new URLSearchParams({
+      repo: line.taskRepo,
+      session_id: line.sessionId,
+      task_id: line.task.taskIds[0],
+    });
+    const payload = await api(`/api/task-review?${query}`);
+    meta.textContent = `${plural(payload.files.length, "file", "files")} · ${taskLinesText(payload.files)}`;
+    const list = document.createElement("div");
+    list.className = "diff-list";
+    list.append(...payload.files.map(renderTaskFile));
+    const notes = taskCoverageNotes(payload).map((text) => {
+      const note = document.createElement("p");
+      note.className = "review-panel-notice";
+      note.textContent = text;
+      return note;
+    });
+    content.replaceChildren(...notes, list);
+  }
+
+  function renderTaskFile(file) {
+    const card = document.createElement("article");
+    card.className = "diff-card";
+    const cardHeader = document.createElement("div");
+    cardHeader.className = "diff-card-header";
+    const label = document.createElement("div");
+    label.className = "diff-file-select";
+    const name = document.createElement("span");
+    name.textContent = file.path;
+    label.append(name);
+    const subproject = subprojectLabelForPath(file.path) || rootForPath(file.path);
+    if (subproject) {
+      const rootLabel = document.createElement("span");
+      rootLabel.className = "diff-root";
+      rootLabel.textContent = subproject;
+      label.append(rootLabel);
+    }
+    const stats = document.createElement("span");
+    stats.className = "diff-stats";
+    stats.textContent = file.lines ? taskLinesText([file]) : "";
+    const fileState = document.createElement("span");
+    fileState.className = "diff-state";
+    fileState.textContent = file.byCommand ? `${file.status} · by a command` : file.status;
+    const undo = document.createElement("button");
+    undo.type = "button";
+    undo.className = "btn-sm";
+    undo.textContent = "Undo this file";
+    undo.setAttribute("aria-label", `Undo ${file.path}`);
+    undo.disabled = file.changedByOthers;
+    undo.addEventListener("click", () => void undoFile(file, undo));
+    const fileMeta = document.createElement("div");
+    fileMeta.className = "diff-meta";
+    fileMeta.append(stats, fileState, undo);
+    cardHeader.append(label, fileMeta);
+    card.append(cardHeader);
+    const say = (text) => {
+      const note = document.createElement("p");
+      note.className = "review-panel-notice";
+      note.textContent = text;
+      card.append(note);
+    };
+    if (file.changedByOthers) {
+      say(
+        "This file was also changed outside this task, by you, another program or a later task, " +
+          "so it cannot be undone here. The change below includes that work.",
+      );
+    }
+    if (file.hunks?.length) card.append(renderHunks({ ...file, state: "" }, null));
+    else say(file.hunks ? "The file is empty." : "Not shown: it is not text, or too large.");
+    return card;
+  }
+
+  async function undoFile(file, button) {
+    button.disabled = true;
+    const scroller = $("review-panel-body");
+    try {
+      await requestTaskUndo(line, file.path);
+      // The last file is gone: the line then says so, and the panel with it.
+      if (openPatchReview !== review) return;
+      if (describeTaskChanges(line.task)?.state !== "changed") {
+        hidePatchReview();
+        return;
+      }
+      const { scrollTop } = scroller;
+      await load();
+      scroller.scrollTop = scrollTop;
+      $("review-panel").focus({ preventScroll: true });
+    } catch (error) {
+      toast(errorMessage(error));
+      button.disabled = false;
+    }
+  }
+
+  await load();
+  return review;
 }
 
 // Memory lines (spec 124 §5.6): what Damaian saved about how the code works,
@@ -21531,7 +22002,8 @@ function wireReviewPanel() {
   $("review-panel-hide").addEventListener("click", () => {
     const review = openPatchReview;
     hidePatchReview();
-    if (review) dismissedPatchReview = { sessionId: review.sessionId, patchId: review.patchId };
+    if (review?.patchId)
+      dismissedPatchReview = { sessionId: review.sessionId, patchId: review.patchId };
   });
 
   const handle = $("review-panel-resize");
@@ -21669,6 +22141,13 @@ function createPatchReview(
   const content = document.createElement("div");
   content.className = "review-panel-content";
   content.append(repairScope, list);
+  // The repair scope explains itself.
+  if (payload.reviewReason && !payload.repairScope && !viewedLine) {
+    const reason = document.createElement("p");
+    reason.className = "review-panel-notice";
+    reason.textContent = payload.reviewReason.replaceAll("`", "");
+    content.prepend(reason);
+  }
   // A viewed patch has no footer, so what made it stale is said first.
   if (viewedLine && state.files.some((file) => file.state === "superseded")) {
     const { notice: staleNotice } = createStaleNotice(payload.staleFiles || []);
@@ -23267,6 +23746,8 @@ async function loadSession(sessionId) {
     heldComposerText.delete(currentSessionId);
     refillComposer(held);
   }
+  // Below the conversation that was just drawn.
+  void refreshTaskChanges();
   // Last: the strip and a worker's approval card follow what was just drawn.
   syncWorkerView();
 }
@@ -23632,6 +24113,9 @@ async function streamRequest(streamPath, fallbackPath, data, handlers, signal) {
     runningTurnStreams.delete(turn);
     noteLocalWorkEnded(turn.sessionId);
     settleTurnNotes(turn);
+    // Not every caller refreshes the repository bar, for example an answer to
+    // the checks. By the time this is answered, the caller has drawn the end.
+    void refreshTaskChanges();
   }
 }
 
@@ -25224,6 +25708,17 @@ $("conversation-auto-compact-input").addEventListener("change", async (event) =>
     toast(errorMessage(error));
     await refreshConversationAutoCompact();
   }
+});
+
+$("review-after-each-patch-input").addEventListener("change", async (event) => {
+  const value = event.target.checked ? "true" : "false";
+  try {
+    await api("/api/config-set", form({ key: "require_approval_for_file_edits", value }));
+    await loadConfigFile();
+  } catch (error) {
+    toast(errorMessage(error));
+  }
+  await refreshReviewAfterEachPatch();
 });
 
 $("semantic-search-input").addEventListener("change", async (event) => {

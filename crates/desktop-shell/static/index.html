@@ -673,6 +673,25 @@
               </small>
             </label>
           </section>
+          <section class="settings-section" id="file-changes-section">
+            <h3>File changes</h3>
+            <label class="field-checkbox">
+              <input
+                id="review-after-each-patch-input"
+                type="checkbox"
+                aria-describedby="review-after-each-patch-hint"
+                disabled
+              />
+              <span>Review after each patch</span>
+            </label>
+            <p id="review-after-each-patch-hint" class="settings-page-hint">
+              Off: in Code mode, Damaian writes its changes to your files at once. When the task is
+              done you review all of them, and Undo brings every file back. Files that run by
+              themselves or steer Damaian, such as Git hooks, CI workflows and AGENTS.md, always
+              ask first. On: every patch waits for your answer before a file changes.
+            </p>
+            <p id="review-after-each-patch-source" class="settings-page-hint" hidden></p>
+          </section>
           <section class="settings-section" id="conversation-section">
             <h3>Conversation</h3>
             <label class="field-checkbox">

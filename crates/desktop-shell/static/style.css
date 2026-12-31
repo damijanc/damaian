@@ -4800,6 +4800,53 @@ body.review-panel-resizing {
   color: var(--warn);
 }
 
+/* A task's line has two buttons and stays readable beside them. */
+.task-changes-line {
+  flex-wrap: wrap;
+  color: var(--ink);
+}
+
+.task-changes-line .review-line-text {
+  flex: 0 1 auto;
+  white-space: normal;
+}
+
+.task-changes-line button {
+  flex: none;
+}
+
+.task-changes-line[data-state="changed"] .review-line-mark {
+  color: var(--ok);
+}
+
+.task-changes-line[data-state="undone"],
+.task-changes-line[data-state="expired"] {
+  color: var(--muted);
+}
+
+.changes-at-once-note {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: min(880px, 100%);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-soft);
+  padding: 9px 11px;
+}
+
+.changes-at-once-note p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.changes-at-once-note button {
+  flex: none;
+}
+
 /* What Damaian saved to memory or used from it (spec 124). Its text wraps: a
    cut title would hide what was saved. */
 .memory-line {

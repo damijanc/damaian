@@ -62,6 +62,10 @@ pub(crate) enum Route {
     RecoveryApprovalResolved,
     Checkpoints,
     Rewind,
+    TaskChanges,
+    TaskReview,
+    TaskReviewed,
+    TaskUndo,
     Session,
     SessionCreate,
     SessionRename,
@@ -272,6 +276,10 @@ pub(crate) const ROUTES: &[(&str, &str, Route)] = &[
     ),
     ("GET", "/api/checkpoints", Route::Checkpoints),
     ("POST", "/api/rewind", Route::Rewind),
+    ("GET", "/api/task-changes", Route::TaskChanges),
+    ("GET", "/api/task-review", Route::TaskReview),
+    ("POST", "/api/task-reviewed", Route::TaskReviewed),
+    ("POST", "/api/task-undo", Route::TaskUndo),
     ("GET", "/api/session", Route::Session),
     ("POST", "/api/session-create", Route::SessionCreate),
     ("POST", "/api/session-rename", Route::SessionRename),
@@ -549,6 +557,10 @@ impl Route {
             | Route::RejectPatchFiles
             | Route::RejectPatch
             | Route::Rewind
+            // Spec 128: one changes the files of a task, the other writes to
+            // the session's log.
+            | Route::TaskUndo
+            | Route::TaskReviewed
             // A model call that rewrites the conversation.
             | Route::Compact
             // Recovery changes a task's state; on a working session it would
@@ -619,6 +631,9 @@ impl Route {
             // Reads one stored patch and its states; writes nothing (spec 120).
             | Route::PatchReview
             | Route::Checkpoints
+            // Read what a task changed; write nothing (spec 128).
+            | Route::TaskChanges
+            | Route::TaskReview
             | Route::Session
             | Route::SessionCreate
             | Route::SessionRename
@@ -749,6 +764,7 @@ impl Route {
             Route::ApplyPatch | Route::RollbackPatch => "Applying a patch",
             Route::PatchRework => "Reworking a patch",
             Route::Rewind => "Rewinding",
+            Route::TaskUndo => "Undoing a task",
             Route::Compact => "Compacting the conversation",
             Route::StartWorker | Route::PlanToWorker => "Starting a worker",
             _ => "Working",
@@ -823,6 +839,8 @@ mod tests {
             "/api/reject-patch-files",
             "/api/reject-patch",
             "/api/rewind",
+            "/api/task-reviewed",
+            "/api/task-undo",
             "/api/compact",
             "/api/recovery-decision",
             "/api/recovery-approval-resolved",

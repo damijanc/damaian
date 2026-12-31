@@ -391,6 +391,7 @@ impl Project {
             command_allowlist: strings(&["npm", "npx", "phpunit"]),
             // These tests are about which checks run, not about repairs.
             agent_tool_retry_limit: 0,
+            require_approval_for_file_edits: true,
             ..Config::default()
         };
         change(&mut config);

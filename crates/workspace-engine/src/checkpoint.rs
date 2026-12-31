@@ -96,6 +96,11 @@ impl CheckpointFile {
         }
     }
 
+    /// Whether `state` is what Damaian left there, and not what it found.
+    pub(crate) fn is_damaians_work(&self, state: Option<&str>) -> bool {
+        state == self.left_state() && state != self.captured_state()
+    }
+
     /// Before Damaian writes the file once more: is it as Damaian left it?
     fn note_change_by_others(&mut self, now: Option<&str>) {
         self.changed_by_others |= now != self.left_state() && now != self.captured_state();

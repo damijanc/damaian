@@ -36,6 +36,7 @@ fn engine_for(repo: &Path) -> WorkspaceEngine {
         data_dir: repo.join(".damaian"),
         // Throwaway repository: a watcher would only cost FSEvents registration.
         enable_index_watcher: false,
+        require_approval_for_file_edits: true,
         ..Config::default()
     })
 }

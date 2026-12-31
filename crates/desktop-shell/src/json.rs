@@ -572,12 +572,17 @@ pub(crate) fn patch_proposal_json(result: &ChatTurnResult) -> String {
     let Some(proposal) = &result.patch_proposal else {
         return "null".to_string();
     };
-    patch_payload_json(
+    let mut payload = patch_payload_json(
         &proposal.patch_id,
         &proposal.summary,
         &proposal.files,
         proposal.repair_scope.as_ref(),
-    )
+    );
+    if let Some(reason) = &proposal.review_reason {
+        payload.pop();
+        payload.push_str(&format!(",\"reviewReason\":\"{}\"}}", escape_json(reason)));
+    }
+    payload
 }
 
 /// The one patch-preview payload for a live turn, a worker result and a
@@ -624,11 +629,14 @@ pub(crate) fn patch_payload_with_states(
         .iter()
         .map(|file| file.path.clone())
         .collect::<Vec<_>>();
-    let states = engine
+    let events = engine
         .session_store
         .read_patch_events(session_id)
-        .map_err(|error| error.to_string())?
-        .file_states(&patch.id, Some(&paths));
+        .map_err(|error| error.to_string())?;
+    if let Some(reason) = events.review_reason(&patch.id) {
+        payload["reviewReason"] = reason.into();
+    }
+    let states = events.file_states(&patch.id, Some(&paths));
     if let Some(files) = payload["files"].as_array_mut() {
         // Both lists are in the patch's own file order.
         for (file, review) in files.iter_mut().zip(states) {

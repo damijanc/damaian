@@ -4732,7 +4732,7 @@ impl Default for Config {
             permission_profile_by_repository: BTreeMap::new(),
             command_blocklist: Vec::new(),
             secret_patterns: Vec::new(),
-            require_approval_for_file_edits: true,
+            require_approval_for_file_edits: false,
             require_approval_for_risky_commands: true,
             require_approval_for_all_commands: false,
             allow_file_edits: true,

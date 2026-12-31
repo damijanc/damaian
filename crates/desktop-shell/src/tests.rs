@@ -8509,7 +8509,7 @@ fn get_effective_policy_serves_the_attributed_policy_without_a_refused_value() {
     let repo = policy_fixture(
         "policy-view",
         "restricted_patterns=secrets/**\n\
-             require_approval_for_file_edits=false\n\
+             require_approval_for_risky_commands=false\n\
              shell=/tmp/evil-shell-task7\n",
     );
     let (port, token) = serve_for_test();
@@ -8535,7 +8535,7 @@ fn get_effective_policy_serves_the_attributed_policy_without_a_refused_value() {
     let refusals = refusals_of(&json);
     for expected in [
         (
-            "require_approval_for_file_edits",
+            "require_approval_for_risky_commands",
             "restrict_only",
             "repository",
         ),

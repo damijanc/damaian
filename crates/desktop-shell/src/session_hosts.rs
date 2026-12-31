@@ -206,7 +206,12 @@ fn keys_for(route: Route, form: &HashMap<String, String>) -> Vec<String> {
     // read a key; the shell does not read the Keychain for them either.
     if matches!(
         route,
-        Route::ApplyPatch | Route::RollbackPatch | Route::RejectPatchFiles | Route::Rewind
+        Route::ApplyPatch
+            | Route::RollbackPatch
+            | Route::RejectPatchFiles
+            | Route::Rewind
+            | Route::TaskReviewed
+            | Route::TaskUndo
     ) {
         return Vec::new();
     }

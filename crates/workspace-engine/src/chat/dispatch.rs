@@ -721,9 +721,13 @@ impl ChatOrchestrator {
         let paused = cx.paused_turn(patch.id.clone(), cx.matched_tool_call.clone());
         self.save_request_for_after_the_patch(paused);
         let mut response = patch_proposal_response(&patch);
+        let mut review_reason = None;
         if let Some(line) = reason.line() {
             response.push_str("\n\n");
             response.push_str(&line);
+            self.session_store
+                .append_patch_needs_review(&cx.session.id, &patch.id, &line)?;
+            review_reason = Some(line);
         }
         // A patch waiting for review is a clean stop, not
         // a crash — finish the marker before breaking.
@@ -742,7 +746,8 @@ impl ChatOrchestrator {
             ),
         );
         self.record_after_refusal(&cx.session.id, &cx.task.id, HookEvent::AfterTool, &after);
-        let proposal = agent_patch_proposal(&patch);
+        let mut proposal = agent_patch_proposal(&patch);
+        proposal.review_reason = review_reason;
         Ok(ControlFlow::Break(RoundStop {
             response,
             proposals: TurnProposals {

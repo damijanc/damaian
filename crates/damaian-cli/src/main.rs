@@ -929,7 +929,10 @@ fn default_engine() -> workspace_engine::Result<WorkspaceEngine> {
 }
 
 fn engine_for_repo(repo: &str) -> workspace_engine::Result<WorkspaceEngine> {
-    let (config, report) = Config::load_for_repository_reporting(Some(Path::new(repo)))?;
+    let (mut config, report) = Config::load_for_repository_reporting(Some(Path::new(repo)))?;
+    // Writing at once needs the review and the Undo at the end of the task,
+    // which only the app has (spec 128). Here `apply-patch` stays the review.
+    config.require_approval_for_file_edits = true;
     Ok(WorkspaceEngine::new_with_report(config, &report))
 }
 

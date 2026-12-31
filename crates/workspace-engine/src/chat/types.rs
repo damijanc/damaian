@@ -445,6 +445,9 @@ pub struct AgentPatchProposal {
     /// active report's finding locations. `None` for an ordinary patch and for
     /// a repair that stays in scope.
     pub repair_scope: Option<crate::repair_scope::RepairScopeReview>,
+    /// Why it waits although changes are written at once (spec 128), in words
+    /// for the user. `None` when a review is what they chose.
+    pub review_reason: Option<String>,
 }
 
 /// A plan put up for review before the turn takes its first mutating step

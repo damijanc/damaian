@@ -1828,6 +1828,7 @@ impl EditOrchestrator {
         events
             .patches()
             .into_iter()
+            .filter(|(patch_id, _)| !events.is_automatic(patch_id))
             .map(|(patch_id, task_id)| self.session_patch(session_id, &events, patch_id, task_id))
             .collect()
     }

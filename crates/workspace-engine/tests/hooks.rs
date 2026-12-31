@@ -84,6 +84,7 @@ fn try_load(
     let base = Config {
         data_dir,
         enable_index_watcher: false,
+        require_approval_for_file_edits: true,
         ..Config::default()
     };
     let loaded = Config::load_scoped(
@@ -1505,6 +1506,7 @@ fn config_for(root: &Path, hooks: Vec<HookConfig>) -> Config {
         data_dir,
         enable_index_watcher: false,
         hooks,
+        require_approval_for_file_edits: true,
         ..Config::default()
     }
 }
@@ -5284,6 +5286,7 @@ impl PersistentFixture {
             Config {
                 data_dir: self.data_dir.clone(),
                 enable_index_watcher: false,
+                require_approval_for_file_edits: true,
                 ..Config::default()
             },
             Some(&self.user_config),
@@ -5315,6 +5318,7 @@ fn persistent(name: &str, user: &str, repository: &str) -> PersistentFixture {
         Config {
             data_dir: data_dir.clone(),
             enable_index_watcher: false,
+            require_approval_for_file_edits: true,
             ..Config::default()
         },
         Some(&user_config),

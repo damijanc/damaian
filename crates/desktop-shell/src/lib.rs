@@ -90,6 +90,8 @@ mod provider_test_api;
 use provider_test_api::*;
 mod repository_api;
 use repository_api::*;
+mod task_changes_api;
+use task_changes_api::*;
 mod session_api;
 use session_api::*;
 mod skill_api;
@@ -620,6 +622,10 @@ fn dispatch(
         // `path` narrows the file half to one file, which is the fourth of the
         // restore operations rather than a fourth code path.
         Route::Rewind => handle_rewind(stream, request),
+        Route::TaskChanges => handle_task_changes(stream, request),
+        Route::TaskReview => handle_task_review(stream, request),
+        Route::TaskReviewed => handle_task_reviewed(stream, request),
+        Route::TaskUndo => handle_task_undo(stream, request),
         Route::Session => handle_session(stream, request),
         Route::SessionCreate => handle_session_create(stream, request),
         Route::SessionRename => handle_session_rename(stream, request),
@@ -810,6 +816,11 @@ mod conversation_compaction_tests;
 /// and no route that takes a statement.
 #[cfg(test)]
 mod memory_route_tests;
+
+/// The routes of what a task changed: the list, the review and **Undo**
+/// (spec 128 Task 4).
+#[cfg(test)]
+mod task_changes_route_tests;
 
 /// Spec 36 Task 7: the branch routes through the same token-gated HTTP surface
 /// the dialog uses. Each test drives the real routes, so a create proves the
