@@ -785,7 +785,8 @@ fn a_docker_check_that_is_stopped_says_that_its_tests_may_go_on() {
     project.program("docker", &compose("exec sleep 20"));
     fs::write(project.data_dir.join("state/up"), "").unwrap();
     project.save("", vec![docker(related(RELATED))]);
-    project.engine.config.command_timeout_secs = 1;
+    // Long enough for the program to start while the whole suite runs.
+    project.engine.config.command_timeout_secs = 5;
     project.restart();
     let session = project.edit("tests/InvoiceTest.php", "<?php 2;");
     let result = project.approve_all(project.verify(&session));

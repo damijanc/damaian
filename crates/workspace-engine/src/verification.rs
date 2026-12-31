@@ -1640,6 +1640,10 @@ pub struct VerificationState {
     /// The build checks of the latest attempt, in the order recorded; cleared
     /// by a new `Started`.
     pub build_results: Vec<BuildRecord>,
+    /// Checks the latest attempt selected, ran or reused; cleared by a new
+    /// `Started`. `checks` keeps the results of earlier attempts too, and
+    /// those are not this attempt's.
+    this_attempt: BTreeSet<CheckId>,
     /// Private so the state cannot be constructed by hand into a shape the
     /// events do not support; the report's honesty rests on the fold.
     passed_before: BTreeSet<CheckId>,
@@ -1701,6 +1705,35 @@ impl VerificationState {
         }
     }
 
+    /// Whether the latest attempt selected, ran or reused this check.
+    pub fn is_of_this_attempt(&self, check: &CheckId) -> bool {
+        self.this_attempt.contains(check)
+    }
+
+    /// Whether all that is known about a check is an earlier attempt's run on
+    /// files that have changed since. Such a run says nothing about the current
+    /// files, so it is no failure of this attempt: it is not compared with the
+    /// state before the task, not classified, and does not decide the outcome.
+    /// The completion gate still asks for a new run when the check is required.
+    pub fn is_only_known_from_earlier_files(
+        &self,
+        check: &CheckId,
+        current_hashes: &BTreeMap<String, String>,
+        current_generation: u32,
+    ) -> bool {
+        !self.is_of_this_attempt(check)
+            && self
+                .checks
+                .get(check)
+                .is_some_and(|run| run.is_stale(current_hashes, current_generation))
+    }
+
+    /// Whether the latest attempt left this check to its plan step or to the
+    /// end of the task.
+    fn is_left_for_later(&self, check: &CheckId) -> bool {
+        self.deferred.contains_key(check) || self.deferred_to_completion.contains(check)
+    }
+
     /// Apply one event. Public so a reader that replays a log in batches gets
     /// exactly the state a single fold produces.
     pub fn apply(&mut self, event: &VerificationEvent) {
@@ -1729,6 +1762,7 @@ impl VerificationState {
                 self.deferred.clear();
                 self.deferred_to_completion.clear();
                 self.build_results.clear();
+                self.this_attempt = checks.iter().cloned().collect();
                 for check in checks {
                     if !self.selected.contains(check) {
                         self.selected.push(check.clone());
@@ -1752,6 +1786,7 @@ impl VerificationState {
                 self.reused.remove(check);
                 self.deferred.remove(check);
                 self.deferred_to_completion.remove(check);
+                self.this_attempt.insert(check.clone());
                 self.checks.insert(
                     check.clone(),
                     CheckRun {
@@ -1769,6 +1804,7 @@ impl VerificationState {
                     self.selected.push(check.clone());
                 }
                 self.reused.insert(check.clone());
+                self.this_attempt.insert(check.clone());
             }
             VerificationEvent::Deferred { check, step, .. } => {
                 // Not selected and not a run: the report names it, the gate
@@ -2349,6 +2385,11 @@ impl VerificationReport {
                 });
                 continue;
             };
+            // The report already names it as left for later, which is what
+            // happens next. Its old result would only repeat it as stale.
+            if state.is_left_for_later(check) && run.is_stale(current_hashes, current_generation) {
+                continue;
+            }
             match &run.outcome {
                 CheckOutcome::Skipped(reason) => report.skipped.push(SkippedCheck {
                     check: check.clone(),

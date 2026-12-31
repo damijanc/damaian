@@ -7622,3 +7622,54 @@ fn a_subproject_nothing_checked_is_reported_and_does_not_hold_the_task_back() {
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&data_dir);
 }
+
+/// A check that an attempt leaves for later has no result for that attempt.
+/// What it said about older files is not reported as this attempt's, and once
+/// it runs again it counts as before.
+#[test]
+fn a_check_left_for_later_takes_its_old_result_out_of_the_report() {
+    let root = check("", "cargo clippy");
+    let step = check("", "cargo test");
+    let left = [
+        VerificationEvent::DeferredToCompletion {
+            task_id: "task".to_string(),
+            check: root.clone(),
+        },
+        VerificationEvent::Deferred {
+            task_id: "task".to_string(),
+            check: step.clone(),
+            step: "Run the tests".to_string(),
+        },
+    ];
+    let mut events = vec![
+        started(0, &[root.clone(), step.clone()]),
+        ran_with_hashes(root.clone(), Some(101), &[("src/lib.rs", "sha256:old")]),
+        ran_with_hashes(step.clone(), Some(101), &[("src/lib.rs", "sha256:old")]),
+        started(1, &[]),
+    ];
+    events.extend(left);
+    let now = BTreeMap::from([("src/lib.rs".to_string(), "sha256:new".to_string())]);
+    let report = |events: &[VerificationEvent]| {
+        VerificationReport::build(
+            &fold_verification(events),
+            &TaskPlan::new("task", 0),
+            &["src/lib.rs".to_string()],
+            &now,
+        )
+    };
+
+    let waiting = report(&events);
+    assert!(waiting.failed.is_empty(), "{waiting:?}");
+    assert!(waiting.stale.is_empty(), "{waiting:?}");
+    assert_eq!(waiting.deferred_to_completion, vec![root.clone()]);
+    assert_eq!(waiting.deferred.len(), 1);
+
+    events.push(ran_with_hashes(
+        root.clone(),
+        Some(101),
+        &[("src/lib.rs", "sha256:new")],
+    ));
+    let ran_again = report(&events);
+    assert_eq!(ran_again.failed.len(), 1, "{ran_again:?}");
+    assert_eq!(ran_again.failed[0].check, root);
+}

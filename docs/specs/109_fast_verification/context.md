@@ -257,6 +257,18 @@ partly fixed by spec 107 D3), 86 (main-checkout test-process overhead) and 89
     it is not reported as `required_check_stale` (a failed or missing one
     still is), so a worker's automatic continuation is not stopped by it. The
     answer-time completion run reruns it with the floor, as before.
+  *Fixed 2026-12-31 — results of earlier attempts:* a verification that leaves
+  a check for later, or has no reason to run it, no longer uses what that check
+  said about older files. Before, one failed run early in a session decided
+  every later verification: it was offered for comparison, classified as
+  `unchanged_failure`, listed as stale, and turned the outcome into `failed`,
+  so the task stopped with "0 checks still fail" while its plan was open. Now a
+  run that is stale and not of the latest attempt
+  (`VerificationState::is_only_known_from_earlier_files`) takes no baseline and
+  no provenance and does not decide the outcome; the attempt ends as
+  `nothing_verified` or by its own checks. The report lists a check left for
+  later only there, not as stale too. A result that still fits the files counts
+  as before, and the gate still asks for a new run of a required check.
 - **D5 — approve for this session, for commands that do not change the
   repository (decided by the owner 2026-11-12, definition confirmed the same
   day: "read only + check list but we need to have a configuration entry that

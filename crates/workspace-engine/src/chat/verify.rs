@@ -2235,6 +2235,7 @@ impl ChatOrchestrator {
         task: &Task,
         state: &crate::verification::VerificationState,
         plan: &TaskPlan,
+        file_hashes: &BTreeMap<String, String>,
     ) -> Result<()> {
         let baselines = self
             .session_store
@@ -2266,6 +2267,13 @@ impl ChatOrchestrator {
                 continue;
             };
             if run.outcome.is_passed() {
+                continue;
+            }
+            if state.is_only_known_from_earlier_files(
+                check,
+                file_hashes,
+                plan.mutation_generation(),
+            ) {
                 continue;
             }
             // A stopped check has no failure to classify.
@@ -2352,6 +2360,10 @@ impl ChatOrchestrator {
             .session_store
             .read_verification_events(&session.id, &[])?;
         let state = fold_verification(events.iter());
+        let generation = self
+            .session_store
+            .read_task_plan(&session.id, &task.id)?
+            .map_or(0, |plan| plan.mutation_generation());
         // Spec 109 D1: a check that failed and has no baseline in this task
         // chain takes one now, on the task-start tree, before anything
         // classifies it. A passing check never does. One that needs approval
@@ -2361,6 +2373,8 @@ impl ChatOrchestrator {
             &self
                 .session_store
                 .read_findings(&session.id, repository_root)?,
+            &file_hashes,
+            generation,
         );
         if !failed.is_empty() {
             let cancel = sink.cancel;
@@ -2424,13 +2438,26 @@ impl ChatOrchestrator {
             .unwrap_or_else(|| TaskPlan::new(&task.id, now_millis()));
         // Spec 102 Task 3: fingerprint and classify every live result against
         // the task-local baseline before anything decides whether to repair.
-        self.record_post_patch_provenance(repository_root, &session, &task, &state, &plan)?;
+        self.record_post_patch_provenance(
+            repository_root,
+            &session,
+            &task,
+            &state,
+            &plan,
+            &file_hashes,
+        )?;
         let events = self
             .session_store
             .read_verification_events(&session.id, &[])?;
         let state = fold_verification(events.iter());
         let preliminary = VerificationReport::build(&state, &plan, &changed, &file_hashes);
-        if preliminary.failed.is_empty() && preliminary.stale.is_empty() {
+        // A check of an earlier attempt that this one did not run is outdated,
+        // which is no failure. The gate asks for a new run where one is due.
+        let any_stale = preliminary
+            .stale
+            .iter()
+            .any(|check| state.is_of_this_attempt(check));
+        if preliminary.failed.is_empty() && !any_stale {
             return self.finish_verification_with_outcome(
                 repository_root,
                 session,
@@ -2447,7 +2474,7 @@ impl ChatOrchestrator {
         }
         // Nothing failed, but not everything was checked: the gate says so, and
         // there is nothing to repair (spec 122 requirement 14).
-        if preliminary.only_unfinished() && preliminary.stale.is_empty() {
+        if preliminary.only_unfinished() && !any_stale {
             return self.finish_verification_with_outcome(
                 repository_root,
                 session,
@@ -3227,10 +3254,13 @@ fn follows_a_failure(scoped_state: &crate::verification::VerificationState) -> b
 fn checks_needing_failure_baseline(
     state: &crate::verification::VerificationState,
     findings: &[crate::finding::Finding],
+    file_hashes: &BTreeMap<String, String>,
+    generation: u32,
 ) -> Vec<crate::baseline::FailedCheck> {
     state
         .selected
         .iter()
+        .filter(|check| !state.is_only_known_from_earlier_files(check, file_hashes, generation))
         .filter(|check| !check.is_browser())
         // In a container the comparison would run the task's own files: the
         // main checkout is what is mounted, not the baseline's copy. A real

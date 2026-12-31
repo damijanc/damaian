@@ -1612,7 +1612,9 @@ reloaded from history is plain text that starts with the same verdict.
 - **Checks reused** — checks whose earlier result on the same files was used
   instead of a new run.
 - **Checks deferred** — checks this verification did not run on purpose: left
-  to the plan step that runs them, or left to task completion.
+  to the plan step that runs them, or left to task completion. What such
+  a check said about an earlier version of the files does not count against the
+  current change.
 - **Failure provenance** — caused by this task, made worse, failed before too,
   failing as before, passes when run alone, environment and unknown failures,
   each in its own group with its own action and baseline line.

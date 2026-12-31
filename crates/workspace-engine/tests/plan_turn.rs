@@ -5019,6 +5019,134 @@ fn a_finished_steps_check_is_not_rerun_per_change_only_once_at_completion() {
     assert_eq!(loop_runs_of(&engine, &session_id, &member_check), 0);
 }
 
+/// Applies a member patch in a session where `check` failed for an earlier
+/// patch, and verifies it. Then finishes the plan, so the end of the task runs
+/// too.
+fn a_patch_after_an_old_failure_goes_on(name: &str, check: &CheckId, is_left_for_the_end: bool) {
+    let (repo, shell) = r16_workspace_fixture(name);
+    let engine = check_engine(
+        &repo,
+        &shell,
+        &["cargo test", "cd crates/member && cargo check --tests"],
+    );
+    let root_check = CheckId::new("", "cargo test");
+    let plan = r#"{"steps":[
+        {"title":"Change the member"},
+        {"title":"Run the tests","check":{"command":"cargo nextest run -p member --test a","workingDirectory":"","purpose":"the scoped tests","required":true}}
+    ]}"#;
+    let patch = patch_call_with("crates/member/src/one.rs", "pub fn one() -> u8 { 1 }\n");
+    let mut planning = scripted(vec![vec![call("propose_plan", plan)], vec![patch.clone()]]);
+    let paused = ask(&engine, &repo, "Change the member", &mut planning);
+    let review = paused.plan_proposal.expect("the plan is put up");
+    let mut resumed = scripted(vec![vec![patch]]);
+    let proposed = decide(&engine, &review.id, true, None, &mut resumed);
+    let session_id = proposed.session.id.clone();
+    let task_id = proposed.task.id.clone();
+    for event in [
+        VerificationEvent::Started {
+            task_id: task_id.clone(),
+            attempt: 0,
+            checks: vec![check.clone()],
+        },
+        VerificationEvent::Check {
+            task_id: task_id.clone(),
+            check: check.clone(),
+            outcome: workspace_engine::CheckOutcome::Ran {
+                exit_code: Some(101),
+                marker_id: "cmd_old".to_string(),
+                termination: None,
+            },
+            file_hashes: BTreeMap::from([(
+                "crates/member/src/one.rs".to_string(),
+                "sha256:before".to_string(),
+            )]),
+            generation: 0,
+        },
+        VerificationEvent::Finished {
+            task_id: task_id.clone(),
+            outcome: VerificationOutcome::Failed,
+        },
+    ] {
+        engine
+            .session_store
+            .append_verification_event(&session_id, &event)
+            .expect("the earlier verification is recorded");
+    }
+    let patch_id = proposed
+        .patch_proposal
+        .as_ref()
+        .expect("the member patch is proposed")
+        .patch_id
+        .clone();
+    apply_patch_with_baselines(&engine, &repo, &patch_id, true);
+
+    let verified = run_verification_due(
+        &engine,
+        &repo,
+        &session_id,
+        &mut MockModelAdapter::new("Done."),
+    );
+
+    assert!(
+        verified.check_batch.is_none(),
+        "nobody is asked about a check that did not run: {:?}",
+        verified.check_batch
+    );
+    let events = engine
+        .session_store
+        .read_verification_events(&session_id, &[])
+        .expect("the log should read");
+    let state = fold_verification(events.iter());
+    assert!(state.checks.contains_key(check), "{state:?}");
+    assert_eq!(
+        state.deferred_to_completion.contains(check),
+        is_left_for_the_end,
+        "{state:?}"
+    );
+    assert!(state.provenance.is_empty(), "{state:?}");
+    assert_eq!(state.finished, Some(VerificationOutcome::NothingVerified));
+    assert_eq!(
+        gate_reasons(&engine, &session_id, &verified.task.id),
+        vec![CompletionReasonCode::OpenPlanSteps]
+    );
+
+    let mut finish = scripted(vec![
+        vec![call("complete_step", "{}")],
+        vec![call(
+            "run_command",
+            r#"{"command":"cargo nextest run -p member --test a","working_directory":"","reason":"Run the scoped tests"}"#,
+        )],
+        vec![call("complete_step", "{}")],
+        Vec::new(),
+    ]);
+    let mut result = continue_task(&engine, &repo, &session_id, &verified.task.id, &mut finish);
+    approve_until_finished(&engine, &mut result, &mut finish);
+    assert_eq!(result.task.status, TaskStatus::Complete, "{result:?}");
+    assert_eq!(loop_runs_of(&engine, &session_id, &root_check), 1);
+}
+
+/// A check that failed for an earlier patch and is now left for the end says
+/// nothing about this patch. The task goes on with its plan: no question about
+/// the old failure and no "Task failed", and the end still runs the checks.
+#[test]
+fn an_old_failure_of_a_check_left_for_the_end_does_not_stop_the_plan() {
+    a_patch_after_an_old_failure_goes_on(
+        "d4-old-failure-left-for-the-end",
+        &CheckId::new("crates/member", "cargo test"),
+        true,
+    );
+}
+
+/// The same for a check of a part of the project this patch does not touch.
+#[test]
+fn an_old_failure_in_another_part_does_not_stop_the_plan() {
+    a_patch_after_an_old_failure_goes_on(
+        "d4-old-failure-elsewhere",
+        &CheckId::new("crates/sibling", "cargo test"),
+        false,
+    );
+}
+
 /// Spec 109 D4 with spec 105's deferral: the scoped check sits on the step the
 /// change belongs to, so it stays that step's own command. It still displaces
 /// the member's `cargo test`, so the per-change verification runs nothing; the
