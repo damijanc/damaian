@@ -549,14 +549,28 @@ impl ChatOrchestrator {
                     cx.turn_notes.text.chars().count(),
                 )));
             };
-            let record = self.validation_orchestrator.run_proposal(
+            // A command that a rule of the user lets run can change files like
+            // one they approve now, and those belong to the task's changes
+            // (spec 128 requirement 18).
+            let census = (proposal.rule.is_some()
+                && matches!(self.review_after_each_patch(), Ok(false)))
+            .then(|| {
+                self.checkpoint_store
+                    .begin_command_census(cx.repository_root)
+                    .unwrap_or_else(|_| CommandCensus::unavailable())
+            });
+            let run = self.validation_orchestrator.run_proposal(
                 &proposal.id,
                 false,
                 "policy",
                 Some(&cx.task.id),
                 cancel,
                 &mut on_output,
-            )?;
+            );
+            if let Some(census) = &census {
+                self.record_command_effects(cx.repository_root, cx.session, cx.task, census);
+            }
+            let record = run?;
             cx.command_findings = self.record_command_findings(
                 cx.repository_root,
                 cx.session,

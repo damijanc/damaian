@@ -80,6 +80,7 @@ pub mod stagnation;
 pub mod steering;
 pub mod symbol_index;
 pub mod task_budget;
+mod task_changes;
 pub mod task_control;
 pub mod task_outcomes;
 pub mod task_segments;
@@ -407,6 +408,9 @@ pub use task_budget::{
     ABSOLUTE_TASK_ACTION_ROUND_CEILING, ABSOLUTE_TASK_EXPLORATION_ROUND_CEILING,
     ABSOLUTE_TASK_INPUT_TOKEN_CEILING, ABSOLUTE_TASK_OUTPUT_TOKEN_CEILING, TaskBudgetDimension,
     TaskBudgetPolicy, TaskBudgetReview, TaskBudgetReviewRow, TaskExecutionBudget,
+};
+pub use task_changes::{
+    ChangedLines, TaskChanges, TaskChangesUndone, TaskFileChange, TaskFileStatus, TaskUndo,
 };
 pub use task_control::{
     BlockedStepChoice, PendingDecisionFacts, PendingDecisionKind, TaskAction, TaskActionInput,

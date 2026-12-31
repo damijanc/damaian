@@ -1173,11 +1173,12 @@ impl EditOrchestrator {
         };
         // Sealing records what the apply left on disk, which is what a later
         // rewind compares against before it overwrites anything.
-        if let Some(manifest) = checkpoint {
-            let _ = self
-                .checkpoint_store
-                .seal_checkpoint(repository_root, &manifest);
-        }
+        let written = result.applied_files.clone();
+        let sealed = checkpoint.map(|manifest| {
+            self.checkpoint_store
+                .seal_paths(repository_root, &manifest, &written)
+                .unwrap_or(manifest)
+        });
         // The before-event's advice travels on the result, beside the patch
         // engine's own warnings (`context.md` §10). Nothing here can change
         // what was written: the apply has already happened.
@@ -1230,6 +1231,13 @@ impl EditOrchestrator {
             task_id,
             repository_root,
         );
+        // Such a hook is often a formatter, and what it did to these files is
+        // part of the change.
+        if let Some(manifest) = sealed {
+            let _ = self
+                .checkpoint_store
+                .seal_paths(repository_root, &manifest, &written);
+        }
         result.hook_warnings.extend(after_warnings);
         if after.verdict == Verdict::Deny {
             let message = hook_refusal(&after);

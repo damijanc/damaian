@@ -20,6 +20,7 @@ use crate::protected_paths::{
 };
 use crate::secret_scanner::SecretScanner;
 use crate::task_budget::TaskExecutionBudget;
+use crate::task_changes::TaskChangesUndone;
 use crate::verification::CheckId;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -4592,6 +4593,79 @@ impl SessionStore {
         self.append_session_event(session_id, "patch_rolled_back", &payload)
     }
 
+    /// Records that the user took back changes of a whole task (spec 128).
+    pub(crate) fn append_task_changes_undone(
+        &self,
+        session_id: &str,
+        event: &TaskChangesUndone,
+    ) -> Result<()> {
+        let payload = serde_json::to_string(event).map_err(|error| {
+            crate::error::ClientError::Io(format!("task undo serialization: {error}"))
+        })?;
+        self.append_session_event(session_id, "task_changes_undone", &payload)
+    }
+
+    pub(crate) fn read_task_changes_undone(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<TaskChangesUndone>> {
+        Ok(self.undone_events(session_id).0)
+    }
+
+    /// The undos that no request has told the model about yet.
+    pub(crate) fn untold_task_changes_undone(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<TaskChangesUndone>> {
+        let (mut events, told) = self.undone_events(session_id);
+        Ok(events.split_off(told))
+    }
+
+    pub(crate) fn mark_task_undo_told(&self, session_id: &str, task_id: &str) -> Result<()> {
+        let payload = serde_json::json!({ "taskId": task_id }).to_string();
+        self.append_session_event(session_id, "task_undo_told", &payload)
+    }
+
+    /// Every undo in the active log, and how many of them the model knows.
+    fn undone_events(&self, session_id: &str) -> (Vec<TaskChangesUndone>, usize) {
+        let content = fs::read_to_string(self.session_log_path(session_id)).unwrap_or_default();
+        let mut events = Vec::new();
+        let mut told = 0;
+        for event in active_events(&content) {
+            match event.event_type.as_str() {
+                "task_changes_undone" => events.extend(serde_json::from_value(event.payload)),
+                "task_undo_told" => told = events.len(),
+                _ => {}
+            }
+        }
+        (events, told)
+    }
+
+    /// The tasks of the session that wrote a patch or ran a command that
+    /// changed files.
+    pub(crate) fn tasks_that_changed_files(&self, session_id: &str) -> Result<HashSet<String>> {
+        let content = fs::read_to_string(self.session_log_path(session_id)).unwrap_or_default();
+        Ok(active_events(&content)
+            .into_iter()
+            .filter(|event| match event.event_type.as_str() {
+                "patch_file_decided" => {
+                    serde_json::from_value::<PatchFileDecision>(event.payload.clone())
+                        .is_ok_and(|decision| decision.applied)
+                }
+                "verification_due" => {
+                    event.text("patchId").is_none_or(|patch| patch.is_empty())
+                        && event
+                            .payload
+                            .get("paths")
+                            .and_then(serde_json::Value::as_array)
+                            .is_some_and(|paths| !paths.is_empty())
+                }
+                _ => false,
+            })
+            .filter_map(|event| event.text("taskId"))
+            .collect())
+    }
+
     /// Every event of the session that decided something about a patch, and
     /// the patches a task still waits on.
     pub fn read_patch_events(&self, session_id: &str) -> Result<PatchEvents> {
@@ -5511,6 +5585,42 @@ impl SessionStore {
     ) -> Result<HashSet<String>> {
         let events = self.task_lineage_events(session_id, task_id)?;
         Ok(continuation_chain(&events, task_id))
+    }
+
+    /// [`Self::task_continuation_chain`] together with the request that
+    /// **Continue** sent again after a crash (spec 128).
+    ///
+    /// That request has an edge only when there was a plan to carry. Without
+    /// one it is known by what it is: the next task after the one it replaced,
+    /// with the same prompt.
+    pub(crate) fn task_with_continuations(
+        &self,
+        session_id: &str,
+        task_id: &str,
+    ) -> Result<HashSet<String>> {
+        let mut chain = self.task_continuation_chain(session_id, task_id)?;
+        let replaced = self.superseded_task_ids(session_id)?;
+        if replaced.is_empty() {
+            return Ok(chain);
+        }
+        let tasks = self.read_tasks(session_id)?;
+        let sent_again: Vec<(&str, &str)> = tasks
+            .windows(2)
+            .filter(|pair| {
+                replaced.contains(&pair[0].id) && pair[0].user_prompt == pair[1].user_prompt
+            })
+            .map(|pair| (pair[0].id.as_str(), pair[1].id.as_str()))
+            .collect();
+        while let Some(missing) = sent_again.iter().find_map(|(first, second)| {
+            match (chain.contains(*first), chain.contains(*second)) {
+                (true, false) => Some(*second),
+                (false, true) => Some(*first),
+                _ => None,
+            }
+        }) {
+            chain.extend(self.task_continuation_chain(session_id, missing)?);
+        }
+        Ok(chain)
     }
 
     /// The active events of a session, after confirming the task exists in it.

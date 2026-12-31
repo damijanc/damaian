@@ -534,8 +534,16 @@ impl ChatOrchestrator {
             self.conversation_window_tokens(),
             &self.scanner,
         );
-        let model_prompt =
+        let mut model_prompt =
             build_model_prompt_with_conversation(&context, &prompt_conversation, None);
+        let undone = self
+            .session_store
+            .untold_task_changes_undone(&session.id)
+            .unwrap_or_default();
+        if let Some(note) = crate::task_changes::undone_note(&undone) {
+            let note = self.scanner.redact(&note).text;
+            model_prompt = format!("{note}\n{model_prompt}");
+        }
         // A worker is never invited to hand off further work (spec 57 §5.0).
         let offer_handoffs = self.can_offer_worker(repository_root, &session.id)?;
         let messages = vec![
@@ -595,6 +603,12 @@ impl ChatOrchestrator {
         self.record_images_included(&session.id, &task.id, &options.images)?;
         self.session_store
             .append_chat_command_runs_sent(&session.id, &task.id, &sent_runs)?;
+        // A request that waited for a review of its context is not marked: the
+        // user may still decline it, and then the next one has to say this.
+        if !undone.is_empty() {
+            self.session_store
+                .mark_task_undo_told(&session.id, &task.id)?;
+        }
 
         self.run_agentic_turn(
             repository_root,

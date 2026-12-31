@@ -9686,6 +9686,8 @@ fn test_manifest() -> workspace_engine::CheckpointManifest {
             mode: 0o100644,
             expected_hash: None,
             expected_existed: None,
+            changed_by_others: false,
+            changed_by_command: false,
         }],
         excluded: vec![workspace_engine::CheckpointExclusion {
             path: ".env".to_string(),

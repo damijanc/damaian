@@ -72,6 +72,34 @@ pub struct CheckpointFile {
     pub expected_hash: Option<String>,
     #[serde(default)]
     pub expected_existed: Option<bool>,
+    /// Between two of Damaian's changes in this turn, the file was not as
+    /// Damaian had left it: somebody else's work is in it (spec 128).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed_by_others: bool,
+    /// A command changed the file after a patch had put it here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed_by_command: bool,
+}
+
+impl CheckpointFile {
+    /// The hash of the file when it was captured, `None` for no file.
+    pub(crate) fn captured_state(&self) -> Option<&str> {
+        self.hash.as_deref().filter(|_| self.existed)
+    }
+
+    /// The hash of what Damaian last left there, `None` for no file. Without a
+    /// seal nothing is known to be Damaian's, so it is the captured state.
+    pub(crate) fn left_state(&self) -> Option<&str> {
+        match self.expected_existed {
+            Some(existed) => self.expected_hash.as_deref().filter(|_| existed),
+            None => self.captured_state(),
+        }
+    }
+
+    /// Before Damaian writes the file once more: is it as Damaian left it?
+    fn note_change_by_others(&mut self, now: Option<&str>) {
+        self.changed_by_others |= now != self.left_state() && now != self.captured_state();
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,9 +275,9 @@ pub(crate) const EXECUTABLE_FILE_MODE: u32 = 0o100755;
 
 #[derive(Debug, Clone)]
 pub struct CheckpointStore {
-    config: Config,
-    audit_log: AuditLog,
-    path_policy: PathPolicy,
+    pub(crate) config: Config,
+    pub(crate) audit_log: AuditLog,
+    pub(crate) path_policy: PathPolicy,
 }
 
 impl CheckpointStore {
@@ -475,14 +503,7 @@ impl CheckpointStore {
                         manifest.checkpoint_id, file.path
                     ))
                 })?;
-                let bytes = store.read_blob(oid)?;
-                if let Some(parent) = absolute_path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                let temp_path = temp_path_for(&absolute_path);
-                std::fs::write(&temp_path, &bytes)?;
-                std::fs::rename(&temp_path, &absolute_path)?;
-                apply_mode(&absolute_path, file.mode)?;
+                write_back(&absolute_path, &store.read_blob(oid)?, file.mode)?;
                 result.restored_files.push(file.path.clone());
             } else {
                 std::fs::remove_file(&absolute_path)?;
@@ -513,9 +534,29 @@ impl CheckpointStore {
         repository_root: impl AsRef<Path>,
         manifest: &CheckpointManifest,
     ) -> Result<CheckpointManifest> {
+        self.seal_files(repository_root, manifest, |_| true)
+    }
+
+    /// [`Self::seal_checkpoint`] for the files that Damaian has just written.
+    /// What the user did to the others in the meantime stays theirs.
+    pub fn seal_paths(
+        &self,
+        repository_root: impl AsRef<Path>,
+        manifest: &CheckpointManifest,
+        paths: &[String],
+    ) -> Result<CheckpointManifest> {
+        self.seal_files(repository_root, manifest, |file| paths.contains(&file.path))
+    }
+
+    fn seal_files(
+        &self,
+        repository_root: impl AsRef<Path>,
+        manifest: &CheckpointManifest,
+        is_written: impl Fn(&CheckpointFile) -> bool,
+    ) -> Result<CheckpointManifest> {
         let root = self.path_policy.canonical_root(&repository_root)?;
         let mut sealed = manifest.clone();
-        for file in &mut sealed.files {
+        for file in sealed.files.iter_mut().filter(|file| is_written(file)) {
             let Ok(resolved) = self.path_policy.resolve_for_write(&root, &file.path) else {
                 continue;
             };
@@ -548,6 +589,7 @@ impl CheckpointStore {
             {
                 file.expected_hash = file.hash.clone();
                 file.expected_existed = Some(file.existed);
+                file.changed_by_others = false;
             }
         }
         self.write_manifest(&updated)
@@ -623,11 +665,24 @@ impl CheckpointStore {
         let mut updated = manifest.clone();
         let mut added = Vec::new();
         for requested in &paths {
-            if updated.files.iter().any(|file| file.path == requested.path)
-                || updated
-                    .excluded
-                    .iter()
-                    .any(|exclusion| exclusion.path == requested.path)
+            if let Some(file) = updated
+                .files
+                .iter_mut()
+                .find(|file| file.path == requested.path)
+            {
+                let now = self
+                    .path_policy
+                    .resolve_for_write(&root, &file.path)
+                    .ok()
+                    .and_then(|resolved| std::fs::read(resolved.absolute_path).ok())
+                    .map(|bytes| sha256(&bytes));
+                file.note_change_by_others(now.as_deref());
+                continue;
+            }
+            if updated
+                .excluded
+                .iter()
+                .any(|exclusion| exclusion.path == requested.path)
             {
                 continue;
             }
@@ -639,7 +694,7 @@ impl CheckpointStore {
                 PathOutcome::Excluded(exclusion) => updated.excluded.push(exclusion),
             }
         }
-        if added.is_empty() && updated.files.len() == manifest.files.len() {
+        if added.is_empty() {
             self.write_manifest(&updated)?;
             return Ok(updated);
         }
@@ -816,13 +871,7 @@ impl CheckpointStore {
             if before.state(&path) == after.state(&path) {
                 continue;
             }
-            // A patch captured this path before the turn started, and that
-            // snapshot is the older, more useful one.
-            if updated.files.iter().any(|file| file.path == path) {
-                continue;
-            }
-
-            let file = match before.snapshot(&path) {
+            let mut file = match before.snapshot(&path) {
                 Some(entry) => CheckpointFile {
                     path: path.clone(),
                     hash: Some(entry.hash.clone()),
@@ -832,6 +881,8 @@ impl CheckpointStore {
                     mode: entry.mode,
                     expected_hash: None,
                     expected_existed: None,
+                    changed_by_others: false,
+                    changed_by_command: false,
                 },
                 // Not in the before census: either committed and clean, or it
                 // did not exist at all.
@@ -845,6 +896,8 @@ impl CheckpointStore {
                         path: path.clone(),
                         expected_hash: None,
                         expected_existed: None,
+                        changed_by_others: false,
+                        changed_by_command: false,
                     },
                     None => CheckpointFile {
                         path: path.clone(),
@@ -855,10 +908,35 @@ impl CheckpointStore {
                         mode: FILE_MODE,
                         expected_hash: None,
                         expected_existed: None,
+                        changed_by_others: false,
+                        changed_by_command: false,
                     },
                 },
             };
-            updated.files.push(file);
+            // From the census rather than the disk, so that only what the
+            // command left counts as the command's.
+            match after.state(&path) {
+                Some(state) => {
+                    file.expected_hash = state.map(str::to_string);
+                    file.expected_existed = Some(state.is_some());
+                }
+                None => {
+                    let committed = self.committed_content(&root, &path)?;
+                    file.expected_existed = Some(committed.is_some());
+                    file.expected_hash = committed.as_deref().map(sha256);
+                }
+            }
+            // A patch captured this path before the turn started, and that
+            // snapshot is the older, more useful one.
+            match updated.files.iter_mut().find(|known| known.path == path) {
+                Some(known) => {
+                    known.note_change_by_others(file.captured_state());
+                    known.expected_hash = file.expected_hash;
+                    known.expected_existed = file.expected_existed;
+                    known.changed_by_command = true;
+                }
+                None => updated.files.push(file),
+            }
         }
 
         // The tree and its ref have to be rebuilt: the new blobs are only
@@ -1077,6 +1155,8 @@ impl CheckpointStore {
                 origin: requested.origin,
                 expected_hash: None,
                 expected_existed: None,
+                changed_by_others: false,
+                changed_by_command: false,
             })),
             // Absent now means the turn is about to create it, and restore
             // deletes it rather than inferring intent from absence.
@@ -1090,13 +1170,15 @@ impl CheckpointStore {
                     mode: FILE_MODE,
                     expected_hash: None,
                     expected_existed: None,
+                    changed_by_others: false,
+                    changed_by_command: false,
                 }))
             }
             Err(error) => Err(ClientError::from(error)),
         }
     }
 
-    fn write_manifest(&self, manifest: &CheckpointManifest) -> Result<()> {
+    pub(crate) fn write_manifest(&self, manifest: &CheckpointManifest) -> Result<()> {
         let dir = self.manifests_dir(&manifest.repository_id);
         std::fs::create_dir_all(&dir)?;
         let serialized = serde_json::to_string_pretty(manifest).map_err(|error| {
@@ -1226,6 +1308,17 @@ fn directory_bytes(root: &Path) -> u64 {
         }
     }
     total
+}
+
+/// Replaces a file with the bytes and the mode of its copy.
+pub(crate) fn write_back(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temp_path = temp_path_for(path);
+    std::fs::write(&temp_path, bytes)?;
+    std::fs::rename(&temp_path, path)?;
+    apply_mode(path, mode)
 }
 
 fn temp_path_for(path: &Path) -> PathBuf {

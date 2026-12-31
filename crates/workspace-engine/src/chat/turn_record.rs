@@ -350,6 +350,12 @@ impl ChatOrchestrator {
         session: &Session,
         task: &Task,
     ) {
+        // Without a review after each patch, a turn goes on after a change, and
+        // the user may edit the same file meanwhile. Each change was sealed as
+        // it was made; doing it here would call the user's work Damaian's.
+        if matches!(self.review_after_each_patch(), Ok(false)) {
+            return;
+        }
         let Ok(Some(manifest)) = self
             .checkpoint_store
             .read_checkpoint_for_task(&session.repository_id, &task.id)
