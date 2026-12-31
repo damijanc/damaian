@@ -830,6 +830,13 @@ pub struct ChatTurnOptions {
     /// without images byte-identical.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageRef>,
+    /// The progress digest at the start of the current run of rounds (spec 107
+    /// D3). An approval resumes the turn with its rounds, so the comparison
+    /// they are judged by has to come along: started anew, a turn approved
+    /// just before its checkpoint looks as if it made no progress. Set by the
+    /// engine; callers leave it `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_start: Option<String>,
 }
 
 impl ChatTurnOptions {

@@ -66,7 +66,7 @@ impl ChatOrchestrator {
         // resume cannot remind twice (spec 66 §5.2).
         plan_reminder_sent: bool,
         sink: &mut TurnSink<'_>,
-        turn_options: ChatTurnOptions,
+        mut turn_options: ChatTurnOptions,
         // The open segment a paused turn left behind, validated against the
         // durable `segment_started` record before it is reused (spec 103 Task 5).
         segment_pause: Option<&TaskSegmentPauseState>,
@@ -258,16 +258,19 @@ impl ChatOrchestrator {
             && !turn_options.verification_turn
             && self.config.agent_max_task_tokens.is_none())
         .then(|| {
-            OrdinaryContinuation::new(
-                self.config.task_budget_policy().default,
+            let start = turn_options.progress_start.clone().unwrap_or_else(|| {
                 self.segment_progress_digest(
                     plan.as_ref(),
                     &step_evidence,
                     &completed_tool_rounds,
                     &turn_notes,
-                ),
-            )
+                )
+            });
+            OrdinaryContinuation::new(self.config.task_budget_policy().default, start)
         });
+        turn_options.progress_start = ordinary_continuation
+            .as_ref()
+            .map(|ordinary| ordinary.start_digest.clone());
         // A request prepared for an automatic boundary is reused for the very
         // next model call, so one threshold crossing records one compaction
         // attempt rather than preparing the same request twice.
@@ -2622,6 +2625,7 @@ impl ChatOrchestrator {
                 exploration_rounds: exploration_allowance,
             } = decision
             {
+                st.turn_options.progress_start = Some(digest.clone());
                 ordinary.advance(totals, digest, action_allowance);
                 st.action_rounds = 0;
                 st.exploration_rounds = 0;

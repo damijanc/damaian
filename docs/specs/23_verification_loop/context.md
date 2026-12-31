@@ -318,6 +318,12 @@ A repair is a patch, and a patch ends the turn (§1). So one repair attempt is:
   `outcome: "repair_limit_exhausted"`, and the report leads with what still
   fails. Spec 96's explicit **Continue repair** action can start exactly one
   more attempt; it does not raise the limit or run on its own.
+- **The limit counts repairs in a row, not attempts** (fixed 2026-12-31). The
+  attempt number grows with every verified patch of the session, so after 16
+  patches a session got no repair at all. `repairs_in_a_row`
+  (`verification.rs`) counts the latest attempts that a repair led to: a patch
+  proposed in the task of the verification it answers, before that one finished,
+  or by **Continue repair** or **Try to fix**. Any other patch starts at none.
 - **No changed file, no further attempt.** If a repair turn ends without
   proposing a patch, that turn records `outcome: "no_repair_applied"` and
   stops with status `Failed`. It does not ask again. If it proposes a patch

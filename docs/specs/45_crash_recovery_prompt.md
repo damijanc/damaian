@@ -256,7 +256,9 @@ to run a command that had already run. `cancelled` rather than `complete`,
 because the command ran but the conversation that asked for it produced no
 answer. The patch card closes its task out the same way, once no file is left
 pending — a patch is answered per file, so one apply is not the end of the
-question.
+question. When a verification is due for the patch, it starts after the close-out
+(added 2026-12-31), as it does for a patch of a live turn. Without it nothing
+followed the click, and the task stood still until the user wrote something.
 
 The close-out applies only while the task still waits on the proposal the card
 showed: the request names it (`proposal_id`, the command's `proposalId` or the

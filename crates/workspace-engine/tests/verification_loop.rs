@@ -3389,6 +3389,141 @@ fn exhausting_the_repair_limit_reports_what_still_fails() {
     let _ = fs::remove_dir_all(&data_dir);
 }
 
+/// The limit is about repairs. A session with many patches is not at it only
+/// because each of them was verified.
+#[test]
+fn patches_that_are_no_repairs_do_not_use_up_the_repair_limit() {
+    let root = temp_dir("repair-limit-patches");
+    let data_dir = temp_dir("repair-limit-patches-data");
+    cargofile(&root);
+    let shell = progress_shell(&root);
+    // The build passes, so that the tests are what fails.
+    let script = fs::read_to_string(&shell).unwrap();
+    let builds = "#!/bin/sh\ncase \"$*\" in *'cargo check'*) exit 0;; esac\n";
+    fs::write(&shell, script.replacen("#!/bin/sh\n", builds, 1)).unwrap();
+    let shell = shell.to_string_lossy().to_string();
+    let engine = verify_engine_with_retry(
+        &root,
+        &data_dir,
+        &shell,
+        &["cargo test", "cargo check --tests"],
+        &[],
+        1,
+    );
+    let (session, _task) = applied_change(
+        &engine,
+        &root,
+        &[("src/a.rs", "let a = 1;\n", "let a = 2;\n")],
+    );
+    let apply = |patch_id: &str| {
+        engine
+            .edit_orchestrator
+            .apply_stored_patch(&root, patch_id, None, None, "tester", false)
+            .expect("the patch applies")
+    };
+    let patching = |value: u32| {
+        MockModelAdapter::new_sequence_with_tool_calls(
+            vec![String::new()],
+            vec![vec![patch_call("src/a.rs", &format!("let a = {value};\n"))]],
+        )
+    };
+    // One repair is allowed, and it does not help.
+    let repair = run_verification(&engine, &root, &session, &mut patching(3));
+    apply(&repair.patch_proposal.expect("a first repair").patch_id);
+    let limited = run_verification(&engine, &root, &session, &mut MockModelAdapter::new(""));
+    assert_eq!(
+        limited.verification_report.unwrap().outcome,
+        Some(VerificationOutcome::RepairLimitExhausted)
+    );
+
+    // The user asks for something else, which fails for the first time.
+    let cancel = CancelToken::new();
+    let mut on_token = |_token: &str| {};
+    let mut on_progress = |_event: TurnProgress| {};
+    let mut sink = TurnSink {
+        on_token: &mut on_token,
+        on_progress: &mut on_progress,
+        cancel: &cancel,
+        steering: None,
+    };
+    let asked = engine
+        .chat_orchestrator
+        .ask_with_session(
+            &root,
+            "Set it to 9.",
+            &[],
+            Some(&session),
+            &mut patching(9),
+            &mut sink,
+        )
+        .expect("the turn should run");
+    let patch = asked.patch_proposal.expect("a patch");
+    apply(&patch.patch_id);
+    mark_baselines_passed(&engine, &root, &session, &asked.task.id);
+
+    let result = run_verification(&engine, &root, &session, &mut patching(10));
+    assert!(
+        result.patch_proposal.is_some(),
+        "the new failure gets its repair: {}",
+        result.response
+    );
+    assert_eq!(
+        started_attempts(&outcome_events(&engine, &session)),
+        vec![0, 1, 2],
+        "attempts are still counted over the session"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&data_dir);
+}
+
+/// What counts as a repair, by the task that proposed the patch.
+#[test]
+fn only_consecutive_repairs_count_towards_the_limit() {
+    let due = |task: &str| VerificationEvent::Due {
+        task_id: task.to_string(),
+        patch_id: "patch".to_string(),
+        paths: Vec::new(),
+        checks: Vec::new(),
+    };
+    let started = |task: &str| VerificationEvent::Started {
+        task_id: task.to_string(),
+        attempt: 0,
+        checks: Vec::new(),
+    };
+    let finished = |task: &str, outcome| VerificationEvent::Finished {
+        task_id: task.to_string(),
+        outcome,
+    };
+    let count = |events: &[VerificationEvent]| {
+        workspace_engine::verification::repairs_in_a_row(events, |task| task.starts_with("verify"))
+    };
+    let failed = VerificationOutcome::RepairLimitExhausted;
+    let passed = VerificationOutcome::Passed;
+
+    let mut events = vec![due("ask"), started("verify_1")];
+    assert_eq!(count(&events), 0);
+    // Started again after an interruption: still the same attempt.
+    events.push(started("verify_1b"));
+    assert_eq!(count(&events), 0);
+    events.extend([due("verify_1b"), started("verify_2")]);
+    assert_eq!(count(&events), 1);
+    // **Continue repair** and **Try to fix** repair in a task of their own.
+    events.extend([
+        finished("verify_2", failed),
+        due("verify_3"),
+        started("verify_4"),
+    ]);
+    assert_eq!(count(&events), 2);
+    // The checks passed and the plan went on in the same task.
+    events.extend([
+        finished("verify_4", passed),
+        due("verify_4"),
+        started("verify_5"),
+    ]);
+    assert_eq!(count(&events), 0);
+}
+
 /// Spec 102 Task 4: an ineffective repair stops on the second identical result
 /// even though the configured limit is sixteen. The redundant patch is not
 /// exposed, another attempt is not spent, and the typed stop is durable.

@@ -2484,6 +2484,16 @@ impl ChatOrchestrator {
                 file_hashes,
             );
         }
+        let started_by_damaian: BTreeSet<String> = self
+            .session_store
+            .read_tasks(&session.id)?
+            .into_iter()
+            .filter(|task| is_damaian_task_prompt(&task.user_prompt))
+            .map(|task| task.id)
+            .collect();
+        let repairs = crate::verification::repairs_in_a_row(events.iter(), |task| {
+            started_by_damaian.contains(task)
+        });
         let has_uncertain = preliminary
             .provenance
             .iter()
@@ -2494,7 +2504,7 @@ impl ChatOrchestrator {
             // answer decides whether one ordinary repair turn runs. A
             // non-worker session keeps the report and starts no repair.
             if has_uncertain
-                && attempt < self.config.agent_tool_retry_limit
+                && repairs < self.config.agent_tool_retry_limit
                 && self.session_store.worker_record(&session.id)?.is_some()
             {
                 return self.pause_for_uncertain_repair(
@@ -2533,7 +2543,7 @@ impl ChatOrchestrator {
                 file_hashes,
             );
         }
-        if attempt >= self.config.agent_tool_retry_limit {
+        if repairs >= self.config.agent_tool_retry_limit {
             // The limit is a stop, for every session kind. A worker has no
             // user typing "continue", so spec 96 gives both kinds the same
             // explicit *Continue repair* action instead of one of them

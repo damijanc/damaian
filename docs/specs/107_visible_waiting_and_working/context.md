@@ -78,6 +78,11 @@ from the owner's screenshots and these session logs:
   progress digest advances and totals are under the ceilings; pause with the
   existing card when progress stops or a ceiling is reached. Ask, Plan and
   Review modes keep the 16-round pause.
+  *Fixed 2026-12-31:* the digest a run of rounds is compared with is saved with
+  a paused turn (`ChatTurnOptions::progress_start`). An approval resumes the turn
+  with its rounds but took a new digest, so a turn approved shortly before its
+  checkpoint stopped with `no_progress` although it had read new files. A crossed
+  checkpoint and **Continue** still start a new comparison.
   Part of D3 (added 2026-11-10, owner): verification scope follows the same
   decision. Today `chat.rs` (≈2690, `at_completion = plan.is_none_or(…)`)
   treats a task with **no plan** as complete at every patch, because a planless

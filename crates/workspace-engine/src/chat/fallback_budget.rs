@@ -258,6 +258,8 @@ impl ChatOrchestrator {
                 messages.push(ModelMessage::user(note));
                 let turn_options = ChatTurnOptions {
                     round_budget_extension: rounds_granted,
+                    // **Continue** grants new rounds, judged on their own.
+                    progress_start: None,
                     ..pending.turn_options
                 };
                 let segment_pause = pending.segment.clone();

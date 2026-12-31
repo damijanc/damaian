@@ -1944,7 +1944,7 @@ unasked.
 
 **The task failed with the repair limit exhausted.** The report lists what still
 fails; the agent's repairs did not fix it within `agent_tool_retry_limit`
-(default 16). Choose **Continue repair** on the report to start exactly one more
+(default 16, counted over repairs in a row; other patches do not count). Choose **Continue repair** on the report to start exactly one more
 attempt with the failing evidence, or raise the limit if the work genuinely
 needs more. The action does not raise the limit and does not retry on its own; a
 second click while that repair is pending is refused. It is offered again if the

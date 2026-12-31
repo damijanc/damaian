@@ -12118,7 +12118,9 @@ function createReattachedApprovalCard(approval) {
     command:
       "Approving runs the command on its own: the conversation that proposed it ended with " +
       "the crash, so nothing is fed back to the model.",
-    patch: "The patch is still on disk and still applies. Reviewing it here changes nothing else.",
+    patch:
+      "The patch is still on disk and still applies. Applying it runs the checks and goes on " +
+      "with the task.",
     // The one reattached approval that genuinely continues: a paused plan
     // review keeps its turn on disk, so approving picks the work back up
     // rather than running something in isolation.
@@ -12217,9 +12219,18 @@ function createReattachedApprovalCard(approval) {
       {
         // A patch is answered per file and can end up part applied and part
         // rejected, so "resolved" is the only honest single word for it.
-        onResolved: () => {
+        onResolved: async ({ verificationDue }) => {
           settlePendingDecision(wrapper);
-          return resolveReattachedApproval(approval, "resolved");
+          await resolveReattachedApproval(approval, "resolved");
+          // The turn that proposed it has ended, so the checks are what goes on
+          // with the task, as after a patch of a live turn.
+          if (verificationDue) {
+            await verifyReviewedPatch(
+              review,
+              approval.taskId || "",
+              patchRepoFor(approval.sessionId),
+            );
+          }
         },
         // Spec 115: the engine superseded it, so it is no longer waiting.
         // Closing it out also drops it from `reattachedApprovals`, which would

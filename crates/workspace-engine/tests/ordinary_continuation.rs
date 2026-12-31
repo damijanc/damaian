@@ -230,3 +230,85 @@ fn a_lowered_task_budget_stops_continuation_at_its_ceiling() {
 
     let _ = fs::remove_dir_all(&repo);
 }
+
+/// A command that needs the user's approval, in the middle of the turn.
+fn approved_call() -> ToolCall {
+    ToolCall {
+        id: "call_touch".to_string(),
+        name: "run_command".to_string(),
+        arguments_json: r#"{"command":"touch src/b.rs","reason":"Add a file."}"#.to_string(),
+    }
+}
+
+/// Runs `before` rounds, one approved command and the rounds of `after`.
+fn turn_with_an_approval(
+    name: &str,
+    before: usize,
+    after: MockModelAdapter,
+) -> (PathBuf, ChatTurnResult) {
+    let repo = temp_repo(name);
+    let engine = WorkspaceEngine::new(config(&repo));
+    let mut calls: Vec<Vec<ToolCall>> = (0..before)
+        .map(|index| vec![progressing_call(index)])
+        .collect();
+    calls.push(vec![approved_call()]);
+    let mut first = MockModelAdapter::new_sequence_with_tool_calls(
+        calls.iter().map(|_| String::new()).collect(),
+        calls,
+    );
+    let paused = ask(&engine, &repo, None, "Survey the source tree", &mut first);
+    let proposal = paused.command_proposal.expect("the command asks first").id;
+
+    // A new engine, so that only what the pause saved is known.
+    let engine = WorkspaceEngine::new(config(&repo));
+    let mut after = after;
+    let cancel = CancelToken::new();
+    let mut on_token = |_token: &str| {};
+    let mut on_progress = |_event: TurnProgress| {};
+    let mut sink = TurnSink {
+        on_token: &mut on_token,
+        on_progress: &mut on_progress,
+        cancel: &cancel,
+        steering: None,
+    };
+    let result = engine
+        .chat_orchestrator
+        .resume_after_command_decision(&proposal, true, "tester", &mut after, &mut sink)
+        .expect("the approved command should resume the turn");
+    (repo, result)
+}
+
+/// The rounds before an approval count towards the checkpoint, so what they
+/// found counts as progress too.
+#[test]
+fn an_approval_just_before_the_checkpoint_does_not_stop_the_turn() {
+    let (repo, result) = turn_with_an_approval("approval", 15, MockModelAdapter::new("Done."));
+
+    assert!(
+        result.round_budget_proposal.is_none(),
+        "the turn read new things before the approval"
+    );
+    assert_eq!(result.response.trim(), "Done.");
+    assert_eq!(audit_events(&repo, "ordinary_continuation").len(), 1);
+    assert!(audit_events(&repo, "ordinary_continuation_declined").is_empty());
+
+    let _ = fs::remove_dir_all(&repo);
+}
+
+/// The kept start is the one of the current run of rounds: once a checkpoint
+/// was crossed, what came before it is no longer progress.
+#[test]
+fn an_approval_does_not_let_a_turn_without_progress_go_on() {
+    let (repo, result) = turn_with_an_approval(
+        "approval-no-progress",
+        15,
+        MockModelAdapter::new_sequence((0..40).map(|_| repeating_round()).collect()),
+    );
+
+    assert!(result.round_budget_proposal.is_some());
+    let declined = audit_events(&repo, "ordinary_continuation_declined");
+    assert_eq!(declined.len(), 1, "{declined:?}");
+    assert_eq!(field(&declined[0], "reason"), "no_progress");
+
+    let _ = fs::remove_dir_all(&repo);
+}

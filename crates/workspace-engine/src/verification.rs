@@ -1574,6 +1574,49 @@ impl VerificationDue {
     }
 }
 
+/// How many repairs in a row led to the latest attempt, which is what the
+/// repair limit bounds (spec 23 `context.md` §5). A patch that is no repair
+/// starts again at none, however many attempts the session has had.
+///
+/// A repair is proposed in the task of the verification it answers, before that
+/// one finished, or in a task the user started for it. `is_repair_task` says
+/// whether a task was started to verify or to repair; one of these that never
+/// verified anything itself was started to repair.
+pub fn repairs_in_a_row<'a>(
+    events: impl IntoIterator<Item = &'a VerificationEvent>,
+    is_repair_task: impl Fn(&str) -> bool,
+) -> u32 {
+    let mut repairs = 0u32;
+    let mut open = None;
+    let mut verified = BTreeSet::new();
+    let mut due_for_repair = None;
+    for event in events {
+        match event {
+            VerificationEvent::Due { task_id, .. } => {
+                let task = task_id.as_str();
+                due_for_repair =
+                    Some(open == Some(task) || (is_repair_task(task) && !verified.contains(task)));
+            }
+            VerificationEvent::Started { task_id, .. } => {
+                // Without a new `Due` this is the same attempt, started again.
+                match due_for_repair.take() {
+                    Some(true) => repairs = repairs.saturating_add(1),
+                    Some(false) => repairs = 0,
+                    None => {}
+                }
+                open = Some(task_id.as_str());
+                verified.insert(task_id.as_str());
+            }
+            VerificationEvent::Finished { task_id, .. } => {
+                open = None;
+                verified.insert(task_id.as_str());
+            }
+            _ => {}
+        }
+    }
+    repairs
+}
+
 /// Everything the events say, folded once.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VerificationState {
@@ -1581,8 +1624,9 @@ pub struct VerificationState {
     /// interrupted verification is still due, which is what makes recovery
     /// offer it again.
     pub due: Option<VerificationDue>,
-    /// The attempt of the latest `Started`. Attempt 0 is the first
-    /// verification; repairs are 1 to `agent_tool_retry_limit`.
+    /// The attempt of the latest `Started`, counted over the whole session.
+    /// Attempt 0 is its first verification. The repair limit counts
+    /// [`repairs_in_a_row`] instead.
     pub attempt: u32,
     /// Selected checks in first-selected order.
     pub selected: Vec<CheckId>,

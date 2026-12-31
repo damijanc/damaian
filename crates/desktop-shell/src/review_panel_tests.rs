@@ -470,7 +470,7 @@ fn send_rejects_then_settles_then_starts_one_turn() {
     assert!(app_js_function("verifyReviewedPatch").contains("await startVerification("));
     assert!(
         app_js_function("createReattachedApprovalCard")
-            .contains(r#"return resolveReattachedApproval(approval, "resolved");"#)
+            .contains(r#"await resolveReattachedApproval(approval, "resolved");"#)
     );
 
     let request = inner(review, "requestChanges");

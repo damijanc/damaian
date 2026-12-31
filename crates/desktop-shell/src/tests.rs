@@ -3140,6 +3140,14 @@ fn app_js_settles_a_reattached_patch_when_it_is_superseded_or_resolved() {
         patch.contains(r#"return resolveReattachedApproval(approval, "superseded");"#),
         "a superseded patch is closed out and leaves the recovery list: {patch}"
     );
+    let closed = patch.find(r#""resolved");"#).unwrap();
+    let verified = patch
+        .find("verifyReviewedPatch(")
+        .expect("applying a reattached patch goes on with its checks");
+    assert!(
+        closed < verified && patch[closed..verified].contains("if (verificationDue)"),
+        "the checks follow the close-out, and only when some are due: {patch}"
+    );
 }
 
 /// Found closing out spec 115 (Task 4): every reattached card frees the
