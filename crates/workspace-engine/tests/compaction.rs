@@ -405,6 +405,7 @@ fn seed_facts(engine: &WorkspaceEngine, session: &Session, task: &Task) {
                 applied: true,
                 applied_hashes: std::collections::BTreeMap::new(),
                 accepted_hunks: std::collections::BTreeMap::new(),
+                automatic: false,
             },
         )
         .unwrap();
@@ -421,6 +422,7 @@ fn seed_facts(engine: &WorkspaceEngine, session: &Session, task: &Task) {
                 applied: false,
                 applied_hashes: std::collections::BTreeMap::new(),
                 accepted_hunks: std::collections::BTreeMap::new(),
+                automatic: false,
             },
         )
         .unwrap();

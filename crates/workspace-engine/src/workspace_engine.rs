@@ -82,10 +82,14 @@ impl WorkspaceEngine {
     /// classifier's `Setting` cause can name where each `require_approval_for_*`
     /// key came from without re-resolving config (spec 62 Correction C4).
     pub fn new_with_report(config: Config, report: &RepositoryConfigReport) -> Self {
-        Self::build(
+        let mut engine = Self::build(
             config.clone(),
             CommandPolicy::new_with_report(config, report),
-        )
+        );
+        engine
+            .chat_orchestrator
+            .set_settings_files(report.settings_files.clone());
+        engine
     }
 
     fn build(config: Config, command_policy: CommandPolicy) -> Self {

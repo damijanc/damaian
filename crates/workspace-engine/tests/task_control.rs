@@ -1172,6 +1172,7 @@ fn a_continued_task_without_open_work_can_propose_a_plan_that_is_reviewed() {
                 applied: true,
                 applied_hashes: Default::default(),
                 accepted_hunks: Default::default(),
+                automatic: false,
             },
         )
         .unwrap();

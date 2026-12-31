@@ -349,6 +349,38 @@ pub struct RepositoryConfigReport {
     /// and this carries the clear reason. Callers surface these as warnings;
     /// they are never printed to stdout.
     pub warnings: Vec<String>,
+    /// The files this load read, so one setting can be read again while a turn
+    /// runs. `None` for a report that no load produced.
+    pub settings_files: Option<SettingsFiles>,
+}
+
+/// Where a loaded configuration came from (spec 128 requirement 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsFiles {
+    base_data_dir: PathBuf,
+    user: Option<PathBuf>,
+    repository: Option<PathBuf>,
+    admin: Option<PathBuf>,
+    repository_root: Option<PathBuf>,
+}
+
+impl SettingsFiles {
+    /// Whether the files say *now* that each patch waits for a review. A file
+    /// that cannot be read is an error, which the caller takes as "ask".
+    pub(crate) fn review_after_each_patch(&self) -> Result<bool> {
+        let base = Config {
+            data_dir: self.base_data_dir.clone(),
+            ..Config::default()
+        };
+        Config::load_scoped(
+            base,
+            self.user.as_deref(),
+            self.repository.as_deref(),
+            self.admin.as_deref(),
+            self.repository_root.as_deref(),
+        )
+        .map(|(config, _)| config.require_approval_for_file_edits)
+    }
 }
 
 impl RepositoryConfigReport {
@@ -1582,6 +1614,13 @@ impl Config {
     ) -> Result<(Self, RepositoryConfigReport)> {
         let mut report = RepositoryConfigReport {
             repository_root: repository_root.map(Path::to_path_buf),
+            settings_files: Some(SettingsFiles {
+                base_data_dir: config.data_dir.clone(),
+                user: user_path.map(Path::to_path_buf),
+                repository: repo_path.map(Path::to_path_buf),
+                admin: admin_path.map(Path::to_path_buf),
+                repository_root: repository_root.map(Path::to_path_buf),
+            }),
             ..RepositoryConfigReport::default()
         };
         if let Some(path) = user_path

@@ -1639,6 +1639,8 @@ impl ChatOrchestrator {
                         failed_browser_calls: &mut st.failed_browser_calls,
                         force_approval,
                         force_approval_cause: &force_approval_cause,
+                        hook_wants_review: (before_effect == BeforeToolEffect::SatisfiedApproval)
+                            .then(|| before_tool.deciding_hook.clone().unwrap_or_default()),
                         after_tool_action: &after_tool_action,
                         command_findings: None,
                         command_termination: None,

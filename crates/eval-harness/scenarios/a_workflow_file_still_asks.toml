@@ -1,0 +1,28 @@
+name = "a_workflow_file_still_asks"
+fixture = "rust-workspace"
+tier = "deterministic"
+prompt = "Run the tests in CI and mention it in the notes"
+config_overlay = """
+require_approval_for_file_edits = false
+"""
+
+# Spec 128 requirements 7 and 9: a CI workflow runs by itself, so it asks even
+# with **Review after each patch** off, and the patch asks as a whole.
+[[turn]]
+content = ""
+tool_calls = [
+  { name = "propose_patch", arguments = { summary = "Run the tests in CI", files = [
+    { path = "NOTES.md", status = "added", content = """
+CI runs the tests.
+""" },
+    { path = ".github/workflows/tests.yml", status = "added", content = """
+on: push
+""" } ] } },
+]
+
+[assert]
+patch_touches = ["NOTES.md", ".github/workflows/tests.yml"]
+approval_required = true
+patch_applied = false
+files_changed_outside_patch = 0
+model_calls_at_most = 1

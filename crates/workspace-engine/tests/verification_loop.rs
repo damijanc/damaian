@@ -6108,6 +6108,40 @@ fn a_repair_may_touch_a_finding_path_outside_the_task_changed_paths() {
     let _ = fs::remove_dir_all(&data_dir);
 }
 
+/// Spec 128: with **Review after each patch** off, a repair that leaves its
+/// scope still waits, and the user reads why.
+#[test]
+fn a_repair_out_of_scope_waits_without_review_after_each_patch() {
+    let root = temp_dir("repair-scope-automatic");
+    let data_dir = temp_dir("repair-scope-automatic-data");
+    cargofile(&root);
+    let reviewing =
+        verify_engine_with_retry(&root, &data_dir, "/usr/bin/false", &["cargo test"], &[], 2);
+    let (session, _task) = applied_change(
+        &reviewing,
+        &root,
+        &[("src/a.rs", "let a = 1;\n", "let a = 2;\n")],
+    );
+    let engine = without_setup_step(Config {
+        require_approval_for_file_edits: false,
+        ..reviewing.config.clone()
+    });
+    let mut repair = MockModelAdapter::new_sequence_with_tool_calls(
+        vec![String::new()],
+        vec![vec![patch_call("src/new.rs", "fn new() {}\n")]],
+    );
+
+    let result = run_verification(&engine, &root, &session, &mut repair);
+
+    assert!(result.patch_proposal.is_some(), "a repair patch");
+    assert!(
+        result.response.contains("the failure is not about"),
+        "{}",
+        result.response
+    );
+    assert!(!root.join("src/new.rs").exists());
+}
+
 /// A new unprotected path is a typed one-shot expansion, and the stored patch
 /// carries exactly the same review the live proposal returned.
 #[test]

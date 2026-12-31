@@ -482,6 +482,10 @@ pub struct PatchFileDecision {
     /// which a caller must not read as "no hunks".
     #[serde(default)]
     pub accepted_hunks: BTreeMap<String, Vec<String>>,
+    /// Damaian wrote these files by itself, without a click (spec 128). Left
+    /// out when false, so the record of a user's decision keeps its form.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
 }
 
 /// Files of an applied patch that were put back as they were (spec 120 §5.4).
@@ -8939,6 +8943,7 @@ mod tests {
                     )
                 })
                 .collect(),
+            automatic: false,
         }
     }
 

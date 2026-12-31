@@ -1101,6 +1101,7 @@ mod tests {
                 applied: true,
                 applied_hashes: std::collections::BTreeMap::new(),
                 accepted_hunks: std::collections::BTreeMap::new(),
+                automatic: false,
             },
             PatchFileDecision {
                 task_id: "task_2".to_string(),
@@ -1109,6 +1110,7 @@ mod tests {
                 applied: true,
                 applied_hashes: std::collections::BTreeMap::new(),
                 accepted_hunks: std::collections::BTreeMap::new(),
+                automatic: false,
             },
             PatchFileDecision {
                 task_id: "task_1".to_string(),
@@ -1117,6 +1119,7 @@ mod tests {
                 applied: false,
                 applied_hashes: std::collections::BTreeMap::new(),
                 accepted_hunks: std::collections::BTreeMap::new(),
+                automatic: false,
             },
         ];
         let verification = vec![VerificationEvent::Check {

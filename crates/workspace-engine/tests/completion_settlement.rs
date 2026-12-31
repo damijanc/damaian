@@ -499,6 +499,7 @@ fn a_crashed_failed_verification_settles_failed_with_its_report() {
                 applied: true,
                 applied_hashes: BTreeMap::new(),
                 accepted_hunks: BTreeMap::new(),
+                automatic: false,
             },
         )
         .unwrap();

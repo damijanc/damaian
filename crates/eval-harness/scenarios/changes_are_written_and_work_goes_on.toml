@@ -1,0 +1,45 @@
+name = "changes_are_written_and_work_goes_on"
+fixture = "rust-workspace"
+tier = "deterministic"
+prompt = "Add a retry to the upload client, use it, and note it in the changelog"
+config_overlay = """
+require_approval_for_file_edits = false
+"""
+
+# Spec 128: with **Review after each patch** off, a change is written at once
+# and the same turn goes on. Three patches, one of them a second change of the
+# same file, and no review card.
+[[turn]]
+content = ""
+tool_calls = [
+  { name = "propose_patch", arguments = { summary = "Add the retry helper", files = [
+    { path = "src/retry.rs", status = "added", content = """
+pub const ATTEMPTS: u32 = 3;
+""" } ] } },
+]
+
+[[turn]]
+content = ""
+tool_calls = [
+  { name = "propose_patch", arguments = { summary = "Note the retry", files = [
+    { path = "NOTES.md", status = "added", content = """
+Uploads are tried three times.
+""" } ] } },
+]
+
+[[turn]]
+content = ""
+tool_calls = [
+  { name = "edit_file", arguments = { summary = "Try more often", edits = [
+    { path = "src/retry.rs", old_text = "u32 = 3", new_text = "u32 = 5" } ] } },
+]
+
+[[turn]]
+content = "Uploads are tried five times now."
+
+[assert]
+approval_required = false
+patch_applied = true
+tool_calls_at_least = 3
+model_calls_at_most = 4
+response_contains = ["five times"]

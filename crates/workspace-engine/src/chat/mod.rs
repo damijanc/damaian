@@ -125,6 +125,7 @@ use std::sync::Arc;
 
 mod actions;
 mod after_patch;
+mod auto_changes;
 pub(crate) use after_patch::saved_request_path;
 mod agentic_turn;
 mod ask;
@@ -236,6 +237,8 @@ pub struct ChatOrchestrator {
     user_present: bool,
     /// See [`Self::disable_setup_step_for_tests`].
     setup_step: bool,
+    /// See [`Self::set_settings_files`].
+    settings_files: Option<crate::config::SettingsFiles>,
 }
 
 impl ChatOrchestrator {
@@ -292,7 +295,15 @@ impl ChatOrchestrator {
             chat_commands: false,
             user_present: false,
             setup_step: true,
+            settings_files: None,
         }
+    }
+
+    /// Where the settings were loaded from, so **Review after each patch** can
+    /// be read again before each change of a running turn (spec 128). Without
+    /// it the loaded configuration is the only answer there is.
+    pub(crate) fn set_settings_files(&mut self, files: Option<crate::config::SettingsFiles>) {
+        self.settings_files = files;
     }
 
     /// Marks this orchestrator as the MCP server's (spec 52 D8): semantic

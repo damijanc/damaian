@@ -614,6 +614,7 @@ fn a_patch_the_log_already_decided_is_not_reattached() {
                 applied: true,
                 applied_hashes: Default::default(),
                 accepted_hunks: Default::default(),
+                automatic: false,
             },
         )
         .unwrap();

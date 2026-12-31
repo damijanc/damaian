@@ -2597,6 +2597,7 @@ mod tests {
                     applied: true,
                     applied_hashes: Default::default(),
                     accepted_hunks: Default::default(),
+                    automatic: false,
                 },
             )
             .unwrap();

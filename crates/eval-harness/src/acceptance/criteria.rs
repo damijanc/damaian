@@ -595,6 +595,7 @@ mod tests {
                     applied: false,
                     applied_hashes: BTreeMap::new(),
                     accepted_hunks: BTreeMap::new(),
+                    automatic: false,
                 },
             )
             .unwrap();

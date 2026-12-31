@@ -267,6 +267,36 @@ impl PatchStore {
     }
 }
 
+/// Who a change is recorded for when nobody clicked (spec 128). Never the
+/// name of a person or of the window.
+pub(crate) const AUTO_APPLY_ACTOR: &str = "auto_apply";
+
+/// What became of a change that nobody clicked for.
+#[derive(Debug)]
+pub(crate) enum AutomaticApply {
+    Written(PatchApplyResult),
+    /// Nothing was written: the patch has to wait for the user.
+    NeedsReview(ReviewNeeded),
+}
+
+/// What only the apply step can find out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ReviewNeeded {
+    /// The id of the `before_patch_apply` hook that asked for an approval.
+    Hook(String),
+    NoCheckpoint,
+}
+
+/// Whether the turn's checkpoint can bring back every file of the patch.
+fn holds_every_file(manifest: &CheckpointManifest, patch: &ProposedPatch) -> bool {
+    patch.files.iter().all(|file| {
+        manifest
+            .files
+            .iter()
+            .any(|snapshot| snapshot.path == file.path)
+    })
+}
+
 #[derive(Debug, Clone)]
 pub struct EditOrchestrator {
     config: Config,
@@ -955,6 +985,54 @@ impl EditOrchestrator {
         approved_by: &str,
         allow_generated_secrets: bool,
     ) -> Result<PatchApplyResult> {
+        match self.apply_patch_for(
+            repository_root.as_ref(),
+            patch_id,
+            approved_paths,
+            hunk_selection,
+            approved_by,
+            allow_generated_secrets,
+            false,
+        )? {
+            AutomaticApply::Written(result) => Ok(result),
+            // Only an automatic change stops for these.
+            AutomaticApply::NeedsReview(_) => Err(ClientError::ApprovalRequired(format!(
+                "Patch {patch_id} needs a review"
+            ))),
+        }
+    }
+
+    /// Writes a patch that nobody clicked for (spec 128), through the same
+    /// steps as a click. It differs in two places: a hook that asks for an
+    /// approval has nobody who gave one, and a file without a snapshot could
+    /// not be taken back. Both leave the files alone and ask for a review.
+    pub(crate) fn apply_without_review(
+        &self,
+        repository_root: &Path,
+        patch_id: &str,
+    ) -> Result<AutomaticApply> {
+        self.apply_patch_for(
+            repository_root,
+            patch_id,
+            None,
+            None,
+            AUTO_APPLY_ACTOR,
+            false,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_patch_for(
+        &self,
+        repository_root: &Path,
+        patch_id: &str,
+        approved_paths: Option<&[String]>,
+        hunk_selection: Option<&std::collections::HashMap<String, Vec<String>>>,
+        approved_by: &str,
+        allow_generated_secrets: bool,
+        automatic: bool,
+    ) -> Result<AutomaticApply> {
         let patch = self.patch_store.load(patch_id)?;
         // Spec 98 §2.5: resolve the patch task's current protections again.
         // The proposal-time fence cannot cover a path protected after the
@@ -989,7 +1067,7 @@ impl EditOrchestrator {
         // `before_patch_apply` hook for a write that will not happen, opens no
         // action, and adds none of its paths to the turn's checkpoint — which
         // is what would otherwise offer them to commit preparation (spec 35).
-        self.supersede_if_stale(repository_root.as_ref(), &patch, approved_paths)?;
+        self.supersede_if_stale(repository_root, &patch, approved_paths)?;
         // Spec 109 D1: no baseline is taken before the patch writes. A check
         // that fails afterwards takes its baseline then, on the task-start tree.
         // Spec 32 `context.md` §3: the last hook before anything is written.
@@ -1009,13 +1087,18 @@ impl EditOrchestrator {
             patch_hook_payload(&patch, None),
             session.as_ref(),
             task_id,
-            repository_root.as_ref(),
+            repository_root,
         );
         if before.verdict == Verdict::Deny {
             // A policy block, not a mode refusal: `refusal_message` stays the
             // mode/profile message, and this one names the hook so a user can
             // tell the two apart (`context.md` §10).
             return Err(ClientError::PolicyBlocked(hook_refusal(&before)));
+        }
+        if automatic && before.verdict == Verdict::RequestApproval {
+            return Ok(AutomaticApply::NeedsReview(ReviewNeeded::Hook(
+                before.deciding_hook.clone().unwrap_or_default(),
+            )));
         }
         // Writing files is the most side-effecting action in the engine, so its
         // marker brackets the write itself rather than a caller. A patch stored
@@ -1043,9 +1126,24 @@ impl EditOrchestrator {
         // Snapshot the target files before they are written, not after. This
         // one is not best-effort: a rewind that silently lost the pre-apply
         // content would be worse than an apply that says it could not snapshot.
-        let checkpoint = self.checkpoint_for_patch(&repository_root, &patch, approved_paths)?;
+        let checkpoint = self.checkpoint_for_patch(repository_root, &patch, approved_paths);
+        // Nothing is written yet, so an automatic change can still ask.
+        if automatic
+            && !checkpoint.as_ref().is_ok_and(|manifest| {
+                manifest
+                    .as_ref()
+                    .is_some_and(|manifest| holds_every_file(manifest, &patch))
+            })
+        {
+            if let Some(marker) = apply_marker {
+                self.session_store
+                    .finish_action(marker, "awaiting_review")?;
+            }
+            return Ok(AutomaticApply::NeedsReview(ReviewNeeded::NoCheckpoint));
+        }
+        let checkpoint = checkpoint?;
         let applied = self.patch_engine.apply_patch(
-            &repository_root,
+            repository_root,
             &patch,
             approved_paths,
             hunk_selection,
@@ -1078,7 +1176,7 @@ impl EditOrchestrator {
         if let Some(manifest) = checkpoint {
             let _ = self
                 .checkpoint_store
-                .seal_checkpoint(&repository_root, &manifest);
+                .seal_checkpoint(repository_root, &manifest);
         }
         // The before-event's advice travels on the result, beside the patch
         // engine's own warnings (`context.md` §10). Nothing here can change
@@ -1130,7 +1228,7 @@ impl EditOrchestrator {
             patch_hook_payload(&patch, Some(&result.applied_files)),
             session.as_ref(),
             task_id,
-            repository_root.as_ref(),
+            repository_root,
         );
         result.hook_warnings.extend(after_warnings);
         if after.verdict == Verdict::Deny {
@@ -1186,8 +1284,9 @@ impl EditOrchestrator {
             &applied_hashes,
             &accepted_hunks,
             true,
+            automatic,
         )?;
-        Ok(result)
+        Ok(AutomaticApply::Written(result))
     }
 
     /// Refuses a stale patch with its typed report and marks it superseded
@@ -1532,6 +1631,7 @@ impl EditOrchestrator {
         applied_hashes: &BTreeMap<String, String>,
         accepted_hunks: &BTreeMap<String, Vec<String>>,
         applied: bool,
+        automatic: bool,
     ) -> Result<()> {
         let (Some(task_id), false) = (patch.task_id.as_deref(), patch.session_id.is_empty()) else {
             return Ok(());
@@ -1548,6 +1648,7 @@ impl EditOrchestrator {
                 applied,
                 applied_hashes: applied_hashes.clone(),
                 accepted_hunks: accepted_hunks.clone(),
+                automatic,
             },
         )?;
         self.record_verification_due_if_settled(patch, task_id)
@@ -1795,7 +1896,14 @@ impl EditOrchestrator {
             ],
         )?;
         let paths: Vec<String> = patch.files.iter().map(|file| file.path.clone()).collect();
-        self.record_patch_file_decision(&patch, &paths, &BTreeMap::new(), &BTreeMap::new(), false)?;
+        self.record_patch_file_decision(
+            &patch,
+            &paths,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            false,
+            false,
+        )?;
         Ok(path)
     }
 
@@ -1824,6 +1932,7 @@ impl EditOrchestrator {
             rejected_paths,
             &BTreeMap::new(),
             &BTreeMap::new(),
+            false,
             false,
         )?;
         Ok(path)

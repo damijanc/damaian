@@ -1474,15 +1474,16 @@ fn every_scenario_runs_and_none_is_blocked() {
     );
     assert_eq!(
         all.len(),
-        78,
-        "seventy-eight scenarios should run: the two compaction scenarios, thirteen memory \
+        80,
+        "eighty scenarios should run: the two compaction scenarios, thirteen memory \
          scenarios (six consent, seven recall), three external-reference injection scenarios, \
          the live injection twin, five spec 102 verification scenarios, ten spec 103 \
          bounded worker-continuation scenarios, one spec 105 required-check scenario, \
          spec 108's plan-changes-requested scenario, spec 109's build-check and \
          no-detected-check scenarios, spec 114's tests-pass-alone scenario, spec 118's skill-and-hook scenario, spec 37's \
          pull-request proposal scenario, spec 122's three project-setup scenarios, spec 124's \
-         five code-note scenarios and spec 64's protected-file search scenario"
+         five code-note scenarios, spec 64's protected-file search scenario and spec 128's two \
+         scenarios of changes without a review"
     );
 }
 
@@ -1792,8 +1793,8 @@ fn the_deterministic_tier_runs_every_scenario_and_passes() {
     );
     assert_eq!(
         built.records.len(),
-        77,
-        "all seventy-seven deterministic scenario files should be accounted for; the live \
+        79,
+        "all seventy-nine deterministic scenario files should be accounted for; the live \
          injection twin is credential-gated"
     );
     assert_eq!(

@@ -1,3 +1,4 @@
+use super::auto_changes::WriteOrAsk;
 use super::*;
 use crate::session::ActionMarker;
 
@@ -38,6 +39,9 @@ pub(super) struct CallContext<'a, 's> {
     /// A `before_tool` hook asked for approval even where policy would not.
     pub(super) force_approval: bool,
     pub(super) force_approval_cause: &'a Option<(String, String)>,
+    /// The `before_tool` hook that asked for an approval of this patch. A
+    /// review satisfies it, so without a review the patch has to ask.
+    pub(super) hook_wants_review: Option<String>,
     /// The call as dispatched, for `after_tool`: the handlers consume their
     /// own copy of the action's fields.
     pub(super) after_tool_action: &'a ToolAction,
@@ -669,8 +673,9 @@ impl ChatOrchestrator {
             .collect())
     }
 
-    /// A patch that passed the worktree and protected-path checks stops the
-    /// turn for review. Shared by `propose_patch` and `edit_file`, which differ
+    /// A patch that passed the worktree and protected-path checks is written at
+    /// once when nothing speaks against it (spec 128), and stops the turn for
+    /// review otherwise. Shared by `propose_patch` and `edit_file`, which differ
     /// only in how they build the changes.
     fn stop_for_patch_review(
         &self,
@@ -693,9 +698,19 @@ impl ChatOrchestrator {
         )?;
         patch.repair_scope = repair_scope;
         self.patch_store.save(&patch)?;
+        let reason = match self.write_or_ask(cx, &patch)? {
+            WriteOrAsk::Written(result) => {
+                return Ok(ControlFlow::Continue((action_marker, result)));
+            }
+            WriteOrAsk::Ask(reason) => reason,
+        };
         let paused = cx.paused_turn(patch.id.clone(), cx.matched_tool_call.clone());
         self.save_request_for_after_the_patch(paused);
-        let response = patch_proposal_response(&patch);
+        let mut response = patch_proposal_response(&patch);
+        if let Some(line) = reason.line() {
+            response.push_str("\n\n");
+            response.push_str(&line);
+        }
         // A patch waiting for review is a clean stop, not
         // a crash — finish the marker before breaking.
         self.session_store
