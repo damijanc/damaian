@@ -49,7 +49,7 @@ Patch rollback snapshots and session checkpoints store pre-edit file content unr
 
 Damaian classifies every command before it runs, and the classification, not the model, decides whether you are asked:
 
-- **Runs without asking:** commands Damaian recognises as read-only, such as `pwd`, `ls`, `echo`, `date` (printing the time only), `git status`, `git log` and the git listings (`git branch`, `git remote`, `git worktree list`, `git rev-parse`, …) with listed options; `cat`, `head`, `tail`, `wc`, `sed -n` and `grep` reading files named on the line; `grep -r`, `git diff` and `git show` when none of the files they read is protected; and sequences of them joined by `&&`, `;` or a newline, filtered through `head`, `tail`, `wc`, `sort`, `uniq`, `cut` or `grep`, with output discarded only to `/dev/null`. They run in your login shell in the working folder, which is why the admitted set is a closed list of programs and options rather than a heuristic.
+- **Runs without asking:** commands Damaian recognises as read-only, such as `pwd`, `ls`, `echo`, `date` (printing the time only), `git status`, `git log` and the git listings (`git branch`, `git remote`, `git worktree list`, `git rev-parse`, …) with listed options; `cat`, `head`, `tail`, `wc`, `sed -n`, `grep` and `awk` picking lines by number, reading files named on the line; `grep -r`, `git diff` and `git show` when none of the files they read is protected; and sequences of them joined by `&&`, `;` or a newline, filtered through `head`, `tail`, `wc`, `sort`, `uniq`, `cut`, `grep`, `cat`, `sed -n` or `awk`, with output discarded only to `/dev/null`. They run in your login shell in the working folder, which is why the admitted set is a closed list of programs and options rather than a heuristic.
 - **Asks first:** everything else, including anything that writes, installs, reaches the network or uses shell control syntax. `git log -p` asks too, because it prints file contents without naming the files. Every Docker command asks, `docker ps` included, because the daemon is privileged.
 - **Blocked:** a command a `deny` rule names, or one of Damaian's destructive defaults when no rule of the user's allows it, is refused and cannot be approved from the card.
 
@@ -69,18 +69,21 @@ An approval's first line names the deciding cause — which shell-control constr
 The read-only boundary is a tokenizer, not a prefix match. A command runs
 without asking only when a shell tokenizer splits it into words with no
 expansion — no `$` other than the default special parameters above, no
-backtick, no unquoted `*`, `?`, `[`, `{` or `~` — every
+backtick, no unquoted `?`, `[`, `{` or `~`, and `*` only in a file name — every
 program and option is from the closed list above, and every path argument
 resolves inside the repository and clear of `restricted_patterns`. What is
 checked is exactly what the login shell will run; anything the shell would
 rewrite after classification asks for approval. A path outside the repository,
 behind a symlink, or inside a restricted directory such as `secrets/` asks, and
 so does a restricted working directory. A file read is admitted only when it
-names its files, so each one is checked: `cat .env` asks, and so do globbed
-reads, whose files the command line does not name. `grep -r`, `git diff` and
-`git show` do not name them either, so Damaian lists the files itself before the
-command runs, and asks when one is protected, when one is outside the repository
-or when the list cannot be made. The list is taken just before the run: a file
+names its files, so each one is checked: `cat .env` asks. A file name with `*`,
+`grep -r`, `git diff` and `git show` do not name every file, so Damaian lists the
+files itself before the command runs, and asks when one is protected, when one is
+outside the repository or when the list cannot be made. For a `*` the list also
+has the names some shell settings would add (a leading dot, another case), and
+an `ask` or `deny` rule for the program keeps it asking. A `grep -r` that only
+comes across a protected file is first refused to the model, which can leave the
+file out; sent again, it asks. The list is taken just before the run: a file
 created in between is not on it. A command's
 output is then capped by `max_command_output_bytes` and secret-redacted before
 the model sees it, like any other command output.

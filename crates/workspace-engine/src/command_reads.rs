@@ -2,8 +2,9 @@
 //! does not say (spec 64 §5.8): `grep -r` over a folder, `git diff` and `git
 //! show`. The list is made before the command runs. A protected file in it,
 //! or anything that keeps the list from being made, means the command asks.
+//! Also which files a `*` in a path stands for (§5.9).
 
-use crate::command_policy::{ApprovalCause, restricted_reach};
+use crate::command_policy::{ApprovalCause, normalize_lexically, restricted_reach};
 use crate::git_service::read_git;
 use crate::path_policy::PathPolicy;
 use std::fs;
@@ -14,6 +15,14 @@ use std::process::Output;
 /// them and asks instead.
 const MAX_SEARCHED_ENTRIES: usize = 50_000;
 
+/// How many protected files the model is told about, to leave them out.
+const MAX_REPORTED_FILES: usize = 100;
+
+/// Stands for an unquoted `*` in a word of the read-only tokenizer, so that a
+/// quoted one stays an ordinary character. A private-use character, refused in
+/// the command itself.
+pub(crate) const GLOB_MARK: char = '\u{E002}';
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FileSetRead {
     /// `grep -r` below `paths`. With `only` set, just the files whose name
@@ -21,8 +30,35 @@ pub(crate) enum FileSetRead {
     Search {
         paths: Vec<String>,
         only: Vec<String>,
+        left_out: LeftOut,
     },
     Git(GitRead),
+}
+
+/// What `--exclude-dir=` and `--exclude=` take out of a search. grep compares
+/// both with the bare name, upper and lower case apart.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct LeftOut {
+    pub(crate) folders: Vec<String>,
+    pub(crate) files: Vec<String>,
+}
+
+impl LeftOut {
+    /// `*.pem` and `key.pem` are understood. Any other pattern leaves nothing
+    /// out here, so the search is checked as if it were not there.
+    pub(crate) fn exclude_files(&mut self, pattern: &str) {
+        let name = pattern.strip_prefix('*').unwrap_or(pattern);
+        if !name.is_empty() && !name.contains(['*', '?', '[', '\\', '/']) {
+            self.files.push(pattern.to_string());
+        }
+    }
+
+    fn has_file(&self, name: &str) -> bool {
+        self.files.iter().any(|file| match file.strip_prefix('*') {
+            Some(ending) => name.ends_with(ending),
+            None => name == file,
+        })
+    }
 }
 
 /// A `git diff` or `git show` whose options were already admitted.
@@ -55,12 +91,123 @@ pub(crate) fn blocked_read(
     directory: &Path,
 ) -> Option<ApprovalCause> {
     let checked = match read {
-        FileSetRead::Search { paths, only } => {
-            check_search(paths, only, path_policy, repository_root, directory)
-        }
+        FileSetRead::Search { .. } => search(read, path_policy, repository_root, directory, 1)
+            .and_then(|protected| match protected.into_iter().next() {
+                Some(path) => Err(ApprovalCause::RestrictedPath { path }),
+                None => Ok(()),
+            }),
         FileSetRead::Git(git) => check_git(git, path_policy, repository_root, directory),
     };
     checked.err()
+}
+
+/// The protected files `read` would search, up to [`MAX_REPORTED_FILES`].
+/// Empty when it is no search or its files cannot be listed.
+pub(crate) fn protected_files_in_search(
+    read: &FileSetRead,
+    path_policy: &PathPolicy,
+    repository_root: &Path,
+    directory: &Path,
+) -> Vec<String> {
+    search(
+        read,
+        path_policy,
+        repository_root,
+        directory,
+        MAX_REPORTED_FILES,
+    )
+    .unwrap_or_default()
+}
+
+/// The files and folders `text` stands for, whose unquoted `*` are
+/// [`GLOB_MARK`]s, as the shell will hand them to the program run in
+/// `directory`.
+///
+/// Where shells and their settings differ, more names are returned rather than
+/// fewer: names that start with a dot, and names in another case.
+pub(crate) fn files_named_by(
+    text: &str,
+    repository_root: &Path,
+    directory: &Path,
+) -> Result<Vec<String>, ApprovalCause> {
+    // zsh's `extended_glob` gives these a meaning.
+    if text.contains(['~', '^', '#']) {
+        return Err(unchecked("its file pattern has special characters"));
+    }
+    let root = normalize_lexically(repository_root);
+    let mut found = vec![String::new()];
+    let mut seen = 0;
+    let parts: Vec<&str> = text.split('/').collect();
+    for (index, part) in parts.iter().enumerate() {
+        let separator = if index + 1 < parts.len() { "/" } else { "" };
+        if !part.contains(GLOB_MARK) {
+            for name in &mut found {
+                name.push_str(part);
+                name.push_str(separator);
+            }
+            continue;
+        }
+        if part.starts_with('.') {
+            return Err(unchecked("its file pattern may name the folder above"));
+        }
+        // zsh on macOS compares accented letters in another spelling than the
+        // one the file system returns.
+        if part.chars().any(|c| c != GLOB_MARK && !c.is_ascii()) {
+            return Err(unchecked("its file pattern has letters outside a-z"));
+        }
+        let mut next = Vec::new();
+        for parent in &found {
+            let folder = directory.join(parent);
+            if !normalize_lexically(&folder).starts_with(&root) {
+                return Err(ApprovalCause::OutsideRepository {
+                    path: text.replace(GLOB_MARK, "*"),
+                });
+            }
+            if !folder.is_dir() {
+                continue;
+            }
+            let cannot_list = |_| unchecked("a folder in its file pattern cannot be listed");
+            for entry in fs::read_dir(&folder).map_err(cannot_list)? {
+                seen += 1;
+                if seen > MAX_SEARCHED_ENTRIES {
+                    return Err(unchecked("its file pattern covers too many files to check"));
+                }
+                let name = entry.map_err(cannot_list)?.file_name();
+                let Some(name) = name.to_str() else {
+                    return Err(unchecked("a file name it may cover cannot be read"));
+                };
+                if matches_pattern(part, name) {
+                    next.push(format!("{parent}{name}{separator}"));
+                }
+            }
+        }
+        found = next;
+    }
+    found.retain(|name| fs::symlink_metadata(directory.join(name)).is_ok());
+    if found.is_empty() {
+        return Err(unchecked("no file matches its file pattern"));
+    }
+    // The program would read such a name as an option.
+    if found.iter().any(|name| name.starts_with('-')) {
+        return Err(unchecked("a file name it covers starts with `-`"));
+    }
+    Ok(found)
+}
+
+fn matches_pattern(pattern: &str, name: &str) -> bool {
+    let (pattern, name) = (pattern.to_lowercase(), name.to_lowercase());
+    let mut pieces = pattern.split(GLOB_MARK);
+    let Some(mut rest) = name.strip_prefix(pieces.next().unwrap_or_default()) else {
+        return false;
+    };
+    let last = pieces.next_back().unwrap_or_default();
+    for piece in pieces {
+        match rest.find(piece) {
+            Some(start) => rest = &rest[start + piece.len()..],
+            None => return false,
+        }
+    }
+    rest.ends_with(last)
 }
 
 fn unchecked(reason: &str) -> ApprovalCause {
@@ -78,21 +225,44 @@ fn inside(repository_root: &Path, path: &Path) -> Result<String, ApprovalCause> 
         })
 }
 
-fn check_search(
-    paths: &[String],
-    only: &[String],
+/// Walks the folders of a search and returns the protected files in it, up to
+/// `limit`. The error is what keeps them from being listed.
+fn search(
+    read: &FileSetRead,
     path_policy: &PathPolicy,
     repository_root: &Path,
     directory: &Path,
-) -> Result<(), ApprovalCause> {
+    limit: usize,
+) -> Result<Vec<String>, ApprovalCause> {
+    let FileSetRead::Search {
+        paths,
+        only,
+        left_out,
+    } = read
+    else {
+        return Ok(Vec::new());
+    };
+    let mut protected_files = Vec::new();
     let cannot_list = |_| unchecked("a folder it searches cannot be listed");
     let root = fs::canonicalize(repository_root).map_err(cannot_list)?;
     // Each entry says whether a folder above it is already protected.
     let mut pending: Vec<(PathBuf, bool)> = Vec::new();
     for path in paths {
-        let path = fs::canonicalize(directory.join(path)).map_err(cannot_list)?;
-        pending.push((path, false));
+        let named = if path.contains(GLOB_MARK) {
+            files_named_by(path, repository_root, directory)?
+        } else {
+            vec![path.clone()]
+        };
+        for path in named {
+            let path = fs::canonicalize(directory.join(path)).map_err(cannot_list)?;
+            pending.push((path, false));
+        }
     }
+    let name_of = |path: &Path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
     let mut seen = 0;
     while let Some((path, inside_protected)) = pending.pop() {
         seen += 1;
@@ -114,15 +284,24 @@ fn check_search(
                 continue;
             }
             for entry in fs::read_dir(&path).map_err(cannot_list)? {
-                pending.push((entry.map_err(cannot_list)?.path(), protected));
+                let entry = entry.map_err(cannot_list)?.path();
+                // Only below a starting folder: whether the option applies to
+                // the starting folder itself differs between versions.
+                if !left_out.folders.contains(&name_of(&entry)) || !entry.is_dir() {
+                    pending.push((entry, protected));
+                }
             }
         } else if protected
             && (only.is_empty() || only.iter().any(|ending| relative.ends_with(ending)))
+            && !left_out.has_file(&name_of(&path))
         {
-            return Err(ApprovalCause::RestrictedPath { path: relative });
+            protected_files.push(relative);
+            if protected_files.len() >= limit {
+                break;
+            }
         }
     }
-    Ok(())
+    Ok(protected_files)
 }
 
 fn check_git(

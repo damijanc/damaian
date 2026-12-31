@@ -4008,15 +4008,17 @@ without asking now ask, and each is deliberate:
   as `.env`, a path outside the opened folder, or "Damaian cannot check which
   files it reads" with the reason in brackets, for example that git is set up to
   use another program for diffs or that the search covers too many files. Naming
-  a folder (`grep -rn total src`) or a file type (`--include="*.rs"`) often
-  avoids it.
+  a folder (`grep -rn total src`), a file type (`--include="*.rs"`) or what to
+  leave out (`--exclude-dir=secrets`) often avoids it.
 - **An option outside the admitted list.** `git diff --output=README.md` and
   `git log --output=x` used to write files unasked, and `git log
   --since=yesterday` used to run. Any option not in the admitted list asks.
 - **A command that expands to something else, or reads outside the repository.**
-  `ls $HOME/.ssh`, `ls ~`, `ls *` and `git diff --no-index $HOME/x README.md`
-  used to slip past the prefix match. `$`, `~` and unquoted globs now ask,
-  because the shell would run something other than what was checked.
+  `ls $HOME/.ssh`, `ls ~` and `git diff --no-index $HOME/x README.md`
+  used to slip past the prefix match. `$`, `~`, `?`, `[…]` and `{…}` now ask,
+  because the shell would run something other than what was checked. A `*` in a
+  file name runs when Damaian can list the files and none is protected; a hidden
+  file such as `.env` in the same folder counts, so `ls *` asks beside one.
 
 The reverse also happened: `;`-separated sequences, `echo` headings,
 `2>/dev/null`, the git listings (`git branch -a`, `git remote -v`,
@@ -4024,7 +4026,11 @@ The reverse also happened: `;`-separated sequences, `echo` headings,
 `grep`) used to ask and now run without asking, as long as every
 piece is admitted and every file is inside the repository and not restricted.
 A sequence still asks as a whole when any one piece is not admitted, and so
-does a line that starts with `cd` and uses `;`.
+does a line that starts with `cd <dir>;`.
+
+A conversation may show "Did not run a search that would read protected files".
+That is no failure: the assistant was told to leave those files out, and you are
+asked if it sends the same search again.
 
 If a command that looks harmless asks, check it against the admitted table in
 the user guide's [Command Approval](USER_GUIDE.md#command-approval). The first

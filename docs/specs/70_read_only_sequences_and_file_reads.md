@@ -62,7 +62,9 @@ The user chose the wider scope.
    allowed.
 2. A line with a leading `cd <dir>` may use only `&&` and `|`. After `;`, a
    command runs even when `cd` failed, in a directory other than the one its
-   paths were checked against.
+   paths were checked against. *Changed 2026-12-31: `;` is admitted after
+   `cd <dir> &&` when every path passes in both directories
+   ([#64](64_read_only_command_boundary.md) §5.9).*
 3. The only redirects admitted are to `/dev/null` (`>`, `1>`, `2>`, with or
    without a space before the target) and `2>&1`, `1>&2`, `>&2`. Any other
    redirect still makes the line unparsable, so it asks.
@@ -93,7 +95,8 @@ The user chose the wider scope.
      `--recursive`, `-d`, `-f`, `--include`, `--exclude` and anything else
      ask. *Changed 2026-12-31: `-r`, `--include=`, `--exclude=` and
      `--exclude-dir=` are admitted as [#64](64_read_only_command_boundary.md)
-     §5.8 says.*
+     §5.8 says, and §5.9 there adds flags for `cat`, `tail -n +N` and `awk`
+     picking lines by number.*
 9. A form of a new program that is not admitted falls through to today's
    classification, so `sed -i`, `cat > x` or `grep -r` are judged exactly as
    before.
@@ -103,8 +106,8 @@ The user chose the wider scope.
 - `||`, `&`, subshells, command substitution, loops, other redirects.
 - Recursive or globbed reads. A command line does not say which files a
   recursion or glob reaches, which is #64's reason and still holds. *Changed
-  2026-12-31 for `grep -r`: its files are listed first (#64 §5.8). Globs still
-  ask.*
+  2026-12-31: the files of `grep -r` (#64 §5.8) and of a `*` in a file argument
+  (#64 §5.9) are listed first.*
 - Reading outside the repository, or restricted files: those still ask.
 - *Allow Always*: unchanged; a line with `;` is still not eligible.
 - Bounding output. A command's output is already capped by

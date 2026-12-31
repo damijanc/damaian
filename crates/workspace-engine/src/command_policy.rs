@@ -1,7 +1,10 @@
 use crate::command_parse::{PARAMETER_MARK, ShellParameters};
-use crate::command_reads::{FileSetRead, GitRead, blocked_read};
+use crate::command_reads::{
+    FileSetRead, GLOB_MARK, GitRead, LeftOut, blocked_read, files_named_by,
+    protected_files_in_search,
+};
 use crate::command_rules::{
-    BuiltInDefault, CommandRule, Decider, RuleContext, RuleEvaluation, RuleVerdict,
+    BuiltInDefault, CommandRule, Decider, RuleContext, RuleEffect, RuleEvaluation, RuleVerdict,
     evaluate_command,
 };
 use crate::config::{CommandAccess, Config, ConfigScope, RepositoryConfigReport};
@@ -687,68 +690,8 @@ impl CommandPolicy {
             // as the working directory, and everything after it runs, and
             // so resolves, there. It must name a directory that exists:
             // otherwise `cdable_vars` or `CDPATH` may find one elsewhere.
-            let cd_target = admission
-                .directory
-                .as_deref()
-                .map(PathArgument::relative_to_working_directory);
-            let directory = match &cd_target {
-                Some(target) => normalize_lexically(&working_directory.join(&target.text)),
-                None => working_directory.to_path_buf(),
-            };
-            if cd_target.is_some() && !directory.is_dir() {
-                escalate(
-                    &mut classification,
-                    ApprovalCause::Unknown {
-                        program: "cd".to_string(),
-                    },
-                );
-            }
-            let checks = cd_target
-                .iter()
-                .map(|target| (working_directory, target))
-                .chain(
-                    admission
-                        .paths
-                        .iter()
-                        .map(|path| (directory.as_path(), path)),
-                );
-            let causes_before = classification.causes.len();
-            let mut outside_reported = false;
-            for (base, path) in checks {
-                match check_path_argument(&path_policy, repository_root, base, path) {
-                    None => {}
-                    Some(PathFinding::OutsideRepository) if !outside_reported => {
-                        outside_reported = true;
-                        escalate(
-                            &mut classification,
-                            ApprovalCause::OutsideRepository {
-                                path: path.text.clone(),
-                            },
-                        );
-                    }
-                    Some(PathFinding::OutsideRepository) => {}
-                    Some(PathFinding::Restricted(restricted)) => escalate(
-                        &mut classification,
-                        ApprovalCause::RestrictedPath { path: restricted },
-                    ),
-                    Some(PathFinding::RecursiveRoot) => escalate(
-                        &mut classification,
-                        ApprovalCause::RestrictedPath {
-                            path: path.text.clone(),
-                        },
-                    ),
-                }
-            }
-            // Listing files costs time, so only a command that would run is
-            // worth it.
-            if classification.causes.len() == causes_before && location.is_some() {
-                for read in &admission.reads {
-                    if let Some(cause) =
-                        blocked_read(read, &path_policy, repository_root, &directory)
-                    {
-                        escalate(&mut classification, cause);
-                    }
-                }
+            for cause in self.admission_causes(admission, repository_root, working_directory) {
+                escalate(&mut classification, cause);
             }
         } else if !classification.blocked
             && !allowed_by_rule
@@ -779,6 +722,135 @@ impl CommandPolicy {
             classification.causes.push(cause);
         }
         classification
+    }
+
+    /// Why the folder and the files of an admitted command make it ask. Empty
+    /// when it may run.
+    fn admission_causes(
+        &self,
+        admission: &Admission,
+        repository_root: &Path,
+        working_directory: &Path,
+    ) -> Vec<ApprovalCause> {
+        let path_policy = PathPolicy::new(&self.config);
+        let mut causes = Vec::new();
+        let mut directories = Vec::new();
+        if let Some(target) = &admission.directory {
+            let directory = normalize_lexically(&working_directory.join(target));
+            if !directory.is_dir() {
+                causes.push(ApprovalCause::Unknown {
+                    program: "cd".to_string(),
+                });
+            }
+            causes.extend(
+                check_path_argument(
+                    &path_policy,
+                    repository_root,
+                    working_directory,
+                    &PathArgument::relative_to_working_directory(target),
+                )
+                .map(|finding| finding.cause(target)),
+            );
+            directories.push(directory);
+        }
+        // Without `cd`, or after a `;`, which runs even when `cd` failed.
+        if directories.is_empty()
+            || (admission.runs_when_cd_failed
+                && directories[0] != normalize_lexically(working_directory))
+        {
+            directories.push(working_directory.to_path_buf());
+        }
+        for directory in &directories {
+            for path in &admission.paths {
+                let named = if path.text.contains(GLOB_MARK) {
+                    match files_named_by(&path.text, repository_root, directory) {
+                        Ok(files) => files
+                            .into_iter()
+                            .map(|text| PathArgument {
+                                text,
+                                ..path.clone()
+                            })
+                            .collect(),
+                        Err(cause) => {
+                            causes.push(cause);
+                            continue;
+                        }
+                    }
+                } else {
+                    vec![path.clone()]
+                };
+                causes.extend(named.iter().find_map(|path| {
+                    check_path_argument(&path_policy, repository_root, directory, path)
+                        .map(|finding| finding.cause(&path.text))
+                }));
+            }
+        }
+        // Listing files costs time, so only a command that would run is worth
+        // it.
+        if causes.is_empty() && relative_location(repository_root, working_directory).is_some() {
+            for directory in &directories {
+                for read in &admission.reads {
+                    causes.extend(blocked_read(read, &path_policy, repository_root, directory));
+                }
+            }
+        }
+        let mut outside = false;
+        causes.retain(|cause| {
+            !matches!(cause, ApprovalCause::OutsideRepository { .. })
+                || !std::mem::replace(&mut outside, true)
+        });
+        causes
+    }
+
+    /// The protected files a folder search would read without naming them,
+    /// when they are the only reason it asks. The model can leave them out, so
+    /// the user need not be asked (spec 64 §5.9). Empty for every other
+    /// command, also for one that names a protected file.
+    pub(crate) fn protected_files_a_search_meets(
+        &self,
+        command: &str,
+        repository_root: &Path,
+        working_directory: &Path,
+    ) -> Vec<String> {
+        let classification = self.classify_at(command, repository_root, working_directory);
+        let [ApprovalCause::RestrictedPath { path }] = classification.causes.as_slice() else {
+            return Vec::new();
+        };
+        let ReadOnlyVerdict::Admitted(admission) = read_only_verdict(&classification.command)
+        else {
+            return Vec::new();
+        };
+        if classification.blocked || admission.runs_when_cd_failed {
+            return Vec::new();
+        }
+        let directory = match &admission.directory {
+            Some(target) => normalize_lexically(&working_directory.join(target)),
+            None => working_directory.to_path_buf(),
+        };
+        let named_only = Admission {
+            reads: Vec::new(),
+            ..admission.clone()
+        };
+        if !self
+            .admission_causes(&named_only, repository_root, working_directory)
+            .is_empty()
+        {
+            return Vec::new();
+        }
+        let path_policy = PathPolicy::new(&self.config);
+        let files: Vec<String> = admission
+            .reads
+            .iter()
+            .flat_map(|read| {
+                protected_files_in_search(read, &path_policy, repository_root, &directory)
+            })
+            .collect();
+        // The cause may be another read's, such as a diff's.
+        if files.contains(path) {
+            files
+        } else {
+            Vec::new()
+        }
     }
 
     /// `location` is the working directory relative to the repository root:
@@ -854,7 +926,9 @@ impl CommandPolicy {
                 // Requirement 4: it asks whatever the defaults say. They
                 // already ask for nearly everything unanalysable, and then
                 // their cause is the clearer one.
-                if !classification.requires_approval && !classification.blocked {
+                let checked = admitted
+                    && self.no_rule_limits(command, &rules, repository_root, working_directory);
+                if !classification.requires_approval && !classification.blocked && !checked {
                     escalate(
                         &mut classification,
                         ApprovalCause::Unanalysable {
@@ -915,6 +989,54 @@ impl CommandPolicy {
                 RuleVerdict::Default => self.classify_by_defaults(normalized, command, verdict),
             },
         }
+    }
+
+    /// Whether no rule makes an admitted read-only line ask that the rules
+    /// could not analyse because of a `*` or a heading of `=` signs.
+    ///
+    /// The rules then see the line with each word quoted. A quoted `*` hides
+    /// which files it stands for, so an `ask` or `deny` rule for the program
+    /// keeps the line asking, whatever files the rule names. An `allow` rule
+    /// has no say: the read-only boundary still checks the files.
+    fn no_rule_limits(
+        &self,
+        command: &str,
+        rules: &[CommandRule],
+        repository_root: &Path,
+        working_directory: &Path,
+    ) -> bool {
+        let Some(line) = shell_line(command.trim())
+            .filter(|line| line.expansion.is_none() && line.parameter_words.is_empty())
+        else {
+            return false;
+        };
+        let limited = line
+            .commands
+            .iter()
+            .filter(|words| words.iter().any(|word| word.contains(GLOB_MARK)))
+            .any(|words| {
+                rules
+                    .iter()
+                    .filter(|rule| rule.effect != RuleEffect::Allow)
+                    .any(|rule| may_name_program(&rule.pattern, &words[0]))
+            });
+        if limited {
+            return false;
+        }
+        let evaluation = evaluate_command(
+            &quoted_line(&line),
+            rules,
+            &RuleContext {
+                repository_root,
+                working_directory,
+                home: self.home.as_deref(),
+                shell_parameters: self.config.shell_parameters(),
+            },
+        );
+        matches!(
+            evaluation.verdict(),
+            RuleVerdict::Default | RuleVerdict::Allow
+        )
     }
 
     /// Blocked by a `deny` rule or a built-in default.
@@ -1727,9 +1849,12 @@ enum ReadOnlyVerdict {
 /// pipeline: where it runs and which paths it names.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Admission {
-    /// The `<dir>` of a leading `cd <dir> &&`, relative to the working
+    /// The `<dir>` of a leading `cd <dir>`, relative to the working
     /// directory. Every path argument resolves against it.
     directory: Option<String>,
+    /// A `;` after the `cd`: what follows runs also when `cd` failed, in the
+    /// working directory.
+    runs_when_cd_failed: bool,
     paths: Vec<PathArgument>,
     /// Reads whose files the text does not name; each is listed and checked
     /// before the command may run unasked (spec 64 §5.8).
@@ -1738,6 +1863,7 @@ struct Admission {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PathArgument {
+    /// Each `*` the shell would expand is a [`GLOB_MARK`].
     text: String,
     /// The path half of `<rev>:<path>` is relative to the repository's top
     /// level unless it starts with `./` or `../`; everything else is
@@ -1795,6 +1921,39 @@ pub(crate) struct ShellLine {
     /// parameter (spec 111 D11). For the command rules ([`chain_line`]) each
     /// such parameter is also preceded by [`PARAMETER_MARK`] in the word.
     pub(crate) parameter_words: Vec<(usize, usize)>,
+}
+
+/// `line` with every word in quotes, so that nothing in it expands.
+fn quoted_line(line: &ShellLine) -> String {
+    let mut text = String::new();
+    for (index, words) in line.commands.iter().enumerate() {
+        if index > 0 {
+            text.push_str(match line.operators[index - 1] {
+                Operator::And => " && ",
+                Operator::Or => " || ",
+                Operator::Sequence => " ; ",
+                Operator::Pipe => " | ",
+            });
+        }
+        for word in words {
+            text.push('"');
+            for character in word.chars() {
+                match character {
+                    GLOB_MARK => text.push('*'),
+                    '"' | '\\' | '$' | '`' => text.extend(['\\', character]),
+                    _ => text.push(character),
+                }
+            }
+            text.push_str("\" ");
+        }
+    }
+    text
+}
+
+/// Whether a rule's pattern may be about `program`, by its first word.
+fn may_name_program(pattern: &str, program: &str) -> bool {
+    let first = pattern.split_whitespace().next().unwrap_or_default();
+    first.contains('*') || first.rsplit('/').next() == Some(program)
 }
 
 /// What `$` starts, read without consuming it (spec 111 D11).
@@ -1898,6 +2057,9 @@ pub(crate) fn chain_line(command: &str, opt_in: ShellParameters) -> Option<Shell
 }
 
 fn scan_shell_line(command: &str, rules: bool, opt_in: ShellParameters) -> Option<ShellLine> {
+    if command.contains(GLOB_MARK) {
+        return None;
+    }
     let admit_or = rules;
     let mark = rules;
     let mut commands = Vec::new();
@@ -2165,6 +2327,14 @@ fn scan_shell_line(command: &str, rules: bool, opt_in: ShellParameters) -> Optio
                 Dollar::Unanalysable => note("`$`", &mut expansion, &mut unanalysable),
             },
             '`' => note("a backtick", &mut expansion, &mut unanalysable),
+            // Marked, so that a path argument can be told from a quoted `*`.
+            // `**` means a recursion to some shells and `*` to others.
+            '*' if !rules && previous != Some('*') && characters.peek() != Some(&'*') => {
+                current.push(GLOB_MARK);
+                in_word = true;
+                previous = Some('*');
+                continue;
+            }
             '*' | '?' | '[' | '{' | '(' | ')' => {
                 note(
                     "a glob, brace or parenthesis",
@@ -2192,6 +2362,14 @@ fn scan_shell_line(command: &str, rules: bool, opt_in: ShellParameters) -> Optio
             // zsh expands a word starting with `=` to a program's path
             // (`=ls` is `/bin/ls`), `^` starts a negated glob under
             // `extended_glob`, and `#` starts a comment.
+            // `echo ===` is a heading. zsh fails on it, which reads nothing.
+            '=' if !rules
+                && !in_word
+                && words.first().is_some_and(|program| program == "echo")
+                && characters
+                    .clone()
+                    .take_while(|next| !next.is_whitespace() && !matches!(next, ';' | '|' | '&'))
+                    .all(|next| next == '=') => {}
             '=' | '^' | '#' if !in_word => {
                 note(
                     "`=`, `^` or `#` at the start of a word",
@@ -2298,7 +2476,7 @@ fn names_read_only_program(words: &[&str]) -> bool {
                         ReadOnlyVerdict::Admitted(_)
                     ))
         }),
-        Some(&("cat" | "head" | "tail" | "wc" | "sed" | "grep")) => {
+        Some(&("cat" | "head" | "tail" | "wc" | "sed" | "grep" | "awk")) => {
             file_read_admission(words).is_some()
         }
         Some(&"date") => is_admitted_date(words),
@@ -2389,12 +2567,16 @@ fn pipeline_verdict(
         // `cd -`, `cd` alone, zsh's two-argument `cd old new` and options
         // all go somewhere other than the word they name.
         match commands[0].as_slice() {
-            ["cd", directory] if !directory.is_empty() && !directory.starts_with('-') => {
+            ["cd", directory]
+                if !directory.is_empty()
+                    && !directory.starts_with('-')
+                    && !directory.contains(GLOB_MARK) =>
+            {
                 admission.directory = Some((*directory).to_string());
             }
             _ => {
                 return ReadOnlyVerdict::Refused(
-                    "Only `cd <dir> &&` with a single directory is admitted before a read-only \
+                    "Only `cd <dir>` with a single directory is admitted before a read-only \
                      command, so the command needs review"
                         .to_string(),
                 );
@@ -2402,19 +2584,10 @@ fn pipeline_verdict(
         }
         if operators[0] != Operator::And {
             return ReadOnlyVerdict::Refused(
-                "`cd` is admitted only when followed by `&&`, so the command needs review"
-                    .to_string(),
+                "`cd` is admitted only before `&&`, so the command needs review".to_string(),
             );
         }
-        // Spec 70 requirement 2: after `;` a command runs even when `cd`
-        // failed, somewhere other than where its paths were checked.
-        if operators.contains(&Operator::Sequence) {
-            return ReadOnlyVerdict::Refused(
-                "A line that starts with `cd` may use only `&&` and `|`, because after `;` the \
-                 rest runs even when `cd` failed, so the command needs review"
-                    .to_string(),
-            );
-        }
+        admission.runs_when_cd_failed = operators.contains(&Operator::Sequence);
         start = 1;
     }
     for (index, words) in commands.iter().enumerate().skip(start) {
@@ -2455,33 +2628,20 @@ fn pipeline_verdict(
 /// options and no file argument, so a filter reads nothing but the output
 /// of the admitted command before it.
 fn is_stdin_filter(words: &[&str]) -> bool {
-    let flags_from = |argument: &str, allowed: &str| {
-        argument.strip_prefix('-').is_some_and(|flags| {
-            !flags.is_empty() && flags.chars().all(|flag| allowed.contains(flag))
-        })
-    };
     let (program, arguments) = words
         .split_first()
         .expect("the caller refuses empty commands");
+    if words.iter().any(|word| word.contains(GLOB_MARK)) {
+        return false;
+    }
     match *program {
-        // Spec 70 requirement 7: bare, and `-N`, beside `-n N`.
-        "head" | "tail" => match arguments {
-            [] => true,
-            ["-n", count] => is_count(count),
-            [option] => {
-                option.strip_prefix("-n").is_some_and(is_count)
-                    || option.strip_prefix('-').is_some_and(is_count)
-            }
-            _ => false,
-        },
-        "wc" => arguments.iter().all(|argument| flags_from(argument, "lwc")),
         "sort" => arguments.iter().all(|argument| flags_from(argument, "rnu")),
         "uniq" => arguments.iter().all(|argument| *argument == "-c"),
         "cut" => {
             let mut remaining = arguments.iter();
             while let Some(argument) = remaining.next() {
                 let (option, attached) = match argument.get(..2) {
-                    Some(option @ ("-d" | "-f")) => (option, &argument[2..]),
+                    Some(option @ ("-d" | "-f" | "-c")) => (option, &argument[2..]),
                     _ => return false,
                 };
                 let value = if attached.is_empty() {
@@ -2506,19 +2666,41 @@ fn is_stdin_filter(words: &[&str]) -> bool {
             }
             true
         }
-        "grep" => {
-            let (options, patterns): (Vec<&str>, Vec<&str>) = arguments
-                .iter()
-                .partition(|argument| argument.starts_with('-'));
-            options.iter().all(|option| flags_from(option, "ivncEF")) && patterns.len() == 1
-        }
-        _ => false,
+        // The file readers, in the forms that name no file.
+        _ => read_operands(words)
+            .is_some_and(|operands| operands.files.is_empty() && operands.search.is_none()),
     }
+}
+
+/// Whether `argument` is `-` and one or more of the `allowed` letters.
+fn flags_from(argument: &str, allowed: &str) -> bool {
+    argument
+        .strip_prefix('-')
+        .is_some_and(|flags| !flags.is_empty() && flags.chars().all(|flag| allowed.contains(flag)))
 }
 
 /// One admitted program's form (spec 64 §5.2). The caller has checked that
 /// `words` names a read-only program and the line has no expansion.
 fn command_verdict(words: &[&str]) -> ReadOnlyVerdict {
+    let verdict = program_verdict(words);
+    let ReadOnlyVerdict::Admitted(admission) = &verdict else {
+        return verdict;
+    };
+    // A `*` the shell expands is admitted only where a file is named: there
+    // Damaian can look up what it stands for.
+    let patterns = words.iter().filter(|word| word.contains(GLOB_MARK)).count();
+    let named = admission
+        .paths
+        .iter()
+        .filter(|path| path.text.contains(GLOB_MARK))
+        .count();
+    if patterns != named || (patterns > 0 && words[0] == "git") {
+        return refuse_argument(words[0], "*");
+    }
+    verdict
+}
+
+fn program_verdict(words: &[&str]) -> ReadOnlyVerdict {
     match words[0] {
         "pwd" if words.len() == 1 => ReadOnlyVerdict::Admitted(Admission::default()),
         "pwd" => refuse_argument("pwd", words[1]),
@@ -2528,7 +2710,8 @@ fn command_verdict(words: &[&str]) -> ReadOnlyVerdict {
         "echo" => ReadOnlyVerdict::Admitted(Admission::default()),
         // `names_read_only_program` admitted the form; it names no path.
         "date" => ReadOnlyVerdict::Admitted(Admission::default()),
-        "cat" | "head" | "tail" | "wc" | "sed" | "grep" => match file_read_admission(words) {
+        "cat" | "head" | "tail" | "wc" | "sed" | "grep" | "awk" => match file_read_admission(words)
+        {
             Some(admission) => ReadOnlyVerdict::Admitted(admission),
             None => refuse_argument(words[0], words.get(1).copied().unwrap_or_default()),
         },
@@ -2597,6 +2780,7 @@ fn git_command_verdict(arguments: &[&str]) -> ReadOnlyVerdict {
         .collect();
     ReadOnlyVerdict::Admitted(Admission {
         directory: None,
+        runs_when_cd_failed: false,
         paths,
         reads,
     })
@@ -2638,6 +2822,7 @@ fn ls_verdict(arguments: &[&str]) -> ReadOnlyVerdict {
     }
     ReadOnlyVerdict::Admitted(Admission {
         directory: None,
+        runs_when_cd_failed: false,
         paths,
         reads: Vec::new(),
     })
@@ -2731,6 +2916,7 @@ fn git_verdict(subcommand: &str, arguments: &[&str]) -> ReadOnlyVerdict {
     }
     ReadOnlyVerdict::Admitted(Admission {
         directory: None,
+        runs_when_cd_failed: false,
         paths,
         reads: Vec::new(),
     })
@@ -2804,6 +2990,7 @@ fn git_contents_verdict(subcommand: &str, arguments: &[&str]) -> ReadOnlyVerdict
     read.prints_contents = patch || !summary;
     ReadOnlyVerdict::Admitted(Admission {
         directory: None,
+        runs_when_cd_failed: false,
         paths: checked,
         reads: vec![FileSetRead::Git(read)],
     })
@@ -2889,6 +3076,7 @@ fn git_listing_verdict(subcommand: &str, arguments: &[&str]) -> ReadOnlyVerdict 
             }
             ReadOnlyVerdict::Admitted(Admission {
                 directory: None,
+                runs_when_cd_failed: false,
                 paths,
                 reads: Vec::new(),
             })
@@ -2896,42 +3084,67 @@ fn git_listing_verdict(subcommand: &str, arguments: &[&str]) -> ReadOnlyVerdict 
     }
 }
 
-/// Spec 70 requirement 8: `cat`, `head`, `tail`, `wc`, `sed -n` and `grep`
-/// reading files named on the line, in the listed forms only. `None` for any
-/// other form, which then is judged as it was before spec 70 (requirement
+/// The files a file reader names on its line, and what `grep -r` searches.
+struct ReadOperands<'a> {
+    files: Vec<&'a str>,
+    search: Option<FileSetRead>,
+}
+
+/// Spec 70 requirement 8: `cat`, `head`, `tail`, `wc`, `sed -n`, `grep` and
+/// `awk` reading files named on the line, in the listed forms only. `None` for
+/// any other form, which then is judged as it was before spec 70 (requirement
 /// 9). The files become path arguments, so each must pass the spec 64 path
 /// check: inside the repository and clear of `restricted_patterns`.
 fn file_read_admission(words: &[&str]) -> Option<Admission> {
+    let ReadOperands { files, search } = read_operands(words)?;
+    if files.is_empty() {
+        return None;
+    }
+    Some(Admission {
+        directory: None,
+        runs_when_cd_failed: false,
+        paths: files
+            .into_iter()
+            .map(PathArgument::relative_to_working_directory)
+            .collect(),
+        reads: search.into_iter().collect(),
+    })
+}
+
+/// Reads a file reader's arguments. With no file it reads its standard input,
+/// which is what a filter after `|` does.
+fn read_operands<'a>(words: &[&'a str]) -> Option<ReadOperands<'a>> {
     let (program, arguments) = words.split_first()?;
-    let flags_from = |argument: &str, allowed: &str| {
-        argument.strip_prefix('-').is_some_and(|flags| {
-            !flags.is_empty() && flags.chars().all(|flag| allowed.contains(flag))
-        })
-    };
     let mut files = Vec::new();
     let mut search = None;
     let mut remaining = arguments.iter().copied();
     match *program {
         "cat" => {
             for argument in remaining {
-                if argument == "-n" {
-                    continue;
-                }
-                if argument.starts_with('-') {
+                if !argument.starts_with('-') {
+                    files.push(argument);
+                } else if !flags_from(argument, "nbestvAET") {
                     return None;
                 }
-                files.push(argument);
             }
         }
         "head" | "tail" => {
+            // `tail -n +3` is everything from line 3 on.
+            let is_line_count = |count: &str| {
+                is_count(count)
+                    || (*program == "tail" && count.strip_prefix('+').is_some_and(is_count))
+            };
             while let Some(argument) = remaining.next() {
                 if argument == "-n" {
-                    if !is_count(remaining.next()?) {
+                    if !is_line_count(remaining.next()?) {
                         return None;
                     }
                 } else if let Some(option) = argument.strip_prefix('-') {
-                    let count = option.strip_prefix('n').unwrap_or(option);
-                    if !is_count(count) {
+                    let admitted = match option.strip_prefix('n') {
+                        Some(count) => is_line_count(count),
+                        None => is_count(option),
+                    };
+                    if !admitted {
                         return None;
                     }
                 } else {
@@ -2971,11 +3184,25 @@ fn file_read_admission(words: &[&str]) -> Option<Admission> {
                 return None;
             }
         }
+        "awk" => {
+            if !is_line_number_awk_script(remaining.next()?) {
+                return None;
+            }
+            for argument in remaining {
+                // `name=value` sets a variable instead of naming a file.
+                if argument.starts_with('-') || argument.contains('=') {
+                    return None;
+                }
+                files.push(argument);
+            }
+        }
         "grep" => {
             let mut pattern_option = false;
             let mut recursive = false;
             let mut only = Vec::new();
+            let mut left_out = LeftOut::default();
             let mut excludes = false;
+            let mut excludes_folders = false;
             while let Some(argument) = remaining.next() {
                 if matches!(argument, "-m" | "-A" | "-B" | "-C") {
                     if !is_count(remaining.next()?) {
@@ -2986,10 +3213,12 @@ fn file_read_admission(words: &[&str]) -> Option<Admission> {
                     pattern_option = true;
                 } else if let Some(names) = argument.strip_prefix("--include=") {
                     only.push(included_ending(names)?);
-                } else if argument.starts_with("--exclude=")
-                    || argument.starts_with("--exclude-dir=")
-                {
+                } else if let Some(names) = argument.strip_prefix("--exclude=") {
                     excludes = true;
+                    left_out.exclude_files(names);
+                } else if let Some(name) = argument.strip_prefix("--exclude-dir=") {
+                    excludes_folders = true;
+                    left_out.folders.push(name.to_string());
                 } else if argument.starts_with('-') {
                     let attached_count = ["-m", "-A", "-B", "-C"]
                         .iter()
@@ -3010,7 +3239,7 @@ fn file_read_admission(words: &[&str]) -> Option<Admission> {
                 }
                 files.remove(0);
             }
-            if !recursive && (excludes || !only.is_empty()) {
+            if !recursive && (excludes || excludes_folders || !only.is_empty()) {
                 return None;
             }
             if recursive {
@@ -3018,29 +3247,59 @@ fn file_read_admission(words: &[&str]) -> Option<Admission> {
                     files.push(".");
                 }
                 // With both kinds, a file neither one names may be searched,
-                // so `--include` then promises nothing.
-                if excludes {
+                // and one that both name as well, so neither promises
+                // anything. Folders are left out either way.
+                if excludes && !only.is_empty() {
                     only.clear();
+                    left_out.files.clear();
                 }
                 search = Some(FileSetRead::Search {
                     paths: files.iter().map(ToString::to_string).collect(),
                     only,
+                    left_out,
                 });
             }
         }
         _ => return None,
     }
-    if files.is_empty() {
-        return None;
-    }
-    Some(Admission {
-        directory: None,
-        paths: files
-            .into_iter()
-            .map(PathArgument::relative_to_working_directory)
-            .collect(),
-        reads: search.into_iter().collect(),
-    })
+    Some(ReadOperands { files, search })
+}
+
+/// An awk program that only prints lines chosen by their number: `NR==74`,
+/// `NR>=62 && NR<=90`, `NR==2,NR==5`, with `{print}` or `{print $0}` or
+/// nothing after it. Everything else awk can do, it can do to files and other
+/// programs, so nothing else is read here.
+fn is_line_number_awk_script(script: &str) -> bool {
+    let condition = match script.trim_matches([' ', '\t']).split_once('{') {
+        Some((condition, action)) => {
+            let words: Vec<&str> = action
+                .split([' ', '\t'])
+                .filter(|w| !w.is_empty())
+                .collect();
+            if !matches!(words.concat().as_str(), "print}" | "print$0}") {
+                return false;
+            }
+            condition
+        }
+        None => script,
+    };
+    let is_comparison = |text: &str| {
+        let text = text.trim_matches([' ', '\t']);
+        text.strip_prefix("NR").is_some_and(|rest| {
+            let rest = rest.trim_start_matches([' ', '\t']);
+            ["==", ">=", "<=", ">", "<"].iter().any(|operator| {
+                rest.strip_prefix(operator)
+                    .is_some_and(|number| is_count(number.trim_start_matches([' ', '\t'])))
+            })
+        })
+    };
+    let ends: Vec<&str> = condition.split(',').collect();
+    ends.len() <= 2
+        && ends.iter().all(|end| {
+            end.split("&&")
+                .flat_map(|part| part.split("||"))
+                .all(is_comparison)
+        })
 }
 
 /// How the names `--include` admits end: `*.rs` and `Cargo.toml` are read,
@@ -3167,6 +3426,20 @@ enum PathFinding {
     OutsideRepository,
     Restricted(String),
     RecursiveRoot,
+}
+
+impl PathFinding {
+    fn cause(self, text: &str) -> ApprovalCause {
+        match self {
+            Self::OutsideRepository => ApprovalCause::OutsideRepository {
+                path: text.to_string(),
+            },
+            Self::Restricted(path) => ApprovalCause::RestrictedPath { path },
+            Self::RecursiveRoot => ApprovalCause::RestrictedPath {
+                path: text.to_string(),
+            },
+        }
+    }
 }
 
 /// Resolves `argument` the way the program will and checks it against the
@@ -4004,7 +4277,7 @@ mod tests {
                 "ls $HOME/.ssh",
                 "git diff --no-index $HOME/x README.md",
                 "ls ~",
-                "ls *",
+                "ls ?",
                 "ls \"$HOME\"",
                 "ls =ls",
                 "git log --pretty=~/x",
@@ -4410,10 +4683,8 @@ mod tests {
                 "git log | wc -m",
                 "git log | sort -o out.txt",
                 "git log | uniq -c out.txt",
-                "git log | cut -c 1-3",
                 "git log | cut -d ab -f 1",
                 "git log | grep -r x",
-                "git log | grep -e x",
                 "git log | grep",
                 "git log | grep --count x",
                 // The command before `|` is still held to requirements 1–3.
@@ -4609,6 +4880,300 @@ mod tests {
             }
         }
 
+        // Spec 64 §5.9: more harmless reads.
+
+        #[test]
+        fn more_filters_run_unasked() {
+            let repo = Repository::new("more-filters");
+            repo.assert_runs(&[
+                "sed -n '1,5p' README.md | cut -c1-200",
+                "git log | cut -c 1-3,7-",
+                "grep -n x README.md | sed -n '1,60p'",
+                "sed -n 1,6p README.md | cat -vet",
+                "sed -n 1,6p README.md | cat -A | head -10",
+                "cat -n README.md | tail -n +3",
+                "grep -n '^fn' README.md | grep -A1 -B 2 test | head -60",
+                "git log --oneline | grep -o -e x -e y",
+                "git log --oneline | awk 'NR<=3'",
+            ]);
+            for command in [
+                "git log | cut -c 1-3 README.md",
+                "git log | cut -c x",
+                "git log | cut --output-delimiter=x -c1",
+                "git log | sed -n '1,5p' README.md",
+                "git log | sed '1,5p'",
+                "git log | sed -n 'w out'",
+                "git log | sed -i -n 1p",
+                "git log | cat README.md",
+                "git log | cat -l",
+                "git log | cat -",
+                "git log | grep -f patterns",
+                "git log | grep -r x",
+                "git log | grep x .env",
+                "git log | awk 'NR==1' README.md",
+                "git log | tail +3",
+                "git log | tee out",
+                "git log | cut -c1-*",
+            ] {
+                assert_needs_approval(&repo.classify(command));
+            }
+        }
+
+        #[test]
+        fn awk_runs_only_when_it_picks_lines_by_number() {
+            let repo = Repository::new("awk");
+            repo.assert_runs(&[
+                "awk 'NR==74' README.md",
+                "awk 'NR>=62 && NR<=90' README.md | cut -c1-1200",
+                "awk 'NR==2,NR==5' README.md",
+                "awk 'NR==2 || NR == 5 {print}' README.md",
+                "awk 'NR>3{ print $0 }' README.md",
+            ]);
+            repo.assert_asks(
+                &["awk 'NR==1' .env", "awk 'NR==1' secrets/token"],
+                "restricted_path",
+            );
+            for command in [
+                "awk 'NR==1'",
+                "awk 'NR==1' ../x",
+                "awk '{print}' README.md",
+                "awk 'NR>1 {print > \"out\"}' README.md",
+                "awk 'NR>1 {system(\"rm x\")}' README.md",
+                "awk 'NR>1 {print | \"sh\"}' README.md",
+                "awk 'NR>\"out\"' README.md",
+                "awk 'NR==1;{getline < \".env\"; print}' README.md",
+                "awk 'NR==1' FS=x README.md",
+                "awk -f prog README.md",
+                "awk -v x=1 'NR==1' README.md",
+                "awk 'NR==1 &&' README.md",
+                "awk 'NR==1,NR==2,NR==3' README.md",
+                "awk 'NR==1\nsystem(1)' README.md",
+                "awk \"NR==$1\" README.md",
+            ] {
+                assert_needs_approval(&repo.classify(command));
+            }
+        }
+
+        #[test]
+        fn a_file_pattern_runs_when_no_file_it_names_is_protected() {
+            let repo = checkout("pattern");
+            fs::create_dir_all(repo.root.join("crates/shell/src")).unwrap();
+            fs::write(repo.root.join("crates/shell/src/a.rs"), "x").unwrap();
+            fs::write(repo.root.join("crates/shell/src/b.rs"), "x").unwrap();
+            repo.assert_runs(&[
+                "grep -n x crates/shell/src/*.rs | head -5",
+                "grep -rn x crates/*/src",
+                "grep -rn x crates/*",
+                "grep -n x crates/*/src/a*.rs README.md",
+                "wc -l crates/shell/src/*",
+                "cat crates/engine/*.rs",
+                "sed -n 1,3p R*.md",
+                "ls crates/*/src/*.rs",
+                "ls crates/*/",
+                "cd crates && grep -n x shell/src/*.rs",
+                "awk 'NR==1' crates/engine/l*b.rs",
+                // Quoted, the star is part of the pattern, not of a path.
+                "grep -n 'x*' README.md",
+            ]);
+            repo.assert_asks(
+                &[
+                    "grep -n x *",
+                    "ls *",
+                    "cat s*/token",
+                    "cat secrets/*",
+                    "cat secret*/*",
+                    "cat S*/tok*",
+                    "grep -rn x s*",
+                ],
+                "restricted_path",
+            );
+            repo.assert_asks(
+                &["cat ../*", "ls /tmp/*", "cat crates/../../*"],
+                "outside_repository",
+            );
+            repo.assert_asks(
+                &[
+                    "cat crates/*.nothing",
+                    "ls missing/*",
+                    "ls .*",
+                    "ls crates/.*",
+                ],
+                "unchecked_read",
+            );
+            for command in [
+                "cat crates/**/*.rs",
+                "cat crates/engine/lib.r?",
+                "cat crates/engine/[l]*.rs",
+                "cat crates/{engine,shell}/*",
+                "cat crates/*~x",
+                "cat crates/*^x",
+                "cat crates/*#",
+                "cat crates/é*",
+                "grep x* README.md",
+                "grep -n -e x* README.md",
+                "sed -n *p README.md",
+                "sed -n /x*/p README.md",
+                "head -n * README.md",
+                "echo *",
+                "cd c* && ls",
+                "c*t README.md",
+                "git diff -- crates/*",
+                "git log *.md",
+                "git -C c* status",
+                "date +*",
+                "ls crates | grep x*",
+                "ls $HOME/*",
+                "ls ~/*",
+            ] {
+                assert_needs_approval(&repo.classify(command));
+            }
+        }
+
+        #[test]
+        fn a_file_pattern_cannot_reach_out_through_a_link_or_an_option() {
+            let repo = checkout("pattern-escape");
+            let outside = Repository::new("pattern-escape-outside");
+            fs::write(outside.root.join("x"), "x").unwrap();
+            fs::create_dir_all(repo.root.join("links")).unwrap();
+            std::os::unix::fs::symlink(&outside.root, repo.root.join("links/out")).unwrap();
+            repo.assert_asks(
+                &["ls links/*", "cat links/*/x*", "grep -rn x links/*"],
+                "outside_repository",
+            );
+            std::os::unix::fs::symlink(repo.root.join(".env"), repo.root.join("crates/plain"))
+                .unwrap();
+            repo.assert_asks(&["cat crates/pl*"], "restricted_path");
+            // A file name that the program would read as an option.
+            fs::create_dir_all(repo.root.join("odd")).unwrap();
+            fs::write(repo.root.join("odd/-f.env"), "x").unwrap();
+            assert_needs_approval(&repo.classify_in("grep x *", "odd"));
+            assert!(runs_unasked(&repo.classify("wc -l odd/*")));
+        }
+
+        /// After `;` the rest runs even when `cd` failed, so its files must be
+        /// fine in both folders.
+        #[test]
+        fn a_sequence_after_cd_is_checked_in_both_folders() {
+            let repo = checkout("cd-sequence");
+            let root = repo.root.to_string_lossy().into_owned();
+            repo.assert_runs(&[
+                &format!("cd {root} && grep -n x README.md | head -5; git status --short"),
+                "cd crates && ls engine; echo done",
+                "cd crates && pwd; ls",
+            ]);
+            fs::create_dir_all(repo.root.join("crates/up")).unwrap();
+            repo.assert_asks(&["cd crates && ls; cat .env"], "restricted_path");
+            repo.assert_asks(&["cd crates && ls; ls .."], "outside_repository");
+            repo.assert_asks(&["cd crates && ls; grep -rn x ."], "restricted_path");
+            assert_needs_approval(&repo.classify("cd missing && ls; ls"));
+            assert_needs_approval(&repo.classify("cd crates && ls; rm x"));
+            assert_needs_approval(&repo.classify("cd crates && cd engine; ls"));
+        }
+
+        /// The rules cannot see which files a `*` stands for, so a rule that
+        /// limits the program keeps it asking.
+        #[test]
+        fn a_rule_that_limits_the_program_outranks_a_file_pattern() {
+            let repo = checkout("pattern-rules");
+            let classify = |rule: &str, command: &str| {
+                let command_rules = vec![
+                    crate::command_rules::CommandRule::parse(
+                        rule,
+                        crate::command_rules::RuleSource::User,
+                    )
+                    .unwrap(),
+                ];
+                CommandPolicy::new(Config {
+                    command_rules,
+                    ..Config::default()
+                })
+                .classify(command, &repo.root)
+            };
+            for rule in ["deny cat crates/engine/**", "ask cat *", "deny /bin/cat *"] {
+                assert_needs_approval(&classify(rule, "cat crates/engine/*.rs"));
+                assert_needs_approval(&classify(rule, "ls crates; cat crates/engine/*.rs"));
+            }
+            assert_needs_approval(&classify("ask ls *", "cat crates/engine/*.rs; ls crates"));
+            assert_needs_approval(&classify("deny echo *", "echo ===; ls crates"));
+            for rule in ["deny rm *", "allow cat *"] {
+                assert!(runs_unasked(&classify(rule, "cat crates/engine/*.rs")));
+            }
+            assert_needs_approval(&classify("allow cat *", "cat secrets/*"));
+        }
+
+        #[test]
+        fn a_line_of_equals_signs_is_a_heading() {
+            let repo = Repository::new("heading");
+            repo.assert_runs(&["ls crates; echo ===; pwd", "echo ====== ; ls crates"]);
+            for command in [
+                "echo =ls",
+                "echo ==x",
+                "grep === README.md",
+                "=== x",
+                "ls ===",
+            ] {
+                assert_needs_approval(&repo.classify(command));
+            }
+        }
+
+        #[test]
+        fn a_folder_search_leaves_out_what_it_excludes() {
+            let repo = checkout("search-exclude");
+            fs::create_dir_all(repo.root.join("crates/a/secrets")).unwrap();
+            fs::write(repo.root.join("crates/a/secrets/c.txt"), "x").unwrap();
+            fs::write(repo.root.join("crates/a/key.pem"), "x").unwrap();
+            repo.assert_runs(&[
+                "grep -rn x crates --exclude-dir=secrets --exclude=key.pem",
+                "grep -rn x crates --exclude-dir=secrets --exclude='*.pem'",
+                "grep -rn x crates --exclude-dir=secrets --include='*.rs'",
+                "grep -rn x . --exclude-dir=secrets --exclude=.env --exclude=key.pem",
+                "grep -rn x crates --exclude-dir=a",
+            ]);
+            repo.assert_asks(
+                &[
+                    "grep -rn x crates --exclude=key.pem",
+                    "grep -rn x crates --exclude-dir=secrets",
+                    // Matched by the exact name, as grep does.
+                    "grep -rn x crates --exclude-dir=SECRETS --exclude=key.pem",
+                    "grep -rn x crates --exclude-dir=a/secrets --exclude=key.pem",
+                    "grep -rn x crates --exclude-dir=secrets/ --exclude=key.pem",
+                    "grep -rn x crates --exclude-dir=secrets --exclude=ey.pem",
+                    // Beside `--include`, grep may read the file again.
+                    "grep -rn x crates --exclude-dir=secrets --exclude=key.pem --include='*.pem'",
+                    // The folder it starts in is searched by some versions.
+                    "grep -rn x secrets --exclude-dir=secrets",
+                ],
+                "restricted_path",
+            );
+        }
+
+        #[test]
+        fn a_search_names_the_protected_files_it_meets() {
+            let repo = checkout("search-names");
+            let meets = |command: &str| {
+                CommandPolicy::new(Config::default())
+                    .protected_files_a_search_meets(command, &repo.root, &repo.root)
+            };
+            let mut all = meets("grep -rn x . | head -5");
+            all.sort();
+            assert_eq!(all, [".env", "secrets/token"]);
+            assert_eq!(meets("cd . && grep -rn x ."), meets("grep -rn x ."));
+            assert_eq!(meets("grep -rn x . --exclude-dir=secrets"), [".env"]);
+            for command in [
+                "grep -rn x crates",
+                // The file is named, so the model knows about it.
+                "grep -rn x secrets",
+                "grep -rn x .env",
+                "cat .env",
+                "cat s*/token",
+                "grep -rn x . ; rm y",
+                "grep -rn x ..",
+                "npm test",
+            ] {
+                assert!(meets(command).is_empty(), "{command}");
+            }
+        }
+
         /// With `-e` the first word is a file as well, wherever `-e` stands.
         #[test]
         fn a_file_before_a_grep_pattern_option_is_checked() {
@@ -4675,7 +5240,6 @@ mod tests {
                 "grep -Rn x crates",
                 "grep -rn x crates --include='[a-z]*'",
                 "grep -rn x crates -f patterns",
-                "grep -rn x crates/*",
             ] {
                 assert_needs_approval(&repo.classify(command));
             }
@@ -4898,7 +5462,7 @@ mod tests {
                 "sed '1p' notes.md",
                 "sed -i s/a/b/ notes.md",
                 "tail -f notes.md",
-                "tail -n +2 notes.md",
+                "tail -r notes.md",
                 "cat notes.md > copy.md",
                 "echo $HOME",
                 "echo hi > f",

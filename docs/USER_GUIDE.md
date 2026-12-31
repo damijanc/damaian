@@ -2515,14 +2515,16 @@ characters.
 
 ## Command Approval
 
-When the assistant needs a local command result, it asks Damaian to run the command. Read-only commands Damaian recognises, such as `pwd`, `ls`, `git status`, `git log`, `git branch -a`, and `sed -n '1,40p' README.md`, run without asking, in the selected working folder. They run directly on your machine, which is why only commands Damaian classifies as read-only qualify. Such commands joined by `&&`, `;` or a newline, or filtered through `head`, `tail`, `wc`, `sort`, `uniq`, `cut`, or `grep`, also run without asking. Damaian redacts the output and sends it back to the model so it can finish answering.
+When the assistant needs a local command result, it asks Damaian to run the command. Read-only commands Damaian recognises, such as `pwd`, `ls`, `git status`, `git log`, `git branch -a`, and `sed -n '1,40p' README.md`, run without asking, in the selected working folder. They run directly on your machine, which is why only commands Damaian classifies as read-only qualify. Such commands joined by `&&`, `;` or a newline, or filtered through `head`, `tail`, `wc`, `sort`, `uniq`, `cut`, `grep`, `cat`, `sed -n`, or `awk`, also run without asking. Damaian redacts the output and sends it back to the model so it can finish answering.
 
 ### What runs without asking
 
 A command runs without asking only when Damaian can prove it is read-only. A
 shell tokenizer splits it into words with no expansion — no `$`, no backtick, no
-unquoted `*`, `?`, `[`, `{` or `~` — so what was checked is exactly what the
-shell will run. The shell's special parameters are the one exception: `$?`,
+unquoted `?`, `[`, `{` or `~` — so what was checked is exactly what the
+shell will run. An unquoted `*` is accepted only in a file name, as
+[File patterns](#file-patterns) says. The shell's special parameters are another
+exception: `$?`,
 `$#`, `$$` and `$-` may stand in an argument, and `$!`, `$@`, `$*` and `$1`–`$9`
 as a whole argument, so `cargo test; echo "exit $?"` is still read-only
 ([Shell parameters](#shell-parameters-in-commands)). Each program then takes only a closed list of options, and every
@@ -2544,10 +2546,11 @@ asks for approval.
 | `git merge-base` | `--is-ancestor`, revisions |
 | `git diff`, `git show` | `--stat`, `--numstat`, `--shortstat`, `--summary`, `--name-only`, `--name-status`, `-s`, `-p`, `-U<n>`, `-w`, `-b`, `--no-color`, commits, ranges and paths; `--cached` for `git diff`; `--oneline`, `--format=…`, `--pretty` and `<rev>:<path>` for `git show`. Only when no protected file is covered, see below |
 | `git` (global) | `--no-pager`, and one `-C <dir>` where `<dir>` is inside the repository |
-| `echo` | any literal text |
+| `echo` | any literal text, also `===` as a heading |
 | `date` | alone, `-u`, and one `+FORMAT` (for example `date +%F`); setting the clock, `-r <file>` and other options ask |
-| `cat` | `-n` and at least one file |
-| `head`, `tail` | `-n N` (or `-nN`, `-N`) and at least one file; not `tail -f` |
+| `cat` | `-n -b -e -s -t -v -A -E -T` and at least one file |
+| `head`, `tail` | `-n N` (or `-nN`, `-N`; `-n +N` for `tail`) and at least one file; not `tail -f` |
+| `awk` | a script that only picks lines by number, such as `NR==74` or `NR>=62 && NR<=90 {print}`, and at least one file |
 | `wc` | `-l`, `-w`, `-c` and at least one file |
 | `sed` | `-n` (optionally `-E`), a script that only prints — such as `1,80p`, `$p` or `/^## /p` — and at least one file |
 | `grep` | `-i -v -n -c -E -F -l -L -h -H -w -o -s -q`, `-m N`, `-A N`, `-B N`, `-C N`, one pattern (or `-e pattern`), and at least one file; or `-r` with folders, `--include=*.ext`, `--exclude=…` and `--exclude-dir=…`, only when no protected file is covered, see below |
@@ -2561,20 +2564,35 @@ directories unasked. A restricted entry inside a directory you named is still
 listed by name — `ls` is not policed per entry the way the `list_directory` tool
 is.
 
-The file-reading forms (`cat`, `head`, `tail`, `wc`, `sed -n`, `grep`) run
+The file-reading forms (`cat`, `head`, `tail`, `wc`, `sed -n`, `awk`, `grep`) run
 without asking only when they name their files, and each file passes the same
-check: `cat .env`, `sed -n 1p secrets/key` and `head -n 5 ../other/file` ask. A
-globbed read (`cat *.md`) asks, because the command line does not say which
-files it reaches. Any other form of these programs — `sed -i`,
-`cat a > b` — is judged as it always was.
+check: `cat .env`, `sed -n 1p secrets/key` and `head -n 5 ../other/file` ask.
+Any other form of these programs — `sed -i`, `cat a > b` — is judged as it
+always was.
 
 `grep -r`, `git diff` and `git show` do not name every file they read, so
 Damaian lists those files first. The command runs without asking when none of
 them is protected and all are inside the opened folder; otherwise it asks, and
 the card names the file or says why the list could not be made. So `grep -rn
 total src` runs, and `grep -rn total .` asks in a project with a `.env` file,
-while `grep -rn total . --include="*.rs"` runs there too. A `git diff` also asks
-when git is set up to use another program for diffs. `git log -p` always asks.
+while `grep -rn total . --include="*.rs"` and `grep -rn total . --exclude=.env`
+run there too. A `git diff` also asks when git is set up to use another program
+for diffs. `git log -p` always asks.
+
+You are not asked about a `grep -r` right away when it only *comes across* a
+protected file. Damaian does not run it and tells the assistant which files are
+protected and how to leave them out. You are asked when the assistant sends the
+same search again.
+
+#### File patterns
+
+In `ls`, `cat`, `head`, `tail`, `wc`, `sed -n`, `awk` and `grep`, a file may be
+written with `*`, as in `grep -n total src/*.rs`. Damaian looks up the files it
+stands for before the command runs, and checks each one. It asks when one of
+them is protected or outside the repository, when no file matches, for `**`, and
+when one of your [command rules](#command-rules) says `ask` or `deny` for that
+program. Names that start with a dot count too, so `ls *` asks in a folder with
+a `.env` file.
 
 `git -C <dir>` checks `<dir>` like a `cd` directory, and resolves the paths
 after it against `<dir>`.
@@ -2584,20 +2602,22 @@ after it against `<dir>`.
 A line runs without asking when it is built only from those commands and a
 small set of filters, joined by `&&`, `;`, a newline, and `|`. It may begin with
 `cd <dir> &&`, where `<dir>` is inside the repository, not restricted, and
-exists; a line that begins with `cd` may not also use `;` or a newline, because
-after `;` the next command runs even when `cd` failed. Each command before a `|`
+exists. When such a line also uses `;` or a newline, its files are checked in
+both folders, because after `;` the next command runs even when `cd` failed; a
+line that begins with `cd <dir>;` asks. Each command before a `|`
 must itself be an admitted command from the table, checked against the directory
 it will run in. A command may discard output with `>/dev/null` or
 `2>/dev/null`, or merge it with `2>&1`; no other redirect is admitted. Each
 command after a `|` must be a filter that reads only its input, with no file
 argument:
 
-- `head` and `tail`, bare or with `-n N` or `-N`
+- `head` and `tail`, bare or with `-n N` or `-N`, and `tail -n +N`
 - `wc` with `-l`, `-w` or `-c`
 - `sort` with `-r`, `-n` or `-u`
 - `uniq` with `-c`
-- `cut` with `-d` and `-f`
-- `grep` with `-i`, `-v`, `-n`, `-c`, `-E` or `-F` and one pattern
+- `cut` with `-d` and `-f`, or `-c`
+- `grep`, `cat`, `sed -n` and `awk` as in the table, without a file and
+  without `-r`
 
 So `git log --oneline | grep -i fix | wc -l`,
 `cd crates && git status --short | head -n 3` and

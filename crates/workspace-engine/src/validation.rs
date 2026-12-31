@@ -285,6 +285,21 @@ impl ValidationOrchestrator {
         )
     }
 
+    /// The protected files a folder search would read without naming them,
+    /// when they are the only reason it asks (spec 64 §5.9).
+    pub(crate) fn protected_files_a_search_meets(
+        &self,
+        repository_root: &Path,
+        working_directory: &Path,
+        command: &str,
+    ) -> Vec<String> {
+        self.command_policy.protected_files_a_search_meets(
+            command,
+            repository_root,
+            working_directory,
+        )
+    }
+
     pub fn propose_command(
         &self,
         working_directory: impl AsRef<Path>,

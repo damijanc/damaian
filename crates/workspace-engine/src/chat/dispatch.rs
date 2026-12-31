@@ -442,6 +442,39 @@ impl ChatOrchestrator {
                     }]
                 })
                 .unwrap_or_default();
+            // The model may not know of the protected file, and can leave it
+            // out, so it hears about it before the user is asked. The same
+            // command again means that it wants the file.
+            if extra_causes.is_empty() {
+                let protected = self.validation_orchestrator.protected_files_a_search_meets(
+                    cx.repository_root,
+                    &working_directory,
+                    &command_request.command,
+                );
+                let refusal = self
+                    .scanner
+                    .redact(&search_not_run_line(&command_request.command))
+                    .text;
+                if !protected.is_empty()
+                    && !cx
+                        .messages
+                        .iter()
+                        .any(|message| message.content.contains(&refusal))
+                {
+                    let result = format!("{refusal}\n{}", leave_out_guidance(&protected));
+                    return Ok(ControlFlow::Continue((
+                        action_marker,
+                        (
+                            format!(
+                                "Did not run a search that would read protected files: `{}`",
+                                command_request.command
+                            ),
+                            self.scanner.redact(&result).text,
+                            ActionOutcome::Failed,
+                        ),
+                    )));
+                }
+            }
             let setup_command = self.setup_command_for_run(
                 cx.repository_root,
                 &cx.session.id,

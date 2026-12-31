@@ -278,6 +278,48 @@ from being made (`UncheckedRead`).
 
 `git log -p` still asks. Plan and Review modes follow, as in requirement 8.
 
+### 5.9 More harmless reads
+
+Added 2026-12-31. Of 173 distinct commands that had asked in real tasks, 76 only
+read files or filtered text. This section admits the forms they used, and
+nothing they did not use.
+
+| Where | Admitted form |
+|---|---|
+| after `\|` | `cut -c LIST`; `cat` with the flags below; `tail -n +N`; `sed -n` with a print-only script; `awk` as below; `grep` with the options it has for files, without `-r` and `-f`. No file argument in any of them |
+| `cat` | the flags `-n -b -e -s -t -v -A -E -T` |
+| `tail` | `-n +N` |
+| `awk` | one script that picks lines by number, and files: comparisons of `NR` with a number (`==`, `>=`, `<=`, `>`, `<`) joined by `&&` or `\|\|`, at most one `,` for a range, then nothing, `{print}` or `{print $0}`. No option, and no argument with `=`, which would set a variable |
+| `echo` | a word made only of `=`, as a heading. zsh stops the line at it, which reads nothing |
+| a file argument | an unquoted `*`, as below |
+| `cd <dir> && …; …` | `;` after the `&&`, as below |
+
+- **A file pattern.** The tokenizer marks an unquoted `*`, so it cannot be
+  confused with a quoted one, and Damaian lists the names it stands for before
+  the command runs. Every one of them goes through the path check, and a
+  `grep -r` walks them. Where shells differ, the list has more names, not fewer:
+  names that start with a dot, and names in another case. It asks when nothing
+  matches, when a name starts with `-`, which the program would read as an
+  option, for `**`, for a part that starts with `.`, beside `~`, `^`, `#` or a
+  letter outside ASCII, and above 50,000 entries. A `*` anywhere else asks: in the program, an option, a
+  pattern, a script, an `echo`, the `cd` directory and every git command.
+- **A user's rules** cannot see which files a `*` stands for. So an `ask` or
+  `deny` rule for the program keeps such a line asking, whatever files the rule
+  names, and the other parts of the line are held to the rules as ever.
+- **`;` after a `cd`** runs also when `cd` failed. Every file of the line must
+  therefore pass in both directories. `cd <dir>; …` still asks.
+- **`--exclude-dir=<name>` and `--exclude=<name>` or `*.ext`** leave files out of
+  the check when they are plain names, compared as `grep` compares them: with
+  the bare name, upper and lower case apart. Any other pattern leaves nothing
+  out, and `--exclude=` beside `--include=` still promises nothing. The folder a
+  search starts in is always checked.
+- **A search that meets a protected file** it does not name goes back to the
+  model first, with the files and how to leave them out, and nothing runs. The
+  user is asked when the model sends the same command again in that turn. A
+  command that names a protected file asks at once.
+
+`||`, `$(…)`, other redirects, `find`, `rg`, `?`, `[…]` and `{…}` still ask.
+
 ## 6. Acceptance Criteria
 
 Tightening (requirements 1–4, 8):
@@ -315,6 +357,16 @@ Throughout:
 
 - Every existing policy test either passes unchanged or is updated with a
   comment naming the requirement that tightened it.
+
+More harmless reads (§5.9):
+
+- `grep -n x src/*.rs | cut -c1-200` runs unasked; `cat s*/token` and `ls *`
+  beside a `.env` ask with the protected path.
+- `awk 'NR>1 {print > "out"}' f` and `git log | sed -n 'w out'` ask.
+- With the rule `deny cat private/**`, `cat p*/x` asks.
+- `cd crates && ls; cat .env` asks.
+- `grep -rn x .` beside a protected file does not run and does not ask; sent
+  again, it asks.
 
 ## 7. Implementation Notes
 
@@ -546,3 +598,18 @@ show` (some had several of these). What changed:
   that `git log -p` always needs approval. A longer sentence about protected files
   pushed the `bounded_worker_default_message_limit` scenario over its message
   limit.
+
+**More harmless reads, 2026-12-31 (OBSERVATIONS 140 and 153).** §5.9. The 173
+commands that had asked in real tasks were classified again with the old and the
+new rules: 76 reads asked before and 12 after, of which most now go back to the
+model first. The other 36 that ask are builds and tests, which this section does
+not touch. The rules were also tried with random command lines built from
+hostile pieces (links out of the project, files named like options, writing
+scripts, protected files in every folder). Each of the 1,689 lines that would
+have run unasked was run in zsh and bash, with and without `extendedglob`,
+`dotglob` and `nocaseglob`: none printed protected content and none changed a
+file. The same run without the rules printed protected content at once.
+
+Filters share the reader of the named-file forms (`read_operands`): a filter is
+a reader with no file. The command rules' own tokenizer mode is unchanged, so
+no rule means something else than before.

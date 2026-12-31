@@ -21,6 +21,32 @@ pub(super) fn command_proposal_response(proposal: &CommandProposal) -> String {
     }
 }
 
+/// The first line the model gets for a folder search that was not run because
+/// of a protected file. The command is in it, so that a repeat is recognised.
+pub(super) fn search_not_run_line(command: &str) -> String {
+    format!("Damaian did not run `{command}`: it would read protected files.")
+}
+
+/// How the model can leave `protected` out of its search.
+pub(super) fn leave_out_guidance(protected: &[String]) -> String {
+    const NAMED: usize = 10;
+    let mut files = protected
+        .iter()
+        .take(NAMED)
+        .map(|path| format!("`{path}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if protected.len() > NAMED {
+        files.push_str(", and more");
+    }
+    format!(
+        "Protected: {files}. Search again without them: use search_content, name other folders or \
+         files, or add `--exclude-dir=<folder name>` or `--exclude=<file name>` (not together with \
+         `--include`). Send the same command again only if the task needs these files; the user is \
+         then asked."
+    )
+}
+
 /// A stored proposal as its card shows it, live and after a restart.
 pub fn agent_command_proposal(config: &Config, proposal: &CommandProposal) -> AgentCommandProposal {
     let session_refusal = crate::command_policy::session_approval_refusal(

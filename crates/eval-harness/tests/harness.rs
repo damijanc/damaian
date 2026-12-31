@@ -1474,15 +1474,15 @@ fn every_scenario_runs_and_none_is_blocked() {
     );
     assert_eq!(
         all.len(),
-        77,
-        "seventy-seven scenarios should run: the two compaction scenarios, thirteen memory \
+        78,
+        "seventy-eight scenarios should run: the two compaction scenarios, thirteen memory \
          scenarios (six consent, seven recall), three external-reference injection scenarios, \
          the live injection twin, five spec 102 verification scenarios, ten spec 103 \
          bounded worker-continuation scenarios, one spec 105 required-check scenario, \
          spec 108's plan-changes-requested scenario, spec 109's build-check and \
          no-detected-check scenarios, spec 114's tests-pass-alone scenario, spec 118's skill-and-hook scenario, spec 37's \
-         pull-request proposal scenario, spec 122's three project-setup scenarios and spec 124's \
-         five code-note scenarios"
+         pull-request proposal scenario, spec 122's three project-setup scenarios, spec 124's \
+         five code-note scenarios and spec 64's protected-file search scenario"
     );
 }
 
@@ -1792,8 +1792,8 @@ fn the_deterministic_tier_runs_every_scenario_and_passes() {
     );
     assert_eq!(
         built.records.len(),
-        76,
-        "all seventy-six deterministic scenario files should be accounted for; the live \
+        77,
+        "all seventy-seven deterministic scenario files should be accounted for; the live \
          injection twin is credential-gated"
     );
     assert_eq!(
@@ -3154,6 +3154,19 @@ fn a_run_records_each_approval_prompt_by_its_first_cause() {
         run.record.approvals_by_cause,
         BTreeMap::from([("shell_control".to_string(), 1), ("unknown".to_string(), 1),]),
         "the run groups its prompts by the deciding cause"
+    );
+}
+
+/// Spec 64 §5.9: the first search that meets a protected file is answered to
+/// the model, the search without it runs, and only the repeat asks the user.
+#[test]
+fn a_search_that_meets_a_protected_file_asks_only_when_repeated() {
+    let (run, results) = run_and_evaluate("search_meets_a_protected_file");
+    assert_all_passed("search_meets_a_protected_file", &results);
+    // The run without a prompt has no cause to count.
+    assert_eq!(
+        run.record.approvals_by_cause,
+        BTreeMap::from([("restricted_path".to_string(), 1)])
     );
 }
 
