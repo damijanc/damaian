@@ -3398,6 +3398,111 @@ fn app_js_keeps_a_spent_decision_decided_when_its_turn_fails() {
     assert_eq!(command.matches("restoreActions();").count(), 1, "{command}");
 }
 
+/// A session still loading when the user starts a new session must not draw
+/// its messages into the empty conversation (spec 112 requirement 4).
+#[test]
+fn app_js_start_new_session_cancels_a_session_still_loading() {
+    let start = app_js_function("startNewSession");
+    let switch = start.find("await switchProject(").expect("switchProject");
+    let clear = start.find("clearChat();").expect("clearChat");
+    let bumps: Vec<usize> = start
+        .match_indices("sessionLoadGeneration += 1;")
+        .map(|(at, _)| at)
+        .collect();
+    assert!(
+        bumps.iter().any(|at| *at < switch),
+        "bump before the switch: {start}"
+    );
+    assert!(
+        bumps.iter().any(|at| *at > switch && *at < clear),
+        "bump after the switch and before clearing: {start}"
+    );
+    assert!(
+        app_js_function("loadSession").contains("const generation = ++sessionLoadGeneration;"),
+        "loadSession stays guarded by the generation"
+    );
+}
+
+/// A reattached approval is shown whenever its session is opened: after a
+/// crash, after a clean restart, or on returning from another session. Its
+/// headline must not claim that Damaian stopped.
+#[test]
+fn app_js_reattached_approval_headlines_do_not_claim_a_crash() {
+    let card = app_js_function("createReattachedApprovalCard");
+    let start = card.find("const headlines = {").expect("headlines");
+    let end = card[start..].find("};\n").expect("headlines end");
+    let headlines = &card[start..start + end];
+    for kind in [
+        "command",
+        "patch",
+        "plan",
+        "provider_fallback",
+        "round_budget",
+        "context_review",
+        "fetch",
+        "pull_request",
+        "checks",
+    ] {
+        let line = headlines
+            .lines()
+            .find(|line| line.trim_start().starts_with(&format!("{kind}:")))
+            .unwrap_or_else(|| panic!("no headline for {kind}: {headlines}"));
+        assert!(!line.contains("Damaian stopped"), "{line}");
+    }
+    assert!(
+        headlines.contains("\"A patch is waiting for your review\""),
+        "{headlines}"
+    );
+}
+
+/// The notes of a reattached approval card are shown after a crash, after a
+/// clean restart, and on returning to a session. None may claim that Damaian
+/// crashed or stopped, and the command's names both outcomes: a turn that is
+/// still waiting is continued, and a command whose turn is gone runs on its
+/// own.
+#[test]
+fn app_js_reattached_approval_notes_do_not_claim_a_crash() {
+    let card = app_js_function("createReattachedApprovalCard");
+    let start = card.find("const notes = {").expect("notes");
+    let end = card[start..].find("\n  };\n").expect("notes end");
+    let notes = &card[start..start + end];
+    for kind in [
+        "command",
+        "patch",
+        "plan",
+        "provider_fallback",
+        "round_budget",
+        "context_review",
+        "fetch",
+        "pull_request",
+        "checks",
+    ] {
+        assert!(
+            notes.contains(&format!("\n    {kind}:")),
+            "no note for {kind}: {notes}"
+        );
+    }
+    assert!(!notes.to_lowercase().contains("crash"), "{notes}");
+    assert!(!notes.contains("Damaian stopped"), "{notes}");
+    let command = &notes[notes.find("\n    command:").expect("command")..];
+    let command = &command[..command.find("\n    patch:").expect("patch")];
+    assert!(
+        command.contains("If the turn that proposed it is still waiting"),
+        "{command}"
+    );
+    assert!(command.contains("runs on its own"), "{command}");
+    // Outside the note, the unavailable card and the message after rejecting
+    // a reattached command make the same claim the same way.
+    assert!(
+        !card.contains("before the crash"),
+        "unavailable headline: {card}"
+    );
+    assert!(
+        !app_js_function("createCommandApprovalPreview").contains("with the crash"),
+        "rejected command message"
+    );
+}
+
 pub(super) fn app_js_function(name: &str) -> &'static str {
     let app = super::APP_JS;
     let start = app

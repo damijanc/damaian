@@ -1967,6 +1967,15 @@ pub(crate) fn keep_user_places(previous: &ProjectSetup, setup: &mut ProjectSetup
 // Offers after a task (spec 122 Task 9)
 // ---------------------------------------------------------------------------
 
+/// What a **Save** offer would remember: the commands and notes saving would
+/// store, so the page can show them before the user decides.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfferedSetup {
+    pub commands: Vec<SetupCommand>,
+    pub notes: Vec<String>,
+}
+
 /// One offer in the conversation after a task. The page shows it without
 /// blocking typing; the server checks it again at the click.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1974,6 +1983,9 @@ pub(crate) fn keep_user_places(previous: &ProjectSetup, setup: &mut ProjectSetup
 pub struct TaskOffer {
     pub kind: TaskOfferKind,
     pub subproject: String,
+    /// The setup a **Save** offer would remember; absent for the other offers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<OfferedSetup>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2041,6 +2053,12 @@ pub fn task_offers(
             offers.push(TaskOffer {
                 kind: TaskOfferKind::SaveSetup,
                 subproject: setup.subproject.clone(),
+                setup: setup_to_save(sessions, store, session_id, subproject)?.map(|setup| {
+                    OfferedSetup {
+                        commands: setup.commands,
+                        notes: setup.notes,
+                    }
+                }),
             });
         }
         if sessions.setup_saved(session_id, subproject)?
@@ -2050,6 +2068,7 @@ pub fn task_offers(
             offers.push(TaskOffer {
                 kind: TaskOfferKind::DraftInstructions,
                 subproject: setup.subproject.clone(),
+                setup: None,
             });
         }
     }
@@ -2059,6 +2078,7 @@ pub fn task_offers(
             offers.push(TaskOffer {
                 kind: TaskOfferKind::WriteTest,
                 subproject: part.subproject.clone(),
+                setup: None,
             });
         }
     }
@@ -2130,23 +2150,34 @@ pub fn save_offered_setup(
             "A worker's setup is saved from the conversation that started it.",
         ));
     }
+    let setup = setup_to_save(sessions, store, session_id, subproject)?.ok_or_else(|| {
+        refused("There is no setup in force to save for this part of the project.")
+    })?;
+    save_setup(store, sessions, session_id, &setup)?;
+    sessions.append_setup_saved(session_id, subproject)?;
+    Ok(setup)
+}
+
+/// The setup **Save** would remember for `subproject`: the one in force, with
+/// a command the user wrote in Settings kept (spec 122 Task 9).
+fn setup_to_save(
+    sessions: &SessionStore,
+    store: &SetupStore,
+    session_id: &str,
+    subproject: &str,
+) -> Result<Option<ProjectSetup>> {
     let repository_id = repository_of(sessions, session_id)?;
-    let in_force = sessions
-        .setup_in_force(session_id, store, subproject)?
-        .ok_or_else(|| {
-            refused("There is no setup in force to save for this part of the project.")
-        })?;
+    let Some(mut setup) = sessions.setup_in_force(session_id, store, subproject)? else {
+        return Ok(None);
+    };
     let saved = store
         .saved(&repository_id)?
         .into_iter()
         .find(|saved| saved.subproject == subproject);
-    let mut setup = in_force;
     if let Some(saved) = &saved {
         keep_saved_user_commands(saved, &mut setup);
     }
-    save_setup(store, sessions, session_id, &setup)?;
-    sessions.append_setup_saved(session_id, subproject)?;
-    Ok(setup)
+    Ok(Some(setup))
 }
 
 /// A command the user wrote stays exactly as Settings saved it, whatever a

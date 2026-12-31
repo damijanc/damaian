@@ -195,10 +195,10 @@ impl ApprovalCause {
             Self::Setting { key, source } => {
                 let label = crate::effective_policy::rule_label(key).unwrap_or_else(|| key.clone());
                 match source {
-                    Some(source) => format!("Asks first: *{label}* is on (set by {source})"),
+                    Some(source) => format!("Asks first: “{label}” is on (set by {source})"),
                     // No report was threaded in, so the source is unknown;
                     // claiming "default" would misattribute a key the user set.
-                    None => format!("Asks first: *{label}* is on"),
+                    None => format!("Asks first: “{label}” is on"),
                 }
             }
             Self::ProfileBlocked { access } => format!(
@@ -5615,5 +5615,23 @@ mod tests {
                 "{command}"
             );
         }
+    }
+
+    /// The reason is shown as plain text, so a setting's name is quoted with
+    /// typographic quotes rather than asterisks, which would show literally.
+    #[test]
+    fn a_setting_cause_quotes_the_setting_name() {
+        let cause = |source: Option<&str>| ApprovalCause::Setting {
+            key: "require_approval_for_risky_commands".to_string(),
+            source: source.map(str::to_string),
+        };
+        assert_eq!(
+            cause(Some("default")).plain_words(),
+            "Asks first: “Ask before test, build and lint commands” is on (set by default)"
+        );
+        assert_eq!(
+            cause(None).plain_words(),
+            "Asks first: “Ask before test, build and lint commands” is on"
+        );
     }
 }

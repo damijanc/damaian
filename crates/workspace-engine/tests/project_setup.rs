@@ -1412,6 +1412,20 @@ fn offers_follow_the_setup_a_task_used() {
     .unwrap();
     let kinds: Vec<TaskOfferKind> = offers.iter().map(|offer| offer.kind).collect();
     assert_eq!(kinds, [TaskOfferKind::SaveSetup, TaskOfferKind::WriteTest]);
+    let save = offers
+        .iter()
+        .find(|offer| offer.kind == TaskOfferKind::SaveSetup)
+        .expect("a Save offer");
+    let shown = save.setup.as_ref().expect("what Save would remember");
+    assert_eq!(shown.commands, project_setup.commands);
+    assert_eq!(shown.notes, project_setup.notes);
+    assert!(
+        offers
+            .iter()
+            .filter(|offer| offer.kind != TaskOfferKind::SaveSetup)
+            .all(|offer| offer.setup.is_none()),
+        "only the Save offer carries a setup: {offers:?}"
+    );
 
     // Not now keeps it away for the session, and never asks again.
     sessions.append_setup_declined(&session, "").unwrap();

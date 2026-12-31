@@ -4107,9 +4107,9 @@ approval card shows the same line beside the risk badge. The shapes are:
   admitted list and every keyword rule.
 - **Asks first: reads …, which the policy restricts** or **Asks first: refers
   to …, outside the repository** — the path is named.
-- **Asks first: *Ask before every command* is on (set by user)** — a setting,
+- **Asks first: “Ask before every command” is on (set by user)** — a setting,
   with the scope that set it: `user`, `repository`, `profile`, `admin` or
-  `default`. The same shape names *Ask before test, build and lint commands*
+  `default`. The same shape names “Ask before test, build and lint commands”
   when `require_approval_for_risky_commands` is on.
 - **Asks first: hook `<id>` requested it: `<reason>`** — a
   [`before_tool`](USER_GUIDE.md#hooks) hook returned `request_approval` for a

@@ -2710,8 +2710,12 @@ fn require_approval_for_risky_commands_names_the_setting() {
             source: Some("user".to_string()),
         }]
     );
-    assert!(
-        classification.reasons[0].contains("Ask before test, build and lint commands"),
+    assert_eq!(
+        classification.reasons,
+        vec![
+            "Asks first: “Ask before test, build and lint commands” is on (set by user)"
+                .to_string()
+        ],
         "{:?}",
         classification.reasons
     );

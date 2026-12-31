@@ -12073,7 +12073,7 @@ function createReattachedApprovalCard(approval) {
   note.className = "recovery-card-note";
 
   if (approval.kind === "unavailable") {
-    headline.textContent = "An approval from before the crash could not be restored";
+    headline.textContent = "An approval from an earlier run could not be restored";
     note.textContent =
       `${approval.unavailableReason || "The proposal is no longer readable."} The turn was ` +
       "closed rather than rebuilt from partial data — approving a command Damaian is " +
@@ -12107,20 +12107,23 @@ function createReattachedApprovalCard(approval) {
   }
 
   const headlines = {
-    command: "A command was waiting for your approval when Damaian stopped",
-    patch: "A patch was waiting for your review when Damaian stopped",
-    plan: "A plan was waiting for your review when Damaian stopped",
-    provider_fallback: "An offer to switch providers was waiting when Damaian stopped",
-    round_budget: "A turn was waiting for your decision when Damaian stopped",
-    context_review: "A turn was waiting for you to review its context when Damaian stopped",
-    fetch: "A page read was waiting for your approval when Damaian stopped",
-    pull_request: "A proposed pull request was waiting for your review when Damaian stopped",
-    checks: "Checks were waiting for your approval when Damaian stopped",
+    command: "A command is waiting for your approval",
+    patch: "A patch is waiting for your review",
+    plan: "A plan is waiting for your review",
+    provider_fallback: "An offer to switch providers is waiting",
+    round_budget: "A turn is waiting for your decision",
+    context_review: "A turn is waiting for you to review its context",
+    fetch: "A page read is waiting for your approval",
+    pull_request: "A proposed pull request is waiting for your review",
+    checks: "Checks are waiting for your approval",
   };
   const notes = {
+    // Whether the turn continues depends on whether its paused state is still
+    // saved, not on how Damaian ended.
     command:
-      "Approving runs the command on its own: the conversation that proposed it ended with " +
-      "the crash, so nothing is fed back to the model.",
+      "Approving runs the command. If the turn that proposed it is still waiting, approving " +
+      "continues that turn; if the turn has ended, the command runs on its own and its output " +
+      "is not fed back to the model.",
     patch:
       "The patch is still on disk and still applies. Applying it runs the checks and goes on " +
       "with the task.",
@@ -12144,7 +12147,7 @@ function createReattachedApprovalCard(approval) {
       "This turn was assembled but not sent, and it was saved while you reviewed it. " +
       "Sending continues that turn; declining sends nothing.",
     // Saved like a plan review, so answering continues the same turn. Nothing
-    // was requested before the crash: the dialog is the same question.
+    // was requested before it was saved: the dialog is the same question.
     fetch:
       "This turn was paused before it requested a page, and it was saved while you decided. " +
       "Allowing continues that turn and makes the request; Don't fetch sends nothing.",
@@ -12154,7 +12157,7 @@ function createReattachedApprovalCard(approval) {
       "Nothing was pushed or published. Reviewing opens the pull-request dialog, where the " +
       "push and the publication are each your own approval.",
     checks:
-      "The verification of an applied patch stopped on this card. Deciding it continues the " +
+      "The verification of an applied patch is waiting on this card. Deciding it continues the " +
       "same attempt; the report follows when every check is answered.",
   };
   headline.textContent = headlines[approval.kind];
@@ -16834,11 +16837,17 @@ async function refreshSessionStates(paths = [...projectSessionsByPath.keys()]) {
 async function startNewSession(projectPath = repo()) {
   const normalized = normalizeProjectPath(projectPath);
   if (!normalized) throw new Error("Repository is required");
+  // An in-flight `loadSession` for the session being left must not draw into
+  // the new, empty conversation when its payload lands (spec 112
+  // requirement 4).
+  sessionLoadGeneration += 1;
   hideWorkersBoard();
   expandedProjectPaths.add(normalized);
   saveProjectState();
   localStorage.removeItem(lastSessionStorageKey(normalized));
   await switchProject(normalized, { preferredSessionId: "__new__", reloadSelected: false });
+  // A load started while the project switched is equally overtaken.
+  sessionLoadGeneration += 1;
   swapComposerDraft("");
   currentSessionId = "";
   $("session-select").value = "";
@@ -23250,7 +23259,7 @@ function createCommandApprovalPreview(
       } else {
         output.textContent = approved
           ? `exit ${payload.exitCode}\n${payload.stdout || ""}${payload.stderr || ""}`.trimEnd()
-          : "Command rejected. The turn that proposed it ended with the crash, so nothing continues.";
+          : "Command rejected. The turn that proposed it has ended, so nothing continues.";
       }
       // A resumed turn owns its task's status from here — a new pause or an
       // end of its own — so the crash close-out is only for a turn that is gone.
@@ -23501,6 +23510,23 @@ function taskOfferName(subproject) {
   return subproject ? `“${subproject}”` : "this project";
 }
 
+// What **Save** would remember, so the card can show it before the user
+// decides: one line per command and each note.
+function taskOfferSetupLines(setup) {
+  if (!setup) return [];
+  const commands = Array.isArray(setup.commands) ? setup.commands : [];
+  const notes = Array.isArray(setup.notes) ? setup.notes : [];
+  return [
+    ...commands.map(
+      (command) =>
+        `${projectSetupCommandLabel(command)}: ${command.command || ""}` +
+        (command.directory ? ` in ${command.directory}` : "") +
+        ` · ${projectSetupWhere(command)} · ${projectSetupSource(command)}`,
+    ),
+    ...notes.map((note) => `Note: ${note}`),
+  ];
+}
+
 function drawTaskOffer(offer, sessionId, box) {
   const row = document.createElement("div");
   row.className = "task-offer";
@@ -23526,8 +23552,19 @@ function drawTaskOffer(offer, sessionId, box) {
     renderTaskOffers(payload.taskOffers || [], sessionId);
     return payload;
   };
+  let setupDetails = null;
   if (offer.kind === "saveSetup") {
     text.textContent = `Remember how ${taskOfferName(offer.subproject)} is set up?`;
+    const lines = taskOfferSetupLines(offer.setup);
+    if (lines.length) {
+      setupDetails = document.createElement("ul");
+      setupDetails.className = "task-offer-setup";
+      for (const line of lines) {
+        const item = document.createElement("li");
+        item.textContent = line;
+        setupDetails.append(item);
+      }
+    }
     const save = document.createElement("button");
     save.type = "button";
     save.className = "btn-sm btn-primary";
@@ -23597,7 +23634,9 @@ function drawTaskOffer(offer, sessionId, box) {
   } else {
     return;
   }
-  row.append(text, actions, note);
+  row.append(text, actions);
+  if (setupDetails) row.append(setupDetails);
+  row.append(note);
   box.append(row);
 }
 

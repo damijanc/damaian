@@ -7913,6 +7913,14 @@ body.worker-view #chat-model-menu {
   font-size: 13px;
 }
 
+.task-offer-setup {
+  flex-basis: 100%;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .task-offer-note {
   flex-basis: 100%;
   margin: 0;

@@ -260,7 +260,23 @@ fn task_offers_reach_the_session_and_dismiss_and_draft_are_kept_on_reload() {
     let offers = body_json(&first)["taskOffers"].clone();
     assert_eq!(
         offers,
-        serde_json::json!([{"kind": "saveSetup", "subproject": "api"}]),
+        serde_json::json!([{
+            "kind": "saveSetup",
+            "subproject": "api",
+            "setup": {
+                "commands": [{
+                    "part": "check",
+                    "kind": "tests",
+                    "command": "make test",
+                    "directory": "api",
+                    "covers": [],
+                    "runsIn": {"where": "mac"},
+                    "sources": ["api/Makefile"],
+                    "origin": "declared"
+                }],
+                "notes": []
+            }
+        }]),
         "{first}"
     );
     let after_a_turn = get(
@@ -809,6 +825,8 @@ fn the_project_setup_page_prints_engine_report_data_and_offers_as_text() {
         "display.notRun",
         "attachCommandBlocks(bubble, currentSessionId, repo(), message.content || \"\");",
         "renderTaskOffers",
+        "taskOfferSetupLines",
+        "task-offer-setup",
         "/api/project-setup/save",
         "/api/project-setup/dismiss",
         "/api/project-setup/draft-instructions",
@@ -830,6 +848,7 @@ fn the_project_setup_page_prints_engine_report_data_and_offers_as_text() {
     }
     for name in [
         "drawTaskOffer",
+        "taskOfferSetupLines",
         "renderTaskOffers",
         "createVerificationReportCard",
         "renderVerificationActions",
@@ -869,6 +888,10 @@ fn the_project_setup_page_prints_engine_report_data_and_offers_as_text() {
         row.contains("save.disabled = true")
             && row.contains("dismiss.disabled = true")
             && row.contains("draft.disabled = true"),
+        "{row}"
+    );
+    assert!(
+        row.contains("taskOfferSetupLines(offer.setup)") && row.contains("task-offer-setup"),
         "{row}"
     );
     // The project setup row kinds include project_setup as plain text.

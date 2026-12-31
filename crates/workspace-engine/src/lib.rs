@@ -302,11 +302,11 @@ pub use profile::{
 };
 pub use project_facts::{FactKind, ProjectFact, ProjectFacts, collect_facts};
 pub use project_setup::{
-    CheckKind, CommandHistory, CommandOrigin, ProjectSetup, RunsIn, SETUP_COMMAND_MAX_CHARS,
-    SETUP_MAX_COMMANDS, SETUP_MAX_NOTES, SETUP_NOTE_MAX_CHARS, SetupChange, SetupCommand,
-    SetupPart, SetupStore, TESTS_PLACEHOLDER, TaskOffer, TaskOfferKind, changed_sources,
-    changed_tests, check_setup, draft_instructions_prompt, edit_setup, fill_related,
-    recheck_sources, record_setup_run, remember_declared_setup, runnable_command,
+    CheckKind, CommandHistory, CommandOrigin, OfferedSetup, ProjectSetup, RunsIn,
+    SETUP_COMMAND_MAX_CHARS, SETUP_MAX_COMMANDS, SETUP_MAX_NOTES, SETUP_NOTE_MAX_CHARS,
+    SetupChange, SetupCommand, SetupPart, SetupStore, TESTS_PLACEHOLDER, TaskOffer, TaskOfferKind,
+    changed_sources, changed_tests, check_setup, draft_instructions_prompt, edit_setup,
+    fill_related, recheck_sources, record_setup_run, remember_declared_setup, runnable_command,
     save_offered_setup, save_setup, task_offers, user_setup, verify_sources,
 };
 pub use protected_paths::{
