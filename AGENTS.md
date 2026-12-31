@@ -6,7 +6,7 @@ Human contributors should start with [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## What this project is
 
-Damaian is a local-first AI coding assistant for macOS. The repository is a Rust workspace with a native Tauri desktop application. Damaian operates on the user's own Git repository, previews proposed file edits as diffs before applying them, and keeps file access, command execution, and API credentials under the user's control.
+Damaian is a local-first AI coding assistant for macOS. The repository is a Rust workspace with a native Tauri desktop application. Damaian operates on the user's own Git repository, writes its edits so that the user can review and undo a whole task (or reviews each patch first, as a setting), and keeps file access, command execution, and API credentials under the user's control.
 
 Two constraints shape most architectural decisions:
 

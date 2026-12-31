@@ -3826,6 +3826,27 @@ Usually one of three things, distinguishable from the logs:
 - **The turn ended `complete`** rather than `patch_proposal_ready` — the model
   simply answered in prose. Confirm with `model_response_completed.status`.
 
+### Damaian changed files without asking
+
+That is the default in Code mode: changes are written at once and reviewed at the
+end of the task ([User Guide](USER_GUIDE.md#file-changes)). **Settings › General ›
+Review after each patch** brings the review before each change back.
+
+- **Take a task back:** **Undo** on its line, "Changed 6 files · …".
+- **"Undo" refuses and names a file.** It changed after Damaian's last change, by
+  you, another program, a check or a later task. Nothing was written. Undo the
+  other files one by one in **Review**.
+- **The line says that the task can no longer be undone.** Its checkpoint is gone:
+  too old (`checkpoint_retention_days`), or removed to save space.
+- **A change waits although the setting is off.** The review panel says why. The
+  session log has the same reason in `patch_needs_review`, and the audit log its
+  code in `patch_waits_for_review`: `sensitive_file`, `credential`,
+  `no_checkpoint`, `hook`, `not_in_code_mode`, `repair_scope`, `repair_stalled`,
+  `setting_on`, `setting_unreadable` or `unclear`.
+- **The setting is on and cannot be turned off.** The repository's
+  `.damaian/config.conf`, a permission profile or your administrator turned it on;
+  the setting names which.
+
 ### Patch apply fails with a conflict
 
 A file a patch targets changed between its preview and the apply — another

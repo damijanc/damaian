@@ -1,8 +1,8 @@
 # Damaian
 
 A local-first AI coding assistant for macOS. Damaian works on a Git repository
-on your machine: it answers questions about your code, previews every edit as a
-diff before touching a file, and keeps file access, command execution, and your
+on your machine: it answers questions about your code, changes it so
+that you can review and undo every edit, and keeps file access, command execution, and your
 API keys under your control.
 
 ![Damaian desktop app](./docs/screenshots/UI-screen.png)
@@ -25,8 +25,9 @@ API keys under your control.
 
 ### Change it safely
 
-- **Review edits before they land.** Apply a diff per file or per hunk; a file
-  you changed after the preview is blocked, not overwritten.
+- **Review a whole task at once.** One line shows what a task changed; **Undo**
+  brings every file back. CI workflows, Git hooks and the like ask first. Or turn
+  on a review before each patch, per file or per hunk.
 - **Follow the plan.** Approve a multi-step plan before anything changes, then
   see each step end **Confirmed**, **Completed, unverified**, **Blocked** or
   **Skipped**, with the evidence behind it.

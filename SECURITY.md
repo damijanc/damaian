@@ -210,7 +210,19 @@ Deleting or editing a sentence in **Settings › Memory** stops its use. It does
 
 ## Patch Application
 
-The model never writes files. An edit comes back as a patch preview, and nothing is written until you apply it. Each file in a patch records the hash of the content it was generated against; at apply time a file whose current hash differs is blocked rather than overwritten, so a patch approved earlier cannot silently replace changes made after the preview. Generated content is scanned for hardcoded secrets before apply, as described above.
+The model never writes files itself. An edit comes to the engine as a patch, and the engine writes it.
+
+**In Code mode the engine writes a patch at once by default.** You review all changes of a task at its end, and **Undo** brings the files back. So a harmful text in a project that misleads the model can cause a bad change that you see at the end instead of before. If you do not want that, for example in a project you do not trust, turn on **Settings › General › Review after each patch** (`require_approval_for_file_edits=true`): nothing is then written until you apply it. A repository can turn this on and never off. The setting is read again before each change, and when it cannot be read, the change asks.
+
+These limits hold for a change without a click:
+
+- **Some files always ask:** Git hooks, CI workflows, `AGENTS.md` and other agent instructions, `.damaian/`, and editor files that can start programs. A link or another spelling of the path does not get around this. The list names common places; it cannot know every file that some tool runs by itself.
+- **A change that adds a detected credential asks,** and so does one that a `before_tool` hook wants to have reviewed.
+- **No change without a way back.** Without a checkpoint of the files, the change asks.
+- **Commands and checks ask as before.** A change without a click starts at most a build check that may already run without asking.
+- **Undo restores files, not effects.** A program that reacted to the change, such as a development server that reloads by itself, has already run the new code. Undo refuses when a file changed since, and then writes nothing.
+
+Each file in a patch records the hash of the content it was generated against; when it is written, a file whose current hash differs is blocked rather than overwritten, so a patch cannot silently replace changes made after the model read the file. Generated content is scanned for hardcoded secrets first, as described above.
 
 A task can also carry protected paths you established, from a direct `do not touch` / `do not modify` request or the explicit control. The engine, not the model, refuses a patch that targets a protected file or anything under a protected directory: the whole proposal is refused before it is stored, apply repeats the check against the task's current set, and recovery refuses a stale card instead of offering it. Only the user prompt and the explicit control can establish a path; model output, fetched pages, repository files and tool output cannot. A path you rejected in review is not a protection. This is a fence for patch and edit-tool targets, not an operating-system sandbox: shell commands remain separately approval-gated under the command policy, and a protected path neither authorises nor forbids one.
 

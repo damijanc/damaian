@@ -188,7 +188,7 @@ Command rules (`command_rule`, spec 111) decide which commands run, ask or are b
 | `restricted_patterns` | `.env` files, `*.pem`, `*.key`, `*.p12`, `*.pfx`, SSH private keys, and `secrets/` and `credentials/` directories | Patterns, separated by `\|` | Files Damaian never reads or sends. Setting it replaces the built-in list, so repeat the built-in entries you want to keep | Adds to yours |
 | `secret_patterns` | Empty | Text, separated by `\|` | Extra text redacted as a secret wherever it appears, on top of the built-in detectors. Each entry is matched literally | No |
 | `block_generated_secrets` | `true` | `true`, `false` | Stop a change that adds a hardcoded secret ([Hardcoded secret warnings](USER_GUIDE.md#hardcoded-secret-warnings)) | No |
-| `require_approval_for_file_edits` | `true` | `true`, `false` | Ask before changing files ([File Changes](USER_GUIDE.md#file-changes)) | Turn on only |
+| `require_approval_for_file_edits` | `false` | `true`, `false` | **Review after each patch**: every patch waits for your answer before a file changes. Off, Damaian writes its changes at once and you review them at the end of the task ([File Changes](USER_GUIDE.md#file-changes)) | Turn on only |
 | `project_roots_added` | Empty | Repository-relative folders, separated by `\|` | Folders you made project roots ([Repository Roots](USER_GUIDE.md#repository-roots)). Settings writes this to the repository's own config | Yes |
 | `project_roots_removed` | Empty | Repository-relative folders, separated by `\|` | Detected roots you said are not projects | Yes |
 

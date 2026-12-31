@@ -13,7 +13,7 @@ This build is a developer preview. Release builds are Developer ID signed and no
 5. Leave **Native tool-calling** on (the default), then select **Save Provider**. Without it the assistant can answer questions but cannot propose file changes ([why](#native-tool-calling)).
 6. Close Settings. In the model picker below the prompt, choose your provider under **Provider** ([Choosing the model and effort](#choosing-the-model-and-effort)).
 7. Select **+** beside **Projects** and pick the Git repository you want to work on.
-8. Ask a question in the prompt box and press `Enter`. To change code, ask for the change, review the patch in the panel beside the conversation, and select **Apply** ([File Changes](#file-changes)).
+8. Ask a question in the prompt box and press `Enter`. To change code, ask for the change. Damaian writes it to your files, and you review everything at the end of the task, with **Undo** if you do not want it ([File Changes](#file-changes)).
 
 ## Contents
 
@@ -117,7 +117,7 @@ Every key, with its default, the values it accepts and what a repository may do 
 | `agent_max_turn_notes_chars` | `8000` | Characters of notes the assistant may keep per turn ([Notes](#notes-kept-during-and-between-turns)) | Lower only |
 | `agent_max_task_tokens` | none | Token cap per turn ([Capping What One Turn May Spend](#capping-what-one-turn-may-spend)) | Lower only |
 | `command_timeout_secs` | `600` | Deadline for a command Damaian runs | Lower only |
-| `require_approval_for_file_edits` | `true` | Ask before changing files | Turn on only |
+| `require_approval_for_file_edits` | `false` | Review after each patch: every patch waits for your answer before a file changes ([File Changes](#file-changes)) | Turn on only |
 | `require_approval_for_all_commands` | `false` | Ask before every command, read-only ones included | Turn on only |
 | `checkpoint_retention_days` | `90` | How long [checkpoints](#rewind) are kept | No |
 | `audit_retention_days` | `90` | How long audit records are kept | Yes |
@@ -500,7 +500,7 @@ one of long messages.
 The summary has two halves, and only one is written by a model:
 
 - **Read from your session, never guessed:** the original objective (quoted from
-  your first message, not paraphrased), the files changed by accepted patches,
+  your first message, not paraphrased), the files changed by patches,
   the plan steps and their status, the approval decisions you made, and the
   validation results Damaian observed.
 - **Written by the model:** the constraints you stated, the decisions and their
@@ -911,7 +911,7 @@ Type in the prompt box at the bottom of the window to ask questions about the se
 
 Press `Enter` to send a chat message. Press `Shift+Enter` to insert a new line.
 
-Questions stream read-only answers. Code and file change requests, such as `create a test file` or `update the README`, run as an ordinary turn: the assistant reads what it needs, proposes the change as a patch that you review in a panel beside the conversation, and can run checks and keep a plan while it works. With a provider whose **Native tool-calling** is off, such a request instead goes to a one-shot patch flow that answers with a single patch and no tools; with Worker sessions on, a request to plan, split or hand off work stays in the conversation even then (see [Worker Sessions](#worker-sessions)).
+Questions stream read-only answers. Code and file change requests, such as `create a test file` or `update the README`, run as an ordinary turn: the assistant reads what it needs, changes the files ([File Changes](#file-changes)), and can run checks and keep a plan while it works. With a provider whose **Native tool-calling** is off, such a request instead goes to a one-shot patch flow that answers with a single patch and no tools; with Worker sessions on, a request to plan, split or hand off work stays in the conversation even then (see [Worker Sessions](#worker-sessions)).
 
 To pin specific repository files into the next chat request, select **+** at the bottom left of the prompt and then **Add file**, or drag files onto the window. Pinned files appear as chips above the prompt and are included before automatic retrieval. Select **×** on a chip to remove that file.
 
@@ -1091,7 +1091,7 @@ A turn reaches a checkpoint at its action-round limit (`agent_max_tool_rounds`, 
 
 The pause names the action rounds the turn used against the limit and how many read-only rounds it had used. Select **Continue — N more** to give the same turn another segment of action rounds, keeping every message, tool result and plan step it had, or **Answer now** to have the assistant answer with what it has, with no tools. The pause comes before that final call, so nothing is spent until you choose. **Continue** can extend a stretch of the turn up to 64 action rounds; at that cap only **Answer now** is offered. If the card keeps appearing because a task-budget total ran out (the audit reason is `input_tokens_exhausted`, say), raise that total under **Settings → General → Task budget**. The pause is saved, so after a restart the same offer is still waiting. A worker that approved a [task budget](#worker-sessions) crosses the checkpoint on its own under that budget. With a token cap set (`agent_max_task_tokens`), the turn follows that cap instead (see [Capping What One Turn May Spend](#capping-what-one-turn-may-spend)).
 
-**The worker suggestion.** With Worker sessions on, an ordinary Code-mode task that is about to change code suggests a worker once, and never at the same time as another decision. On a plan review it comes after you select **Approve**; on the first patch of a task with no plan it is its own card, and the review panel opens only after you answer it. It reads **This task changes code**, with **Run in a worker** and **Continue here**. **Run in a worker** opens the New worker dialog with your request (and, on a plan, the approved plan); see [Reviewing a plan before it runs](#reviewing-a-plan-before-it-runs). On a patch, the review panel then opens here: reject the patch if the worker is to make the change instead. **Continue here** removes the suggestion: on a plan it sends your approval, on a patch it opens the review panel, and the task carries on in this checkout as described above. The row is not shown for a planning- or documentation-only task, inside a worker, or a second time for the same task.
+**The worker suggestion.** With Worker sessions on, an ordinary Code-mode task that is about to change code suggests a worker once, and never at the same time as another decision. On a plan review it comes after you select **Approve**; on the first patch of a task with no plan it is its own card, and the review panel opens only after you answer it. It reads **This task changes code**, with **Run in a worker** and **Continue here**. **Run in a worker** opens the New worker dialog with your request (and, on a plan, the approved plan); see [Reviewing a plan before it runs](#reviewing-a-plan-before-it-runs). On a patch, the review panel then opens here: reject the patch if the worker is to make the change instead. **Continue here** removes the suggestion: on a plan it sends your approval, on a patch it opens the review panel, and the task carries on in this checkout as described above. A task without a plan whose changes are written at once is not asked, and a task that has already changed files here is not asked later. The row is not shown for a planning- or documentation-only task, inside a worker, or a second time for the same task.
 
 A turn that ends any other way leaves a mark on its message: **Stopped by you**, **Tool budget exhausted** (after **Answer now**; the reply names the action and read-only rounds it had used, and **Ask again** starts a new turn from the stopped task's own request, carrying its plan forward), **Token budget exhausted**, **Stopped before finishing**, or the error itself when the request failed. The stop and budget marks are still there when you reopen the session. **Stopped before finishing** and a failure's error are shown only in the window where the turn ran; after a reload, a stopped turn reads **Stopped by you** and a failed one has no mark.
 
@@ -1265,7 +1265,44 @@ already read.
 
 ## File Changes
 
-Ask for a change in the prompt box. Damaian proposes it as a patch, and you review the patch in a panel to the right of the conversation. Nothing is written to your files until you apply it.
+Ask for a change in the prompt box. In **Code** mode Damaian writes its changes to your files at once and goes on until the task is done. You review all of them at the end, and one **Undo** brings every file back. If you prefer to decide about each change before it is written, turn on [review after each patch](#review-after-each-patch).
+
+A plan still waits for your approval first, and commands ask as before.
+
+### The line for a task
+
+When a task has changed files, one line stands at the end of it, such as **Changed 6 files · +40 −3**. There is one line for the whole task, also when it took several turns. It is still there after a stop, an error, a reload or a restart, and says **task not finished** while work is open.
+
+- **Review** opens the panel beside the conversation with every file compared with its state before the task. You only read there. **Undo this file** on a file takes back that one. Files are shown as they are now, so a later change to the same file shows here too.
+- **Undo** asks once and names the files, then puts every file back exactly as it was before the task. Work you had not committed by then is kept, and the conversation stays. Files that a command of the task changed are named too. The assistant learns about the undo with your next message.
+
+**Undo changes nothing when a file has changed since.** If you, another program or a later task changed one of the files afterwards, Damaian names it and leaves all files alone. Undo the other files one by one in **Review**, or change the named one by hand. A file that a check or a branch switch changed counts as changed by others too.
+
+**What Undo cannot do.** It brings files back, nothing else. A development server that already reloaded, a database or a command's effect outside the project stays as it is. The files from before are kept as [checkpoints](#rewind), for 90 days by default; after that the line says that the task can no longer be undone.
+
+### Changes that always ask
+
+Some changes wait for your answer in the review panel even so. The panel says why:
+
+- **Files that run by themselves or steer Damaian:** Git hooks, CI workflows, `AGENTS.md` and other agent instructions, `.damaian/`, and editor files that can start programs, such as `.vscode/`.
+- **A change that adds what looks like a credential.**
+- **A change that could not be undone,** because there is no checkpoint for it.
+- **A [hook](#hooks) that asks,** or a session that is no longer in Code mode.
+- **A repair that is in doubt:** it changes files the failure is not about, or repeats itself.
+
+If one file of a patch has to ask, the whole patch waits. After your answer the task goes on.
+
+### Review after each patch
+
+Turn on **Settings › General › Review after each patch** to see every patch before it is written. It also holds the next change of a task that is already running. Turning it off counts from the next turn on. A repository or a [permission profile](#permission-profiles) can turn it on for you, but not off; the setting then says who did. **Safe local development** has it on.
+
+It is always this way with a provider whose **Native tool-calling** is off, and on the command line: `damaian ask` proposes a patch, and `damaian apply-patch` writes it.
+
+The rest of this chapter is about a patch that waits for you, because of this setting or for one of the reasons above.
+
+### Reviewing a patch
+
+A patch opens in a panel to the right of the conversation. It is not written until you apply it.
 
 1. Enter a request such as `create a test file for the config parser`.
 2. The **review panel** opens when the patch is ready. The conversation shows one line for it, such as **Review the patch · 2 files · +9 −2**.
@@ -1379,9 +1416,8 @@ The assistant reads files with detected credentials replaced by markers such as 
 
 ## Verification
 
-After you apply a patch in **Code** mode, Damaian checks the change instead of
-leaving that to you. It discovers the project's own checks, runs the ones you
-approve, turns failures into findings, lets the agent repair within a limited
+After a change in **Code** mode, Damaian checks it instead of leaving that to
+you. It discovers the project's own checks, runs the ones you approve, turns failures into findings, lets the agent repair within a limited
 number of attempts, reruns, and reports what was actually verified.
 
 The same happens when the agent changes files with a command you approved (a
@@ -1389,6 +1425,13 @@ script, `sed -i`, a formatter): once the turn finishes, Damaian runs the checks
 for the files that command created, modified or deleted. A command that changed
 nothing Git tracks or reports, such as one that only made an empty folder,
 starts no verification.
+
+**When checks run.** Changes that Damaian writes at once are checked together,
+one time, when the assistant says that the task is done. After each of them only a
+build check runs, and only if it may run without asking. Its errors go to the
+assistant and never end the task, so half-finished work is not a failure. With
+[review after each patch](#review-after-each-patch), each patch you apply is
+checked as described below. A plan step's own check runs at its step in both cases.
 
 **Which checks run.** Detection is per project root. A change selects only the
 root that owns each changed file: changing `crates/workspace-engine` runs that
@@ -1758,9 +1801,9 @@ report is written to avoid implying that.
 
 ## Commits
 
-**Commit…** in the repo bar prepares a commit from the changes Damaian applied and you accepted in this session. It is the first action that writes to your Git repository, so it is the most explicit one:
+**Commit…** in the repo bar prepares a commit from the changes Damaian made in this session. It is the first action that writes to your Git repository, so it is the most explicit one:
 
-- **Only accepted files start selected.** A file Damaian applied and you have not edited since is checked. A file you edited by hand after Damaian changed it, a file an approved command changed, and any other change appear with a label and start unchecked — the commit is the set you reviewed, and nothing is added behind your back.
+- **Only Damaian's changes start selected.** A file Damaian changed and you have not edited since is checked. It is labelled **Changed by Damaian** until you have opened the task's **Review**, and **Accepted change** after that or when you applied the patch yourself. Files that a command of such a task changed, for example a formatter, belong to it. A file you edited by hand after Damaian changed it, a file that an approved command changed in any other task, and any other change appear with a label and start unchecked — nothing is added behind your back. A task you undid is not selected.
 - **A rename moves both paths together.** If you renamed a file with `git mv`, the review shows the new path and the old path's deletion; the checkboxes move as a pair, and committing only the new path is refused with `commit_rename_incomplete`, because that would leave the old file behind. A copy does not produce a deletion.
 - **The mode is part of the change.** A chmod-only change, or a file replaced by a symlink, is shown as a candidate and committed with the mode that is on disk (`100755` or `120000`), not the old mode from `HEAD`.
 - **Your staging area is not the commit's base.** Damaian builds the commit through a private index, so anything you had staged stays staged, and your working tree is not touched. If the commit fails, there is nothing to restore. After a successful commit, the paths it committed are also brought up to date in your real index — only where you had not staged something different there — the way `git commit --only` leaves it. Without that your next plain `git commit` would stage the reversal of Damaian's commit and delete the files it added. Staged work at other paths, or staged differently at the same path, is left alone.
@@ -1910,7 +1953,7 @@ Damaian takes a checkpoint before every turn, so a turn that went the wrong way 
 - **Files only** — restores the files and leaves the conversation as it is.
 - **Conversation only** — moves the conversation back and leaves your files alone.
 
-What a checkpoint covers is what Damaian itself changed in that turn: files from patches you applied, and files an approved command created, modified, or deleted. Files you edited yourself are not covered.
+What a checkpoint covers is what Damaian itself changed in that turn: files from its patches, and files an approved command created, modified, or deleted. Files you edited yourself are not covered. To take back a whole task instead of one turn, use **Undo** on [the task's line](#the-line-for-a-task).
 
 Some things are deliberately left out, and the dialog says so before you confirm:
 
@@ -2411,8 +2454,8 @@ and the table shows the global policy.
 The header names the profile, and the mode when a session is open, for example
 `Safe local development ∩ Code mode`.
 
-Each row is one rule. The rule is named in plain words, such as `Ask before
-changing files`, with its config key (`require_approval_for_file_edits`)
+Each row is one rule. The rule is named in plain words, such as `Review
+after each patch`, with its config key (`require_approval_for_file_edits`)
 underneath in small type. Refusal messages and this guide use the key. Each row
 also shows the rule's value and its **source**:
 
@@ -2439,7 +2482,7 @@ this", which may be looser than your own setting.
 Below a rule, a `Refused:` line is a request that was not applied:
 
 ```text
-Refused: repository config tried to change “Ask before changing files”
+Refused: repository config tried to change “Review after each patch”
 (require_approval_for_file_edits). It may only make this stricter.
 ```
 

@@ -563,6 +563,16 @@ card, has no accent edge of its own, because the frame draws it. When a card
 asks first (*Run in a worker* or *Continue here*), the line and the panel come
 after the answer. **Reject** never asks what should change in a worker's session.
 
+**The task line** (spec 128) is `.review-line.task-changes-line`: one for a whole task, after its last
+turn, for changes that were written at once. A mark, a text such as *Changed 6 files · +40 −3 ·
+task not finished*, and two `.btn-sm .btn-quiet` buttons, **Review** and **Undo**. No button is
+filled, since nothing waits for the user. **Review** uses the review panel to read: no
+checkboxes, no footer, **Undo this file** in each file's header. **Undo** asks with
+a dialog that names every file, those a command changed too. A refusal names the file in a
+`noticeDialog`, never only in a toast. When a patch waits although changes are written at once,
+a `.review-panel-notice` above the first file gives the reason. `.changes-at-once-note` tells the user
+once that files are changed at once, and leaves with **Got it**.
+
 **The memory line** (spec 124) is `.memory-line`, for what Damaian saved to memory or
 used from it. It is muted text with `.btn-sm .btn-quiet` buttons and no mark. Its text
 wraps, since a cut title would hide what was saved. *From memory* stands above the

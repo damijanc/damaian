@@ -29,7 +29,7 @@ harness, and **Release** covers packaging, signing and distribution.
 
 | | |
 |---|---|
-| **After that** | - Test what a provider and model actually support (tool calls, reasoning, usage reporting, published limits), and warn when a model can't call tools.<br>- Accept a pasted screenshot, and let the agent look at the screenshots its own browser diagnostics already capture.<br>- Create a pull request one step at a time, with progress and errors shown beside the button you clicked, and recovery cards that close once the check has an answer. |
+| **After that** | - Remember your decisions, corrections and instructions for later sessions, and say so each time.<br>- Go on by itself after a command you ran with **Play** has passed, and read a command you pasted into the terminal when you ask.<br>- Work in an Auto mode that can check commands before it runs them.<br>- Test what a provider and model actually support (tool calls, reasoning, usage reporting, published limits), and warn when a model can't call tools.<br>- Accept a pasted screenshot, and let the agent look at the screenshots its own browser diagnostics already capture.<br>- Create a pull request one step at a time, with progress and errors shown beside the button you clicked, and recovery cards that close once the check has an answer. |
 | **Later** | - Run several agents in parallel, only if measurement shows it beats a single agent. Abandoning it is a legitimate outcome. |
 
 ## Releases
