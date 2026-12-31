@@ -3998,10 +3998,15 @@ match let through commands that were not read-only at all, so it was replaced by
 a tokenizer and a closed option list. Three kinds of command that used to run
 without asking now ask, and each is deliberate:
 
-- **`git diff`, `git show` and `git log -p`.** They print file contents, which a
-  command line cannot bound or keep restricted paths out of. The assistant reads
-  changes and commit content through `read_git_diff` and `read_git_log`, which do
-  both, so nothing is lost — the shell form just asks now.
+- **`git log -p`, and some `git diff`, `git show` and `grep -r`.** They print
+  file contents without naming the files. `git log -p` always asks. The other
+  three run without asking when Damaian can list the files they read and none is
+  protected. The card's first line says what stopped one: a protected file such
+  as `.env`, a path outside the opened folder, or "Damaian cannot check which
+  files it reads" with the reason in brackets, for example that git is set up to
+  use another program for diffs or that the search covers too many files. Naming
+  a folder (`grep -rn total src`) or a file type (`--include="*.rs"`) often
+  avoids it.
 - **An option outside the admitted list.** `git diff --output=README.md` and
   `git log --output=x` used to write files unasked, and `git log
   --since=yesterday` used to run. Any option not in the admitted list asks.
@@ -4013,7 +4018,7 @@ without asking now ask, and each is deliberate:
 The reverse also happened: `;`-separated sequences, `echo` headings,
 `2>/dev/null`, the git listings (`git branch -a`, `git remote -v`,
 `git worktree list`, …) and reads of named files (`cat`, `head`, `sed -n`,
-`grep` without `-r`) used to ask and now run without asking, as long as every
+`grep`) used to ask and now run without asking, as long as every
 piece is admitted and every file is inside the repository and not restricted.
 A sequence still asks as a whole when any one piece is not admitted, and so
 does a line that starts with `cd` and uses `;`.

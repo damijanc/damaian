@@ -913,9 +913,11 @@ fn navigation_needs_no_command_allowlist_entry() {
 #[test]
 fn the_low_risk_read_only_set_is_unchanged_by_this_spec() {
     let repo = temp_dir("tools-boundary");
+    fs::write(repo.join(".env"), "TOKEN=x\n").unwrap();
     let policy = CommandPolicy::new(test_config(&repo));
-    // Requirement 5 of spec 64 removed `git diff` and `git show` from the
-    // read-only set; `git log` without patch output stays.
+    // `git diff`, `git show` and `grep -r` run only when the files they read
+    // can be listed and none is protected (spec 64 §5.8); this folder is not a
+    // checkout and holds a `.env`.
     // Spec 70 added `echo`, `;` sequences and reads of named files inside
     // the repository.
     for command in [

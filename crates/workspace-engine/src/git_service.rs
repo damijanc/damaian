@@ -348,7 +348,7 @@ const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 /// `diff` doing the same, which it does whatever `--no-optional-locks` says.
 /// No fsmonitor hook runs either; config could point it anywhere. Every git
 /// process this module starts begins here.
-fn read_git(root: &Path) -> Command {
+pub(crate) fn read_git(root: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .args([

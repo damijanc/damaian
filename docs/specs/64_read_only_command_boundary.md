@@ -110,7 +110,9 @@ narrow class of pipelines through under that precise meaning.
    run without approval in the shell; the model is pointed to `read_git_diff` and
    `read_git_log`, which bound their output and exclude restricted paths
    themselves. `git status`, `git log` without patch output, `ls` and `pwd`
-   remain.
+   remain. *Changed 2026-12-31: `git diff` and `git show` run when the files
+   they cover can be listed first and none is protected (§5.8); `git log -p`
+   still asks.*
 6. A **read-only pipeline** runs without approval when: its only operators are
    `&&` and `|`; it may begin with `cd <dir> &&`, where `<dir>` resolves inside
    the repository (or, with #60, a registered worktree) and is not restricted;
@@ -128,8 +130,9 @@ narrow class of pipelines through under that precise meaning.
 ## 4. Non-goals
 
 [#70](70_read_only_sequences_and_file_reads.md) later admitted `;`, `/dev/null`
-redirects, `echo`, the git listings and reads of named files; recursive and
-globbed reads, `||` and other redirects remain non-goals.
+redirects, `echo`, the git listings and reads of named files. §5.8 (2026-12-31)
+admitted `grep -r`, `git diff` and `git show`, by listing the files they read
+before they run. Globbed reads, `||` and other redirects remain non-goals.
 
 - Admitting file-reading commands such as `cat`, `grep -r`, `sed -n` or `find`
   without approval. They would need requirement 3 applied to every file they
@@ -164,7 +167,7 @@ asks for approval rather than running.
 | `ls` | `-a`, `-l`, `-1`, `-d`, `-h`, `-R` (restricted, see below), paths |
 | `git status` | `--short`, `-s`, `--porcelain`, `--porcelain=v1`, `--branch`, `-b`, `--untracked-files=no` |
 | `git log` | `--oneline`, `-n N`, `--max-count=N`, `--stat`, `--name-only`, `--name-status`, `--format=…`, `--pretty=…`, `--decorate`, `--graph`, revision ranges, `--` and paths; not `-p`, `--patch` or `-u` (requirement 5) |
-| `git diff`, `git show` | none — not admitted (requirement 5, after #60): `read_git_diff` replaces them |
+| `git diff`, `git show` | since 2026-12-31, as §5.8 says; before that none (requirement 5) |
 | `git` (global) | `--no-pager` only |
 | `date` | none, `-u`, and one `+FORMAT` word (a literal word starting with `+`), in that order; any other operand or option is refused (an operand sets the clock, `-r` reads a file). Added 2026-12-02, OBSERVATIONS 76 |
 
@@ -239,6 +242,42 @@ including what it does not cover: allowlisted commands, `ls` listing restricted
 names), and `docs/TROUBLESHOOTING.md` (a command that used to run unasked and
 now asks, and why).
 
+### 5.8 Reads whose files the text does not name
+
+Added 2026-12-31 with the owner's approval of the exact list. The reason to ask
+about `grep -r`, `git diff` and `git show` was that they can print a protected
+file without naming it. Damaian now lists the files such a command would read
+**before** it runs (`command_reads.rs`). It runs unasked only when the list
+could be made, every file is inside the repository, and none matches
+`restricted_patterns`. Otherwise it asks, with the protected path
+(`RestrictedPath`), the outside path (`OutsideRepository`) or what kept the list
+from being made (`UncheckedRead`).
+
+| Program | Admitted form |
+|---|---|
+| `grep -r` | requirement 8 of #70's options, folders or files (none means the working directory), `--include=` with `*.ext` or a file name, `--exclude=`, `--exclude-dir=`. Not `-R`, which may follow links |
+| `git diff` | `--cached`/`--staged`, `--stat`, `--numstat`, `--shortstat`, `--summary`, `--name-only`, `--name-status`, `--no-patch`/`-s`, `-p`/`--patch`, `-U<n>`/`--unified=<n>`, `-w`, `-b`, `--no-color`, `--no-ext-diff`, `--no-textconv`, `--no-renames`, commits, ranges, `--` and paths |
+| `git show` | the same without `--cached`, plus `--oneline`, `--format=…`, `--pretty`, `--decorate` and `<rev>:<path>` |
+
+- **A search** walks its folders. A protected file counts unless `--include`
+  rules its name out; `--include` counts for nothing beside `--exclude`, because
+  grep then also searches files neither one names. Links are not followed, as
+  `grep -r` does not follow them. Above 50,000 entries, or in a folder that
+  cannot be listed, it asks.
+- **A diff** is listed by git itself, with the same commits and paths and
+  `--name-only --no-renames`, so a protected file that was renamed still counts
+  under its old name, and a merge is compared with each parent. A form that
+  prints only names and counts (`--stat` without `-p` or `-U`) skips the list.
+- **A bare object id** can be a file's content without a name, so every
+  revision must be a commit, `--stat` or not.
+- **Another program** never runs on the files unasked: `diff.external`, a
+  `textconv` or `command` driver, or `diff.submodule=diff` in git's
+  configuration makes a diff ask, and so do `--ext-diff` and `--textconv`.
+- **The opened folder** may be part of a larger checkout; a diff that reaches
+  outside it asks. Outside any checkout `git diff` asks.
+
+`git log -p` still asks. Plan and Review modes follow, as in requirement 8.
+
 ## 6. Acceptance Criteria
 
 Tightening (requirements 1–4, 8):
@@ -267,7 +306,7 @@ Pipelines (requirements 6–7):
   `git status; rm x`, `git status || true`, `git log > out.txt` and
   `cd /tmp && ls` need approval.
 
-After #60 (requirement 5):
+After #60 (requirement 5; changed by §5.8 for `git diff` and `git show`):
 
 - `git diff`, `git show HEAD` and `git log -p` need approval, and the model's
   command description points to `read_git_diff` and `read_git_log`.
@@ -475,3 +514,35 @@ form — `date 010100002030` (sets the clock), `date -r Cargo.toml` (reads a
 file), `-j`, `-f`, `-v`, `-n`, two formats, expansion in the format — is
 judged exactly as before and asks. `date` names no path, so it needs no path
 check. Test: `read_only_boundary::date_runs_unasked_only_when_it_prints_the_time`.
+
+**Folder searches and diffs, 2026-12-31 (OBSERVATIONS 135).** In a real task 68
+of 71 approvals were for commands that only read: 41 had a backslash inside
+double quotes (`grep "a\|b"`), 22 were `grep -r` and 21 were `git diff` or `git
+show` (some had several of these). What changed:
+
+- **Backslash.** `scan_shell_line` reads one inside double quotes the way the
+  shell does: it escapes `$`, a backtick, `"` and `\`, and stays as written
+  before anything else. Outside quotes, and at the end of a line, the command
+  still asks. The command rules share the tokenizer, so they can judge these
+  commands too.
+- **Folder searches, `git diff` and `git show`.** §5.8.
+- **A write hidden in `sed -n` (fixed).** The script was split at every `;` before
+  its regexes were read, so `sed -n '/a\/p;/w out/p' f` passed as print-only and
+  wrote the file `out/p`. `is_print_only_sed_script` now reads the script from the
+  start. A bracket expression with `/`, `\` or `[` in it asks.
+- **Replay.** The 71 commands, classified again in the checkout they ran in: 63
+  run unasked. The 8 left are 3 `cargo check` runs and 5 searches with a glob in
+  a path (`src/*.rs`).
+- **Tests.** In `read_only_boundary`: the backslash, the hidden `sed` write,
+  folder searches, and `git diff`/`git show` with staged, committed, renamed and
+  merged protected files, bare object ids, configured programs and a subfolder
+  of a checkout. `git_diff_show_and_log_patch_ask_and_name_the_replacement_tool`
+  became `git_log_patch_asks`.
+- **A file taken for a pattern (fixed).** With `-e`, `grep` reads its first word as
+  a file, but the check took it for the pattern, so `grep .env -e TOKEN README.md`
+  read `.env` unasked. Every word is now a file when `-e` is on the line.
+- **What the model is told.** The `run_command` description and the two envelope
+  paragraphs still prefer `read_git_diff` and `read_git_log`, and now say only
+  that `git log -p` always needs approval. A longer sentence about protected files
+  pushed the `bounded_worker_default_message_limit` scenario over its message
+  limit.

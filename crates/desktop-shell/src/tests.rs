@@ -4059,6 +4059,26 @@ fn a_check_card_shows_the_engines_title_and_note_when_it_has_them() {
     assert!(value.get("baseline").is_none(), "{value}");
 }
 
+/// Spec 109 D5: the two grants can be ticked at once, and **Run all** sends
+/// them, because ticking one ticks its check instead of waiting for it.
+#[test]
+fn app_js_a_grant_ticks_its_check_and_never_waits_for_it() {
+    let card = app_js_function("createCheckBatchCard");
+    for grant in ["always", "forSession"] {
+        assert!(
+            card.contains(&format!("tieGrantToRun({grant}, run);")),
+            "{card}"
+        );
+        assert!(!card.contains(&format!("{grant}.disabled")), "{card}");
+    }
+    let tie = app_js_function("tieGrantToRun");
+    assert!(tie.contains("run.checked = true;"), "{tie}");
+    assert!(
+        tie.contains("if (!run.checked) grant.checked = false;"),
+        "a declined check grants nothing: {tie}"
+    );
+}
+
 /// Spec 114 D5: a baseline is marked by the engine's typed marker, never by
 /// its wording, and the same one Baseline tag is drawn on the running row,
 /// on a baseline's check card and on the report's baseline rows.

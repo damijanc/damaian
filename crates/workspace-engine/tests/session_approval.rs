@@ -469,3 +469,57 @@ fn a_command_that_does_not_qualify_cannot_be_approved_for_the_session() {
             .requires_approval
     );
 }
+
+/// Reading less of an approved check's output is still the approved check:
+/// `| tail` and the other stdin filters add nothing that asks. Any other
+/// program after it, or before it, still does.
+#[test]
+fn an_approved_check_runs_with_its_output_filtered() {
+    let fixture = Fixture::new("", "");
+    let proposal = fixture.propose("s1", "./bin/check");
+    fixture.approve_for_session("s1", &proposal);
+    for command in [
+        "./bin/check 2>&1",
+        "./bin/check | tail -5",
+        "./bin/check 2>&1 | grep -v \"warn\\|note\" | tail -80",
+    ] {
+        let proposal = fixture.propose("s1", command);
+        assert!(!proposal.requires_approval, "{command}: {proposal:?}");
+    }
+    let proposal = fixture.propose("s1", "./bin/check 2>&1 | tail -5");
+    let record = fixture.run("s1", &proposal, false);
+    assert_eq!(record.execution.exit_code, Some(0), "{record:?}");
+    for command in [
+        "./bin/check | tee out.txt",
+        "./bin/check | sh",
+        "./bin/check | grep x src.txt",
+        "./bin/check | tail -5 && ./bin/other",
+        "./bin/other | tail -5",
+        "./bin/check --all | tail -5",
+        "./bin/check > out.txt",
+        "tail -5 | ./bin/check",
+    ] {
+        assert!(
+            fixture.propose("s1", command).requires_approval,
+            "{command}"
+        );
+    }
+    assert!(
+        fixture
+            .propose("s2", "./bin/check | tail -5")
+            .requires_approval,
+        "another session"
+    );
+}
+
+/// The backstop watches a filtered run too.
+#[test]
+fn a_filtered_run_that_changes_the_repository_ends_the_approval() {
+    let fixture = Fixture::new("", "");
+    let proposal = fixture.propose("s1", "./bin/check");
+    fixture.approve_for_session("s1", &proposal);
+    fs::write(fixture.root.join("write-source"), "").unwrap();
+    let filtered = fixture.propose("s1", "./bin/check | tail -5");
+    fixture.run("s1", &filtered, false);
+    assert!(fixture.propose("s1", "./bin/check").requires_approval);
+}

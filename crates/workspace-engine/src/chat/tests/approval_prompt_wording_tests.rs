@@ -50,7 +50,7 @@ fn the_card_payload_carries_the_first_cause_and_the_models_reason() {
         },
     ];
     let proposal = proposal_saying(
-        "cd x && git diff | head",
+        "cd x && git log -p | head",
         false,
         causes.clone(),
         "Compare the worktree with the index.",
@@ -89,7 +89,7 @@ fn command_proposal_response_leads_with_the_first_cause() {
         constructs: "`&&`, `|`".to_string(),
     };
     let proposal = proposal(
-        "cd x && git diff | head",
+        "cd x && git log -p | head",
         false,
         vec![shell_control.clone()],
     );
@@ -99,7 +99,7 @@ fn command_proposal_response_leads_with_the_first_cause() {
     assert_eq!(first_line, shell_control.plain_words());
     assert!(first_line.contains("`&&`"), "{first_line}");
     assert!(first_line.contains("`|`"), "{first_line}");
-    assert!(response.contains("cd x && git diff | head"), "{response}");
+    assert!(response.contains("cd x && git log -p | head"), "{response}");
 }
 
 #[test]

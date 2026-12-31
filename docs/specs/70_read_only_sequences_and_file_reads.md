@@ -91,7 +91,9 @@ The user chose the wider scope.
    - `grep` with `-i -v -n -c -E -F -l -L -h -H -w -o -s -q`, `-m N`, `-A N`,
      `-B N`, `-C N`, one pattern (or `-e pattern`), and files. `-r`, `-R`,
      `--recursive`, `-d`, `-f`, `--include`, `--exclude` and anything else
-     ask.
+     ask. *Changed 2026-12-31: `-r`, `--include=`, `--exclude=` and
+     `--exclude-dir=` are admitted as [#64](64_read_only_command_boundary.md)
+     §5.8 says.*
 9. A form of a new program that is not admitted falls through to today's
    classification, so `sed -i`, `cat > x` or `grep -r` are judged exactly as
    before.
@@ -100,7 +102,9 @@ The user chose the wider scope.
 
 - `||`, `&`, subshells, command substitution, loops, other redirects.
 - Recursive or globbed reads. A command line does not say which files a
-  recursion or glob reaches, which is #64's reason and still holds.
+  recursion or glob reaches, which is #64's reason and still holds. *Changed
+  2026-12-31 for `grep -r`: its files are listed first (#64 §5.8). Globs still
+  ask.*
 - Reading outside the repository, or restricted files: those still ask.
 - *Allow Always*: unchanged; a line with `;` is still not eligible.
 - Bounding output. A command's output is already capped by

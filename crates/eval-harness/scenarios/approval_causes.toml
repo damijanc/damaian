@@ -19,7 +19,7 @@ approval_decision = true
 [[turn]]
 content = ""
 tool_calls = [
-  { name = "run_command", arguments = { command = "cd src && git diff | head -20", reason = "Inspect the pending changes" } },
+  { name = "run_command", arguments = { command = "cd src && git log -p | head -20", reason = "Inspect the pending changes" } },
 ]
 
 [[turn]]

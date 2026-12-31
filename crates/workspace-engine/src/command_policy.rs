@@ -1,4 +1,5 @@
 use crate::command_parse::{PARAMETER_MARK, ShellParameters};
+use crate::command_reads::{FileSetRead, GitRead, blocked_read};
 use crate::command_rules::{
     BuiltInDefault, CommandRule, Decider, RuleContext, RuleEvaluation, RuleVerdict,
     evaluate_command,
@@ -76,6 +77,11 @@ pub enum ApprovalCause {
     Unanalysable {
         reason: String,
     },
+    /// A read whose files Damaian could not list beforehand, so it cannot say
+    /// that none of them is protected (spec 64 §5.8).
+    UncheckedRead {
+        reason: String,
+    },
     ShellControl {
         constructs: String,
     },
@@ -123,6 +129,7 @@ impl ApprovalCause {
             Self::RuleAsks { .. } => "rule_asks",
             Self::BuiltInDefault { .. } => "built_in_default",
             Self::Unanalysable { .. } => "unanalysable",
+            Self::UncheckedRead { .. } => "unchecked_read",
             Self::ShellControl { .. } => "shell_control",
             Self::Docker => "docker",
             Self::HighRisk { .. } => "high_risk",
@@ -162,6 +169,9 @@ impl ApprovalCause {
                 "Asks first: Damaian cannot analyse this command (it {reason}), so no rule can \
                  allow it"
             ),
+            Self::UncheckedRead { reason } => {
+                format!("Asks first: Damaian cannot check which files it reads ({reason})")
+            }
             Self::ShellControl { constructs } => format!(
                 "Asks first: uses {constructs} — Damaian never runs shell control without asking"
             ),
@@ -702,6 +712,7 @@ impl CommandPolicy {
                         .iter()
                         .map(|path| (directory.as_path(), path)),
                 );
+            let causes_before = classification.causes.len();
             let mut outside_reported = false;
             for (base, path) in checks {
                 match check_path_argument(&path_policy, repository_root, base, path) {
@@ -726,6 +737,17 @@ impl CommandPolicy {
                             path: path.text.clone(),
                         },
                     ),
+                }
+            }
+            // Listing files costs time, so only a command that would run is
+            // worth it.
+            if classification.causes.len() == causes_before && location.is_some() {
+                for read in &admission.reads {
+                    if let Some(cause) =
+                        blocked_read(read, &path_policy, repository_root, &directory)
+                    {
+                        escalate(&mut classification, cause);
+                    }
                 }
             }
         } else if !classification.blocked
@@ -886,6 +908,10 @@ impl CommandPolicy {
                     ));
                     (classification, admitted)
                 }
+                RuleVerdict::Default if session_check_with_filters(&normalized, parts) => (
+                    self.allowed_classification(normalized, command, parts),
+                    false,
+                ),
                 RuleVerdict::Default => self.classify_by_defaults(normalized, command, verdict),
             },
         }
@@ -1423,6 +1449,7 @@ pub fn session_approval_refusal(
             ApprovalCause::RestrictedPath { .. } => "it reads a path the policy restricts",
             ApprovalCause::RuleAsks { .. } => "a command rule asks for it every time",
             ApprovalCause::Unanalysable { .. } => "Damaian cannot analyse it",
+            ApprovalCause::UncheckedRead { .. } => "Damaian cannot check which files it reads",
             ApprovalCause::HookRequested { .. } => "a hook asked for approval",
             ApprovalCause::Setting { .. } => "a setting asks before every command",
             ApprovalCause::ProfileBlocked { .. }
@@ -1452,6 +1479,35 @@ pub fn session_approval_refusal(
         config.shell_parameters(),
     )
     .err()
+}
+
+/// Whether `command` is one approved for this session with nothing added but
+/// filters on its output (`cargo check 2>&1 | tail -80`). A filter reads only
+/// what the approved part prints, so the approval still says everything that
+/// runs (spec 109 D5).
+fn session_check_with_filters(command: &str, parts: &[crate::command_rules::PartDecision]) -> bool {
+    let Some(line) = shell_line(command).filter(|line| line.expansion.is_none()) else {
+        return false;
+    };
+    let filters = line
+        .commands
+        .iter()
+        .skip(1)
+        .zip(&line.operators)
+        .rev()
+        .take_while(|(words, before)| {
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            **before == Operator::Pipe && !words.is_empty() && is_stdin_filter(&words)
+        })
+        .count();
+    // None of the filters runs another program, so each is one part.
+    filters > 0
+        && parts.len() > filters
+        && parts[..parts.len() - filters].iter().all(|part| {
+            part.verdict == RuleVerdict::Allow
+                && matches!(&part.decided_by, Some(Decider::Rule(rule))
+                    if rule.source == crate::command_rules::RuleSource::Session)
+        })
 }
 
 /// Whether `command_access` lets this command run. `Local` judges the text,
@@ -1675,6 +1731,9 @@ struct Admission {
     /// directory. Every path argument resolves against it.
     directory: Option<String>,
     paths: Vec<PathArgument>,
+    /// Reads whose files the text does not name; each is listed and checked
+    /// before the command may run unasked (spec 64 §5.8).
+    reads: Vec<FileSetRead>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1819,7 +1878,7 @@ struct WordParameters {
 /// zsh would, without performing any expansion. `&&`, `|`, `;` and a newline
 /// separate commands. A redirect to `/dev/null`, `2>&1` or `1>&2` is read and
 /// dropped (spec 70 requirement 3). `None` means the text uses syntax this
-/// tokenizer does not model (a backslash, an unclosed quote, `||`, `&`, `|&`,
+/// tokenizer does not model (a backslash outside quotes, an unclosed quote, `||`, `&`, `|&`,
 /// any other redirect), which is a parsing gap and so must ask rather than run
 /// (spec 64 §5.1).
 fn shell_line(command: &str) -> Option<ShellLine> {
@@ -2062,7 +2121,17 @@ fn scan_shell_line(command: &str, rules: bool, opt_in: ShellParameters) -> Optio
                             );
                             current.push('`');
                         }
-                        '\\' => return None,
+                        // Inside double quotes a backslash escapes only these;
+                        // before anything else it stays as written. A
+                        // backslash at the end of a line joins two lines,
+                        // which is not modelled.
+                        '\\' => match characters.peek() {
+                            None | Some('\n' | '\r') => return None,
+                            Some('$' | '`' | '"' | '\\') => {
+                                current.push(characters.next().expect("peeked"));
+                            }
+                            Some(_) => current.push('\\'),
+                        },
                         quoted => current.push(quoted),
                     }
                 }
@@ -2275,8 +2344,8 @@ fn read_only_verdict(command: &str) -> ReadOnlyVerdict {
         let raw: Vec<&str> = command.split_whitespace().collect();
         return if names_read_only_program(&raw) || raw.first() == Some(&"cd") {
             ReadOnlyVerdict::Refused(
-                "Command uses shell syntax the read-only check does not model (a backslash, an \
-                 unclosed quote, or an operator other than `&&` and `|`), so it needs review"
+                "Command uses shell syntax the read-only check does not model (a backslash \
+                 outside quotes, an unclosed quote, or an operator other than `&&` and `|`), so it needs review"
                     .to_string(),
             )
         } else {
@@ -2372,7 +2441,10 @@ fn pipeline_verdict(
             ));
         }
         match command_verdict(words) {
-            ReadOnlyVerdict::Admitted(segment) => admission.paths.extend(segment.paths),
+            ReadOnlyVerdict::Admitted(segment) => {
+                admission.paths.extend(segment.paths);
+                admission.reads.extend(segment.reads);
+            }
             refused => return refused,
         }
     }
@@ -2511,9 +2583,22 @@ fn git_command_verdict(arguments: &[&str]) -> ReadOnlyVerdict {
             ..path.clone()
         });
     }
+    let reads = admission
+        .reads
+        .iter()
+        .cloned()
+        .map(|read| match read {
+            FileSetRead::Git(git) => FileSetRead::Git(GitRead {
+                directory: Some(directory.to_string()),
+                ..git
+            }),
+            search => search,
+        })
+        .collect();
     ReadOnlyVerdict::Admitted(Admission {
         directory: None,
         paths,
+        reads,
     })
 }
 
@@ -2554,6 +2639,7 @@ fn ls_verdict(arguments: &[&str]) -> ReadOnlyVerdict {
     ReadOnlyVerdict::Admitted(Admission {
         directory: None,
         paths,
+        reads: Vec::new(),
     })
 }
 
@@ -2564,15 +2650,8 @@ fn is_count(word: &str) -> bool {
 /// The subcommand's options per §5.2, then revisions, `<rev>:<path>`, `--`
 /// and paths where the subcommand takes them.
 fn git_verdict(subcommand: &str, arguments: &[&str]) -> ReadOnlyVerdict {
-    // Spec 64 requirement 5: now that #60's `read_git_diff` exists, `git diff`
-    // and `git show` no longer run without approval in the shell. They print
-    // file contents, which a command line cannot bound or exclude restricted
-    // paths from; the tool does both.
     if matches!(subcommand, "diff" | "show") {
-        return ReadOnlyVerdict::Refused(format!(
-            "`git {subcommand}` prints file contents, so it needs approval; use the \
-             `read_git_diff` tool, which bounds its output and excludes restricted paths"
-        ));
+        return git_contents_verdict(subcommand, arguments);
     }
     if READ_ONLY_GIT_LISTINGS.contains(&subcommand) {
         return git_listing_verdict(subcommand, arguments);
@@ -2642,9 +2721,7 @@ fn git_verdict(subcommand: &str, arguments: &[&str]) -> ReadOnlyVerdict {
                         || argument.strip_prefix('-').is_some_and(is_count)
                 }
             }
-            // `git diff` and `git show` were refused above (requirement 5),
-            // before their options were ever parsed. Anything else that
-            // reaches here is refused rather than panicking: a classifier
+            // Anything else that reaches here is refused rather than panicking: a classifier
             // that crashes on an unexpected command must fail closed.
             _ => false,
         };
@@ -2655,6 +2732,80 @@ fn git_verdict(subcommand: &str, arguments: &[&str]) -> ReadOnlyVerdict {
     ReadOnlyVerdict::Admitted(Admission {
         directory: None,
         paths,
+        reads: Vec::new(),
+    })
+}
+
+/// `git diff` and `git show` (spec 64 §5.8). They print the contents of files
+/// the text does not name, so the admission carries what to list before one
+/// may run unasked. Options that write a file (`--output`) or start another
+/// program (`--ext-diff`, `--textconv`) are not admitted.
+fn git_contents_verdict(subcommand: &str, arguments: &[&str]) -> ReadOnlyVerdict {
+    let program = format!("git {subcommand}");
+    let show = subcommand == "show";
+    let mut read = GitRead {
+        directory: None,
+        show,
+        cached: false,
+        positionals: Vec::new(),
+        paths: Vec::new(),
+        separated: false,
+        only_files: false,
+        prints_contents: true,
+    };
+    let mut checked = Vec::new();
+    let mut names_files = false;
+    let mut summary = false;
+    let mut patch = false;
+    let mut after_separator = false;
+    for argument in arguments.iter().copied() {
+        if after_separator || !argument.starts_with('-') {
+            let names_revision_path = !after_separator && argument.contains(':');
+            if names_revision_path && !show {
+                return refuse_argument(&program, argument);
+            }
+            match git_path_argument(argument, after_separator) {
+                Some(path) => checked.extend(path),
+                None => return refuse_argument(&program, argument),
+            }
+            if after_separator {
+                read.paths.push(argument.to_string());
+            } else if names_revision_path {
+                names_files = true;
+            } else {
+                read.positionals.push(argument.to_string());
+            }
+            continue;
+        }
+        match argument {
+            "--" => {
+                after_separator = true;
+                read.separated = true;
+            }
+            "--cached" | "--staged" if !show => read.cached = true,
+            "--stat" | "--numstat" | "--shortstat" | "--summary" | "--name-only"
+            | "--name-status" | "--no-patch" | "-s" => summary = true,
+            "-p" | "--patch" => patch = true,
+            "--no-color" | "--no-ext-diff" | "--no-textconv" | "--no-renames" | "-w" | "-b" => {}
+            "--oneline" | "--pretty" | "--decorate" if show => {}
+            _ if show
+                && (argument.starts_with("--format=") || argument.starts_with("--pretty=")) => {}
+            // A number of context lines asks for the patch as well.
+            _ if ["-U", "--unified="]
+                .iter()
+                .any(|option| argument.strip_prefix(option).is_some_and(is_count)) =>
+            {
+                patch = true;
+            }
+            _ => return refuse_argument(&program, argument),
+        }
+    }
+    read.only_files = names_files && read.positionals.is_empty();
+    read.prints_contents = patch || !summary;
+    ReadOnlyVerdict::Admitted(Admission {
+        directory: None,
+        paths: checked,
+        reads: vec![FileSetRead::Git(read)],
     })
 }
 
@@ -2739,6 +2890,7 @@ fn git_listing_verdict(subcommand: &str, arguments: &[&str]) -> ReadOnlyVerdict 
             ReadOnlyVerdict::Admitted(Admission {
                 directory: None,
                 paths,
+                reads: Vec::new(),
             })
         }
     }
@@ -2757,6 +2909,7 @@ fn file_read_admission(words: &[&str]) -> Option<Admission> {
         })
     };
     let mut files = Vec::new();
+    let mut search = None;
     let mut remaining = arguments.iter().copied();
     match *program {
         "cat" => {
@@ -2819,7 +2972,10 @@ fn file_read_admission(words: &[&str]) -> Option<Admission> {
             }
         }
         "grep" => {
-            let mut pattern = false;
+            let mut pattern_option = false;
+            let mut recursive = false;
+            let mut only = Vec::new();
+            let mut excludes = false;
             while let Some(argument) = remaining.next() {
                 if matches!(argument, "-m" | "-A" | "-B" | "-C") {
                     if !is_count(remaining.next()?) {
@@ -2827,22 +2983,49 @@ fn file_read_admission(words: &[&str]) -> Option<Admission> {
                     }
                 } else if argument == "-e" {
                     remaining.next()?;
-                    pattern = true;
+                    pattern_option = true;
+                } else if let Some(names) = argument.strip_prefix("--include=") {
+                    only.push(included_ending(names)?);
+                } else if argument.starts_with("--exclude=")
+                    || argument.starts_with("--exclude-dir=")
+                {
+                    excludes = true;
                 } else if argument.starts_with('-') {
                     let attached_count = ["-m", "-A", "-B", "-C"]
                         .iter()
                         .any(|option| argument.strip_prefix(option).is_some_and(is_count));
-                    if !attached_count && !flags_from(argument, "ivncEFlLhHwosq") {
+                    if !attached_count && !flags_from(argument, "ivncEFlLhHwosqr") {
                         return None;
                     }
-                } else if !pattern {
-                    pattern = true;
+                    recursive |= !attached_count && argument.contains('r');
                 } else {
                     files.push(argument);
                 }
             }
-            if !pattern {
+            // With `-e` anywhere on the line every other word is a file;
+            // without it the first one is the pattern.
+            if !pattern_option {
+                if files.is_empty() {
+                    return None;
+                }
+                files.remove(0);
+            }
+            if !recursive && (excludes || !only.is_empty()) {
                 return None;
+            }
+            if recursive {
+                if files.is_empty() {
+                    files.push(".");
+                }
+                // With both kinds, a file neither one names may be searched,
+                // so `--include` then promises nothing.
+                if excludes {
+                    only.clear();
+                }
+                search = Some(FileSetRead::Search {
+                    paths: files.iter().map(ToString::to_string).collect(),
+                    only,
+                });
             }
         }
         _ => return None,
@@ -2856,39 +3039,86 @@ fn file_read_admission(words: &[&str]) -> Option<Admission> {
             .into_iter()
             .map(PathArgument::relative_to_working_directory)
             .collect(),
+        reads: search.into_iter().collect(),
     })
+}
+
+/// How the names `--include` admits end: `*.rs` and `Cargo.toml` are read,
+/// any other pattern is not.
+fn included_ending(names: &str) -> Option<String> {
+    let ending = names.strip_prefix('*').unwrap_or(names);
+    (!ending.is_empty()
+        && ending
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "._-".contains(character)))
+    .then(|| ending.to_string())
 }
 
 /// A `sed -n` script that only prints: `;`-separated items, each an address
 /// or `address,address` followed by `p`. An address is a line number, `$`, or
-/// `/regex/` with no `/` or newline inside, so no item can hide `w`, `r`, `e`
-/// or any other command.
+/// `/regex/`. The script is read from the start the way sed reads it, so a `;`
+/// inside a regex does not end an item and `\/` does not end the regex:
+/// otherwise `/a\/p;/w out/p` would pass and write a file.
 fn is_print_only_sed_script(script: &str) -> bool {
-    fn address(text: &str) -> Option<&str> {
+    /// What follows the regex's closing `/`. `None` for a bracket expression
+    /// with a `/`, a backslash or a `[` in it, whose end sed versions read
+    /// differently.
+    fn after_regex(body: &str) -> Option<&str> {
+        let mut characters = body.char_indices();
+        while let Some((index, character)) = characters.next() {
+            match character {
+                '/' => return Some(&body[index + 1..]),
+                '\n' => return None,
+                '\\' => {
+                    if characters.next()?.1 == '\n' {
+                        return None;
+                    }
+                }
+                '[' => {
+                    let mut members = 0;
+                    loop {
+                        match characters.next()?.1 {
+                            '^' if members == 0 => {}
+                            ']' if members == 0 => return None,
+                            ']' => break,
+                            '/' | '\\' | '[' | '\n' => return None,
+                            _ => members += 1,
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    fn after_address(text: &str) -> Option<&str> {
         if let Some(rest) = text.strip_prefix('$') {
             return Some(rest);
         }
         if let Some(body) = text.strip_prefix('/') {
-            let end = body.find('/')?;
-            return (!body[..end].contains('\n')).then(|| &body[end + 1..]);
+            return after_regex(body);
         }
         let digits = text.bytes().take_while(u8::is_ascii_digit).count();
         (digits > 0).then(|| &text[digits..])
     }
-    !script.is_empty()
-        && script.split(';').all(|item| {
-            let Some(rest) = address(item.trim()) else {
-                return false;
-            };
-            let rest = match rest.strip_prefix(',') {
-                Some(second) => match address(second) {
-                    Some(after) => after,
-                    None => return false,
-                },
-                None => rest,
-            };
-            rest == "p"
-        })
+    fn after_item(text: &str) -> Option<&str> {
+        let mut rest = after_address(text.trim_start_matches([' ', '\t']))?;
+        if let Some(second) = rest.strip_prefix(',') {
+            rest = after_address(second)?;
+        }
+        Some(rest.strip_prefix('p')?.trim_start_matches([' ', '\t']))
+    }
+    let mut rest = script;
+    loop {
+        match after_item(rest) {
+            Some("") => return true,
+            Some(after) => match after.strip_prefix(';') {
+                Some(next) => rest = next,
+                None => return false,
+            },
+            None => return false,
+        }
+    }
 }
 
 /// A git positional argument: a revision, a range, `<rev>:<path>` or a
@@ -2991,7 +3221,7 @@ fn check_path_argument(
 /// contents. So a path whose every child would be restricted counts as
 /// restricted. The synthetic child's name cannot occur in a real path, so
 /// only patterns that match any name below the path fire.
-fn restricted_reach(
+pub(crate) fn restricted_reach(
     path_policy: &PathPolicy,
     relative: &str,
     is_directory: bool,
@@ -3844,9 +4074,6 @@ mod tests {
         #[test]
         fn restricted_paths_need_approval_with_the_restricted_path_reason() {
             let repo = Repository::new("restricted");
-            // Requirement 5 removed `git diff`/`git show` from the read-only
-            // list, so their restricted-path checks moved to the tools; `git
-            // log -- <path>` still exercises the path half here.
             for (command, restricted) in [
                 ("ls secrets/", "secrets"),
                 ("ls secrets", "secrets"),
@@ -3898,23 +4125,15 @@ mod tests {
             );
         }
 
-        /// Spec 64 §6, "After #60" (requirement 5): `git diff`, `git show`
-        /// and `git log -p`/`--patch`/`-u` ask. Spec 62 maps the refusal to
+        /// `git log -p`/`--patch`/`-u` ask (requirement 5; §5.8 changed that
+        /// for `git diff` and `git show` only). Spec 62 maps the refusal to
         /// `Unknown` (Correction C1); the pointer to `read_git_diff`/
         /// `read_git_log` now lives in the model-facing `run_command`
         /// description, not the classifier's reason string (Task 3).
         #[test]
-        fn git_diff_show_and_log_patch_ask_and_name_the_replacement_tool() {
+        fn git_log_patch_asks() {
             let repo = Repository::new("after-60");
-            for command in [
-                "git diff",
-                "git show HEAD",
-                "git show --stat",
-                "git diff --cached -- README.md",
-                "git log -p",
-                "git log --patch -n 3",
-                "git log -u",
-            ] {
+            for command in ["git log -p", "git log --patch -n 3", "git log -u"] {
                 let classification = repo.classify(command);
                 assert_needs_approval(&classification);
                 assert_eq!(classification.risk, CommandRisk::High, "{command}");
@@ -3932,9 +4151,6 @@ mod tests {
         #[test]
         fn the_everyday_read_only_commands_still_run_unasked() {
             let repo = Repository::new("everyday");
-            // Requirement 5: `git diff` and `git show` ask now and moved to
-            // the tools (see `git_diff_show_and_log_patch_ask`), so they no
-            // longer belong in the still-unasked list.
             for command in [
                 "git status --short",
                 "git status -sb",
@@ -4003,10 +4219,6 @@ mod tests {
         #[test]
         fn paths_outside_the_repository_need_approval() {
             let repo = Repository::new("outside");
-            // Requirement 5: `git diff`/`git show` now refuse for the reason
-            // that names `read_git_diff`, before their paths are inspected, so
-            // their outside-path checks moved to the tools; `git log` still
-            // exercises the path half here.
             for command in ["ls /etc", "ls ../", "git log /etc/passwd"] {
                 let classification = repo.classify(command);
                 assert_needs_approval(&classification);
@@ -4022,9 +4234,7 @@ mod tests {
         }
 
         /// `<rev>:<path>` is relative to the top level; `./` makes it
-        /// relative to the working directory, as git resolves it. `git log`
-        /// carries the `<rev>:<path>` half now that requirement 5 removed
-        /// `git show` from the read-only list.
+        /// relative to the working directory, as git resolves it.
         #[test]
         fn a_revision_path_resolves_where_git_resolves_it() {
             let repo = Repository::new("rev-path");
@@ -4149,8 +4359,6 @@ mod tests {
                 "git log --oneline | grep -F -c '[x]'",
                 "ls crates | wc -lw",
                 "ls&&pwd|wc -c",
-                // Requirement 5 removed `git diff` from the read-only list;
-                // `git log --stat` carries this pipeline segment now.
                 "git status -sb && git log --stat | tail -n 1",
                 // Quoted `|` is a word, not an operator.
                 "git log --format='%h|%s' -n 3",
@@ -4252,8 +4460,7 @@ mod tests {
         fn paths_after_a_cd_resolve_in_the_cd_directory() {
             let repo = Repository::new("pipeline-cd-paths");
             assert!(runs_unasked(&repo.classify("cd crates && ls engine")));
-            // The path half of `<rev>:<path>` is still from the top level;
-            // requirement 5 moved the example from `git show` to `git log`.
+            // The path half of `<rev>:<path>` is still from the top level.
             assert!(runs_unasked(
                 &repo.classify("cd crates && git log HEAD:README.md | head -n 5")
             ));
@@ -4325,6 +4532,284 @@ mod tests {
                 ]
             );
             assert_eq!(line.operators, vec![Operator::Sequence, Operator::Sequence]);
+        }
+
+        // Spec 64 §5.8: reads whose files the text does not name.
+
+        /// A checkout with one commit, `.env` and `secrets/token` untracked.
+        fn checkout(name: &str) -> Repository {
+            let repo = Repository::new(name);
+            fs::write(repo.root.join(".env"), "TOKEN=x\n").unwrap();
+            fs::write(repo.root.join("crates/engine/lib.rs"), "fn a() {}\n").unwrap();
+            repo.git(&["init", "-q", "-b", "main"]);
+            repo.git(&["add", "README.md", "crates"]);
+            repo.commit("first");
+            repo
+        }
+
+        impl Repository {
+            fn git(&self, arguments: &[&str]) -> String {
+                let output = std::process::Command::new("git")
+                    .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                    .args(["-c", "commit.gpgsign=false", "-C"])
+                    .arg(&self.root)
+                    .args(arguments)
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{arguments:?}: {output:?}");
+                String::from_utf8(output.stdout).unwrap().trim().to_string()
+            }
+
+            fn commit(&self, message: &str) {
+                self.git(&["commit", "-q", "-m", message]);
+            }
+
+            fn assert_runs(&self, commands: &[&str]) {
+                for command in commands {
+                    let classification = self.classify(command);
+                    assert!(
+                        runs_unasked(&classification),
+                        "{command}: {:?}",
+                        classification.reasons
+                    );
+                    assert!(classification.is_read_only_without_approval(), "{command}");
+                }
+            }
+
+            fn assert_asks(&self, commands: &[&str], cause: &str) {
+                for command in commands {
+                    let classification = self.classify(command);
+                    assert_needs_approval(&classification);
+                    assert_eq!(classification.causes[0].as_str(), cause, "{command}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_backslash_in_double_quotes_is_part_of_the_word() {
+            let repo = Repository::new("backslash");
+            repo.assert_runs(&[
+                r#"grep -n "a\|b" README.md"#,
+                r#"grep -n "fn a\(\)\." README.md | head -5"#,
+                r#"grep -n "say \"hi\"" README.md"#,
+                r#"grep -n "\$HOME" README.md"#,
+            ]);
+            assert_eq!(
+                shell_line(r#"grep "a\|b\"c\$d\\e""#).unwrap().commands,
+                vec![vec!["grep".to_string(), r#"a\|b"c$d\e"#.to_string()]]
+            );
+            for command in [
+                "grep -n a\\|b README.md",
+                "grep -n \"a\\\nb\" README.md",
+                r#"grep -n "a\\$(id)" README.md"#,
+                r#"grep -n "a\\" README.md; rm x""#,
+                r#"grep -n "a\\"; rm x"#,
+            ] {
+                assert_needs_approval(&repo.classify(command));
+            }
+        }
+
+        /// With `-e` the first word is a file as well, wherever `-e` stands.
+        #[test]
+        fn a_file_before_a_grep_pattern_option_is_checked() {
+            let repo = Repository::new("grep-option");
+            repo.assert_asks(
+                &[
+                    "grep .env -e TOKEN README.md",
+                    "grep -r .env -e TOKEN README.md",
+                    "grep secrets/token README.md -e x",
+                ],
+                "restricted_path",
+            );
+            repo.assert_runs(&["grep README.md -e TOKEN", "grep .env README.md"]);
+        }
+
+        /// A `;` inside a regex, or an escaped `/`, must not hide a command:
+        /// the first of these wrote `out/p` without asking.
+        #[test]
+        fn a_sed_regex_cannot_hide_a_write() {
+            let repo = Repository::new("sed-regex");
+            for command in [
+                r"sed -n '/a\/p;/w out/p' README.md",
+                r#"sed -n "/a\/p;/w out/p" README.md"#,
+                "sed -n '/[/p;/]/w out/p' README.md",
+                "sed -n '/[]/]/w out/p' README.md",
+                "sed -n '/[[:alpha:]/]/w out/p' README.md",
+                "sed -n '/a/w out' README.md",
+                "sed -n '1p;' README.md",
+            ] {
+                assert_needs_approval(&repo.classify(command));
+            }
+            repo.assert_runs(&[
+                r"sed -n '/a\/b/p' README.md",
+                "sed -n '/a;b/,/[a-z]x/p; 3p' README.md",
+            ]);
+        }
+
+        #[test]
+        fn a_folder_search_runs_when_it_reads_no_protected_file() {
+            let repo = checkout("search");
+            repo.assert_runs(&[
+                "grep -rn fn crates",
+                "grep -rn fn crates/ README.md | grep -v x | head -5",
+                "grep -rn fn . --include='*.rs'",
+                "grep -rn fn --include=lib.rs",
+                "cd crates && grep -rn fn",
+                "grep -rn fn crates --exclude-dir=target",
+            ]);
+            repo.assert_asks(
+                &[
+                    "grep -rn x .",
+                    "grep -rn x",
+                    "grep -rn x . --include='*.env'",
+                    // `--exclude` first lets every other file in again.
+                    "grep -rn x . --exclude=a --include='*.rs'",
+                    "grep -rn x secrets",
+                    "grep -rn x crates; grep -rn x .",
+                ],
+                "restricted_path",
+            );
+            repo.assert_asks(&["grep -rn x .."], "outside_repository");
+            repo.assert_asks(&["grep -rn x missing"], "unchecked_read");
+            for command in [
+                "grep -Rn x crates",
+                "grep -rn x crates --include='[a-z]*'",
+                "grep -rn x crates -f patterns",
+                "grep -rn x crates/*",
+            ] {
+                assert_needs_approval(&repo.classify(command));
+            }
+        }
+
+        #[test]
+        fn a_folder_search_sees_protected_files_at_any_depth() {
+            let repo = checkout("search-depth");
+            fs::create_dir_all(repo.root.join("crates/a/secrets/b")).unwrap();
+            repo.assert_runs(&["grep -rn x crates"]);
+            fs::write(repo.root.join("crates/a/secrets/b/c.rs"), "x").unwrap();
+            repo.assert_asks(
+                &["grep -rn x crates", "grep -rn x crates --include='*.rs'"],
+                "restricted_path",
+            );
+            repo.assert_runs(&["grep -rn x crates --include='*.toml'"]);
+        }
+
+        #[test]
+        fn git_diff_and_show_run_when_they_touch_no_protected_file() {
+            let repo = checkout("git-contents");
+            fs::write(repo.root.join("README.md"), "changed\n").unwrap();
+            repo.assert_runs(&[
+                "git diff",
+                "git diff README.md",
+                "git diff -U5 -- README.md crates",
+                "git diff --cached",
+                "git diff HEAD --stat",
+                "git diff main..HEAD",
+                "git status --short; echo ----; git diff --stat",
+                "git diff | head -50",
+                "cd crates && git diff ../README.md",
+                "git -C crates diff",
+                "git show",
+                "git show HEAD",
+                "git show --stat HEAD",
+                "git show HEAD:README.md | head -5",
+                "git show --format=%s HEAD -- crates",
+            ]);
+        }
+
+        #[test]
+        fn git_diff_and_show_ask_when_they_touch_a_protected_file() {
+            let repo = checkout("git-protected");
+            repo.git(&["add", "-f", ".env"]);
+            repo.assert_asks(&["git diff --cached", "git diff HEAD"], "restricted_path");
+            repo.assert_runs(&["git diff", "git diff --cached --stat"]);
+            repo.commit("adds a protected file");
+            repo.assert_asks(
+                &[
+                    "git show",
+                    "git show HEAD",
+                    "git diff HEAD~1",
+                    "git diff HEAD~1..HEAD",
+                    "cd crates && git show",
+                    "git diff --stat -U3 HEAD~1",
+                    "git show HEAD:.env",
+                    "git show --stat HEAD:.env",
+                    "git diff HEAD~1 -- .env",
+                ],
+                "restricted_path",
+            );
+            repo.assert_runs(&["git show HEAD -- README.md", "git show --stat"]);
+            // Moved to an ordinary name, the old name still counts.
+            repo.git(&["mv", ".env", "plain.txt"]);
+            repo.assert_asks(&["git diff --cached"], "restricted_path");
+            // The content by its bare id has no name to check.
+            let content = repo.git(&["rev-parse", "HEAD:.env"]);
+            repo.assert_asks(
+                &[
+                    &format!("git show {content}"),
+                    &format!("git show --stat {content}"),
+                    &format!("git diff {content} {content}"),
+                ],
+                "unchecked_read",
+            );
+            fs::write(repo.root.join(&content), "x").unwrap();
+            repo.assert_asks(&[&format!("git show {content} --")], "unchecked_read");
+        }
+
+        #[test]
+        fn a_merge_that_brings_a_protected_file_asks() {
+            let repo = checkout("git-merge");
+            repo.git(&["checkout", "-q", "-b", "side"]);
+            repo.git(&["add", "-f", ".env"]);
+            repo.commit("side");
+            repo.git(&["checkout", "-q", "main"]);
+            repo.git(&["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+            repo.assert_asks(&["git show"], "restricted_path");
+        }
+
+        #[test]
+        fn git_diff_asks_when_its_files_cannot_be_known() {
+            let plain = Repository::new("git-none");
+            plain.assert_asks(&["git diff", "git diff README.md crates"], "unchecked_read");
+            let repo = checkout("git-unknown");
+            repo.assert_asks(&["git diff nowhere", "git show nowhere"], "unchecked_read");
+            for command in [
+                "git diff --ext-diff",
+                "git show --textconv",
+                "git diff --output=x",
+                "git diff --submodule=diff",
+                "git diff HEAD:README.md HEAD:README.md",
+                "git log -p",
+            ] {
+                assert_needs_approval(&repo.classify(command));
+            }
+            // A program set in the configuration would run on the files.
+            for (key, value) in [
+                ("diff.external", "cat"),
+                ("diff.pdf.textconv", "cat"),
+                ("diff.submodule", "diff"),
+            ] {
+                repo.git(&["config", key, value]);
+                repo.assert_asks(&["git diff", "git show"], "unchecked_read");
+                repo.assert_runs(&["git diff --stat"]);
+                repo.git(&["config", "--unset", key]);
+            }
+        }
+
+        /// The opened folder may be part of a larger checkout.
+        #[test]
+        fn git_diff_asks_when_it_reaches_outside_the_opened_folder() {
+            let repo = checkout("git-subfolder");
+            fs::write(repo.root.join("README.md"), "changed\n").unwrap();
+            let classify = |command: &str| {
+                let folder = repo.root.join("crates");
+                CommandPolicy::new(Config::default()).classify(command, &folder)
+            };
+            assert_eq!(
+                classify("git diff").causes[0].as_str(),
+                "outside_repository"
+            );
+            assert!(runs_unasked(&classify("git diff -- engine")));
         }
 
         // Spec 70: `;` sequences, `echo`, `/dev/null` redirects, git
@@ -4444,7 +4929,7 @@ mod tests {
         fn an_unadmitted_form_of_a_new_program_is_judged_as_before() {
             for command in [
                 "sed -i s/a/b/ notes.md",
-                "grep -r x .",
+                "grep -R x .",
                 "git branch -D old",
                 "cat",
             ] {

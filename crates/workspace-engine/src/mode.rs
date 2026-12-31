@@ -864,8 +864,8 @@ mod tests {
                 "ls $HOME/.ssh",
                 "git show HEAD:.env",
                 "git -C /tmp status",
-                // Requirement 5: the content-bearing git commands ask, so Plan
-                // and Review refuse them too.
+                // Nothing says which files these cover here: the folder is not
+                // a checkout (spec 64 §5.8).
                 "git diff",
                 "git show HEAD",
                 "git log -p",

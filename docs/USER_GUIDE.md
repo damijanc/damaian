@@ -1443,7 +1443,8 @@ when the check runs in a sub-root. A session with
 otherwise run without asking. A check or baseline card can be approved
 **For this session** per check, so the same command in the same directory
 does not ask again in this session ([Approve for this
-session](#approve-for-this-session)).
+session](#approve-for-this-session)). Ticking **Always allow** or **For this
+session** ticks its check too, so **Run all** keeps your choice.
 
 **While a check runs** its card shows which check is running, how long it has
 run and its latest output line, with **Cancel** in place of the run button; the
@@ -2541,7 +2542,7 @@ asks for approval.
 | `git rev-list` | `--count`, `--left-right`, `--max-count=N`, revisions and ranges |
 | `git for-each-ref` | `--sort=…`, `--format=…`, `--count=N`, ref patterns |
 | `git merge-base` | `--is-ancestor`, revisions |
-| `git diff`, `git show` | not admitted — they print file contents a command line cannot bound or keep restricted paths out of; the assistant reads them through the `read_git_diff` tool instead |
+| `git diff`, `git show` | `--stat`, `--numstat`, `--shortstat`, `--summary`, `--name-only`, `--name-status`, `-s`, `-p`, `-U<n>`, `-w`, `-b`, `--no-color`, commits, ranges and paths; `--cached` for `git diff`; `--oneline`, `--format=…`, `--pretty` and `<rev>:<path>` for `git show`. Only when no protected file is covered, see below |
 | `git` (global) | `--no-pager`, and one `-C <dir>` where `<dir>` is inside the repository |
 | `echo` | any literal text |
 | `date` | alone, `-u`, and one `+FORMAT` (for example `date +%F`); setting the clock, `-r <file>` and other options ask |
@@ -2549,7 +2550,7 @@ asks for approval.
 | `head`, `tail` | `-n N` (or `-nN`, `-N`) and at least one file; not `tail -f` |
 | `wc` | `-l`, `-w`, `-c` and at least one file |
 | `sed` | `-n` (optionally `-E`), a script that only prints — such as `1,80p`, `$p` or `/^## /p` — and at least one file |
-| `grep` | `-i -v -n -c -E -F -l -L -h -H -w -o -s -q`, `-m N`, `-A N`, `-B N`, `-C N`, one pattern (or `-e pattern`), and at least one file; not `-r` |
+| `grep` | `-i -v -n -c -E -F -l -L -h -H -w -o -s -q`, `-m N`, `-A N`, `-B N`, `-C N`, one pattern (or `-e pattern`), and at least one file; or `-r` with folders, `--include=*.ext`, `--exclude=…` and `--exclude-dir=…`, only when no protected file is covered, see below |
 
 Every path in an admitted command is resolved against the repository and
 `restricted_patterns`: a path outside the repository, behind a symlink, or
@@ -2563,9 +2564,17 @@ is.
 The file-reading forms (`cat`, `head`, `tail`, `wc`, `sed -n`, `grep`) run
 without asking only when they name their files, and each file passes the same
 check: `cat .env`, `sed -n 1p secrets/key` and `head -n 5 ../other/file` ask. A
-recursive or globbed read (`grep -r`, `cat *.md`) asks, because the command line
-does not say which files it reaches. Any other form of these programs — `sed -i`,
+globbed read (`cat *.md`) asks, because the command line does not say which
+files it reaches. Any other form of these programs — `sed -i`,
 `cat a > b` — is judged as it always was.
+
+`grep -r`, `git diff` and `git show` do not name every file they read, so
+Damaian lists those files first. The command runs without asking when none of
+them is protected and all are inside the opened folder; otherwise it asks, and
+the card names the file or says why the list could not be made. So `grep -rn
+total src` runs, and `grep -rn total .` asks in a project with a `.env` file,
+while `grep -rn total . --include="*.rs"` runs there too. A `git diff` also asks
+when git is set up to use another program for diffs. `git log -p` always asks.
 
 `git -C <dir>` checks `<dir>` like a `cd` directory, and resolves the paths
 after it against `<dir>`.
@@ -2680,7 +2689,7 @@ The decision is stored in your config rather than in the repository because Dama
 
 ### Approve for this session
 
-A test, build or lint command such as `cargo test`, `stack test` or `go test ./...` asks every time while *Ask before test, build and lint commands* is on. When such a command does not change the repository, its approval card's ⋮ menu offers **Approve for this session**, and a check or baseline card offers **For this session** beside each check. Choosing it runs the command now and lets that exact command, in that exact directory, run without a card for the rest of this session. Its row in the conversation then reads *Ran `…` (approved for this session)*.
+A test, build or lint command such as `cargo test`, `stack test` or `go test ./...` asks every time while *Ask before test, build and lint commands* is on. When such a command does not change the repository, its approval card's ⋮ menu offers **Approve for this session**, and a check or baseline card offers **For this session** beside each check. Choosing it runs the command now and lets that exact command, in that exact directory, run without a card for the rest of this session. Its row in the conversation then reads *Ran `…` (approved for this session)*. The same command also runs with only its output shortened, such as `cargo test 2>&1 | tail -80` or `cargo test | grep FAILED`.
 
 Which commands are offered it does not depend on a list of languages or tools. It follows from why Damaian asks: only a command it asks about because it does not know the program, or because checks ask first, is offered it. A command is never offered it when it chains or redirects (`&&`, `|`, `;`, `>`), may use the network, runs Docker, reaches outside the repository, cannot be analysed (`make $TARGET`), is blocked, is something a rule of yours asks about every time, or is a known writer of files (a formatter without `--check`, anything with `--fix` or `--write`, `rm`, `mv`, `git add`, `sed -i`, …). It is not offered while *Ask before every command* is on, outside a Git checkout, or on a worker's card.
 

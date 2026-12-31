@@ -2596,8 +2596,8 @@ fn classify_under(
 const ACCESS_TABLE: &[(&str, bool, [bool; 4])] = &[
     ("cargo test", false, [true, true, false, false]),
     ("ls", false, [true, false, false, false]),
-    // Requirement 5 of spec 64: `git diff` now needs approval, so
-    // `command_access=read_only` blocks it just as it blocks `cargo test`.
+    // This folder is not a checkout, so nothing says which files `git diff`
+    // reads (spec 64 §5.8); it asks, and `command_access=read_only` blocks it.
     ("git diff", false, [true, true, false, false]),
     // Plan mode refuses this because the path escape needs approval.
     ("ls ../elsewhere", false, [true, true, false, false]),
@@ -4316,7 +4316,7 @@ fn plain_words_of(causes: &[ApprovalCause]) -> Vec<String> {
 
 #[test]
 fn a_shell_control_command_names_its_constructs() {
-    let classification = classify("cd x && git diff | head");
+    let classification = classify("cd x && git log -p | head");
     assert_eq!(classification.risk, CommandRisk::High);
     match classification.causes.first() {
         Some(ApprovalCause::ShellControl { constructs }) => {
@@ -4493,7 +4493,7 @@ fn a_path_outside_the_repository_is_an_outside_repository_cause() {
 
 #[test]
 fn the_read_only_refusal_reasons_are_rendered_from_causes() {
-    for command in ["git diff", "ls $HOME/.ssh", "git log -p"] {
+    for command in ["git diff --ext-diff", "ls $HOME/.ssh", "git log -p"] {
         let classification = classify(command);
         assert_eq!(classification.risk, CommandRisk::High, "{command}");
         assert!(classification.requires_approval, "{command}");
@@ -4528,7 +4528,7 @@ fn reasons_are_derived_from_causes() {
         "python3 script.py",
         "rm -rf /",
         "ls /etc",
-        "cd x && git diff | head",
+        "cd x && git log -p | head",
         "ls $HOME",
         "git log -p",
         "sh -c whoami",
@@ -4550,7 +4550,7 @@ fn classification_results_are_unchanged_for_existing_policy_tests() {
         ("git status", CommandRisk::Low, false, false),
         ("ls", CommandRisk::Low, false, false),
         ("git log --stat", CommandRisk::Low, false, false),
-        ("git diff", CommandRisk::High, true, false),
+        ("git diff", CommandRisk::Medium, true, false),
         // Spec 70 requirement 7 admitted a bare `| head`.
         ("ls | head", CommandRisk::Low, false, false),
         ("ls | xargs cat", CommandRisk::High, true, false),
@@ -4566,7 +4566,7 @@ fn classification_results_are_unchanged_for_existing_policy_tests() {
         ("ls ../outside", CommandRisk::Medium, true, false),
         ("ls /etc", CommandRisk::Medium, true, false),
         ("ls -R", CommandRisk::High, true, false),
-        ("cd x && git diff | head", CommandRisk::High, true, false),
+        ("cd x && git log -p | head", CommandRisk::High, true, false),
     ];
     for (command, risk, requires_approval, blocked) in cases {
         let classification = classify(command);

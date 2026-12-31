@@ -4952,7 +4952,7 @@ fn command_proposal_response_leads_with_the_deciding_cause() {
     let mut on_token = |_token: &str| {};
 
     let mut shell_control = MockModelAdapter::new(
-        "DAMAIAN_COMMAND_V1\nCOMMAND: git status && git diff | head\nREASON: Compare state.\nEND_COMMAND\n",
+        "DAMAIAN_COMMAND_V1\nCOMMAND: git status && git log -p | head\nREASON: Compare state.\nEND_COMMAND\n",
     );
     let result = engine
         .chat_orchestrator
@@ -4973,7 +4973,7 @@ fn command_proposal_response_leads_with_the_deciding_cause() {
     assert!(first_line.contains("`&&`"), "{}", result.response);
     assert!(first_line.contains("`|`"), "{}", result.response);
     assert!(
-        result.response.contains("git status && git diff | head"),
+        result.response.contains("git status && git log -p | head"),
         "{}",
         result.response
     );
@@ -5039,7 +5039,7 @@ fn no_local_command_string_shown_or_sent_contains_sandbox() {
     let mut on_token = |_token: &str| {};
 
     let mut approval = MockModelAdapter::new(
-        "DAMAIAN_COMMAND_V1\nCOMMAND: git status && git diff\nREASON: Compare state.\nEND_COMMAND\n",
+        "DAMAIAN_COMMAND_V1\nCOMMAND: git status && git log -p\nREASON: Compare state.\nEND_COMMAND\n",
     );
     let result = engine
         .chat_orchestrator
@@ -5135,7 +5135,7 @@ fn the_auto_run_description_says_the_policy_runs_it_without_asking() {
     config.model_providers.push(native_tool_provider());
     let engine = WorkspaceEngine::new(config);
     let mut adapter = MockModelAdapter::new(
-        "DAMAIAN_COMMAND_V1\nCOMMAND: git status && git diff\nREASON: Compare state.\nEND_COMMAND\n",
+        "DAMAIAN_COMMAND_V1\nCOMMAND: git status && git log -p\nREASON: Compare state.\nEND_COMMAND\n",
     );
     let mut on_token = |_token: &str| {};
 

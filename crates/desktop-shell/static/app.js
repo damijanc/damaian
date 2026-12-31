@@ -17941,6 +17941,19 @@ function checkSubmitLabel(runCount, total) {
 // `decide` sends the decisions somewhere else than the shell's check route: a
 // worker's card goes to its own process (spec 80), and offers no Always allow,
 // as a worker's command card offers none.
+// **Always allow** and **For this session** only mean something for a check that
+// runs, so ticking one ticks its check, and unticking the check drops them.
+function tieGrantToRun(grant, run) {
+  grant.addEventListener("change", () => {
+    if (!grant.checked || run.checked) return;
+    run.checked = true;
+    run.dispatchEvent(new Event("change"));
+  });
+  run.addEventListener("change", () => {
+    if (!run.checked) grant.checked = false;
+  });
+}
+
 function createCheckBatchCard(
   batch,
   batchRepo,
@@ -18015,10 +18028,7 @@ function createCheckBatchCard(
       grant.className = "check-batch-allow";
       always = document.createElement("input");
       always.type = "checkbox";
-      always.disabled = true;
-      run.addEventListener("change", () => {
-        always.disabled = !run.checked;
-      });
+      tieGrantToRun(always, run);
       grant.append(always, document.createTextNode(" Always allow"));
       grants.append(grant);
     }
@@ -18030,10 +18040,7 @@ function createCheckBatchCard(
       grant.title = "Runs without asking until the session ends; revoked if a run changes files";
       forSession = document.createElement("input");
       forSession.type = "checkbox";
-      forSession.disabled = true;
-      run.addEventListener("change", () => {
-        forSession.disabled = !run.checked;
-      });
+      tieGrantToRun(forSession, run);
       grant.append(forSession, document.createTextNode(" For this session"));
       grants.append(grant);
     }

@@ -350,7 +350,7 @@ fn a_stored_proposal_round_trips_a_profile_block() {
     let engine = WorkspaceEngine::new(config);
     let proposal = engine
         .validation_orchestrator
-        .propose_command(&repo, "cd x && git diff | head", "Spec 62")
+        .propose_command(&repo, "cd x && git log -p | head", "Spec 62")
         .unwrap();
 
     assert_eq!(

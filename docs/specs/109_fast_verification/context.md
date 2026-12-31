@@ -293,6 +293,13 @@ partly fixed by spec 107 D3), 86 (main-checkout test-process overhead) and 89
        in every language: `Blocklisted`, `Destructive`, `ShellControl` (so
        `&&`, `|`, `;`, redirects never qualify), `Docker`, `Network`,
        `HighRisk`, `OutsideRepository`, `RestrictedPath`, `ProfileBlocked`.
+       *Added 2026-12-31 (owner; OBSERVATIONS 140): this decides what is
+       offered. An approved command also **runs** with nothing added but
+       filters that read only its output (`cargo check 2>&1 | tail -80`, spec 64
+       requirement 7), in the same session and directory, and the backstop
+       checks that run too (`session_check_with_filters`). On the checks card
+       **For this session** and **Always allow** can be ticked at once and tick
+       their check, so **Run all** keeps them.*
     2. **No known writer.** `is_source_writing_command` (formatters without
        `--check`, `--fix`, `--write`, …) disqualifies; it is a hint list that
        may grow, not the definition.

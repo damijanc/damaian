@@ -11,6 +11,7 @@ pub mod code_notes;
 pub mod command_parse;
 pub mod command_policy;
 pub mod command_purpose;
+mod command_reads;
 pub mod command_rules;
 pub mod command_runner;
 pub mod commit;
