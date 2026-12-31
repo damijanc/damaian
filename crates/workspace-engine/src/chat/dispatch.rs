@@ -660,6 +660,8 @@ impl ChatOrchestrator {
         )?;
         patch.repair_scope = repair_scope;
         self.patch_store.save(&patch)?;
+        let paused = cx.paused_turn(patch.id.clone(), cx.matched_tool_call.clone());
+        self.save_request_for_after_the_patch(paused);
         let response = patch_proposal_response(&patch);
         // A patch waiting for review is a clean stop, not
         // a crash — finish the marker before breaking.

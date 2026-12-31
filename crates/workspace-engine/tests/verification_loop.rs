@@ -7808,3 +7808,57 @@ fn a_check_left_for_later_takes_its_old_result_out_of_the_report() {
     assert_eq!(ran_again.failed.len(), 1, "{ran_again:?}");
     assert_eq!(ran_again.failed[0].check, root);
 }
+
+/// Spec 77 §4.1: a repair goes on from the request that proposed the patch it
+/// repairs, so the model still has what it read for it.
+#[test]
+fn a_repair_goes_on_from_the_request_of_the_patch() {
+    let root = temp_dir("repair-carries");
+    let data_dir = temp_dir("repair-carries-data");
+    cargofile(&root);
+    write(&root, "src/a.rs", "let a = 1;\n");
+    let shell = scripted_cargo_shell(
+        &root,
+        &data_dir,
+        "",
+        "error[E0308]: mismatched types\n --> src/a.rs:1:1\n",
+    );
+    let engine = verify_engine_with_retry(
+        &root,
+        &data_dir,
+        &shell,
+        &["cargo test", "cargo check --tests"],
+        &[],
+        1,
+    );
+    let mut first = MockModelAdapter::new_sequence_with_tool_calls(
+        vec![String::new()],
+        vec![vec![patch_call("src/a.rs", "let a = 2;\n")]],
+    );
+    let mut on_token = |_token: &str| {};
+    let turn = engine
+        .chat_orchestrator
+        .ask(&root, "Change a.", &[], &mut first, &mut on_token)
+        .expect("the turn should run");
+    let patch = turn.patch_proposal.as_ref().expect("a patch");
+    engine
+        .edit_orchestrator
+        .apply_stored_patch(&root, &patch.patch_id, None, None, "tester", false)
+        .expect("the patch should apply");
+    mark_baselines_passed(&engine, &root, &turn.session.id, &turn.task.id);
+
+    let mut repair = MockModelAdapter::new_sequence_with_tool_calls(
+        vec![String::new()],
+        vec![vec![patch_call("src/a.rs", "let a = 3;\n")]],
+    );
+    let repaired = run_verification(&engine, &root, &turn.session.id, &mut repair);
+
+    assert!(repaired.patch_proposal.is_some(), "{}", repaired.response);
+    let request = &repair.requests[0].messages;
+    assert!(request.starts_with(&first.requests[0].messages));
+    let last = &request.last().unwrap().content;
+    assert!(last.contains("to repair"), "{last}");
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&data_dir);
+}

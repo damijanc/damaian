@@ -124,6 +124,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 mod actions;
+mod after_patch;
+pub(crate) use after_patch::saved_request_path;
 mod agentic_turn;
 mod ask;
 mod code_memory;

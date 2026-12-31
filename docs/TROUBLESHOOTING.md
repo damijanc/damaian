@@ -228,6 +228,7 @@ isolated tree — that is the intended way to test without touching real data.
 | `commands/rejected/<id>.dcmd` | Rejected command proposals | `CommandStore::mark_rejected` ([validation.rs](../crates/workspace-engine/src/validation.rs)) |
 | `commands/executed/<id>.dcmd` | One per proposal that has started running, written before the run: a second approval of the same proposal is refused with "has already run" and runs nothing. Removing it would let that proposal run again | `CommandStore::claim_run` ([validation.rs](../crates/workspace-engine/src/validation.rs)) |
 | `chat/pending/<proposal-id>.json` | Suspended chat turn awaiting a command decision. Resuming first renames it to `<proposal-id>.<take-id>.taking`, so exactly one process resumes it; a leftover `.taking` file is a resume interrupted between the rename and the read | `PendingCommandStore` ([chat/pending.rs](../crates/workspace-engine/src/chat/pending.rs)) |
+| `chat/after-patch/<session-id>.json` | The request of the session's last turn that stopped on a patch, secret-redacted. The turn after the patch goes on from it, so the model keeps what it has read. Replaced by the next patch, deleted with the session; without it the task goes on from a new request | [chat/after_patch.rs](../crates/workspace-engine/src/chat/after_patch.rs) |
 | `chat/pending-notes/<session-id>.json` | Messages sent during a turn that paused before taking them, waiting for that session's next turn | [lanes.rs](../crates/desktop-shell/src/lanes.rs) |
 | `sessions/locks/<session-id>.lock` | Advisory lock that orders appends to one session log across processes. Empty; safe to leave | `SessionStore` ([session.rs](../crates/workspace-engine/src/session.rs)) |
 | `locks/patch-<repo-id>.lock` | Advisory lock held from a patch's hash check to its last write, so two processes never apply or roll back patches in one checkout at once. Empty; never placed in your repository | `PatchEngine` ([patch_engine.rs](../crates/workspace-engine/src/patch_engine.rs)) |
@@ -1218,7 +1219,9 @@ same manifest, without a shell.
 
 Each model turn records one `context_assembled` event before its first
 `model_request_prepared`, and each one-shot edit records one before
-`edit_model_request_prepared`. It carries the manifest — every included item by
+`edit_model_request_prepared`. A turn that goes on with an earlier request, after
+a command or after a patch, records none: it still holds the context of the turn
+it goes on from. The event carries the manifest — every included item by
 path, range and owning root, every item left out with a reason, and what each
 context category was allowed and used. **The manifest holds no file content**, so
 it is safe to paste into a bug report.

@@ -2868,81 +2868,99 @@ impl ChatOrchestrator {
             &mut options,
             sink,
         )?;
-        let project_setups = self.project_setup_texts(&session.id);
-        let mut context = self.context_manager.build_context_with_setups(
-            ContextRequest {
-                repository_root,
-                repository_id: &index.repository_id,
-                task_id: &task.id,
-                prompt: &prompt,
-                index: Some(&index),
-                explicit_paths: &changed,
-                limit: self.config.context_token_budget(),
-                window: self.config.context_window(),
-                hook_context: &[],
-                plan: plan.as_ref(),
-                pinned: &context_pins,
-                restriction: context_restriction.as_deref(),
-                conversation_summary: conversation.summary.as_ref(),
-                // Like a repair continuation: the original turn's references and
-                // recalled memory were sent with that request (spec 51 D5,
-                // spec 30 Task 4).
-                external_references: &[],
-                memory: &[],
-                command_runs: &[],
-            },
-            selected_skill.as_ref(),
-            &project_setups,
-        )?;
-        let turn_notes = self.carry_notes_from_the_previous_turn(&session.id, &task)?;
-        let prompt_conversation = build_conversation(
-            &conversation.messages,
-            conversation.summary.as_ref(),
-            self.conversation_window_tokens(),
-            &self.scanner,
-        );
-        let offer_handoffs = self.can_offer_worker(repository_root, &session.id)?;
-        let messages = vec![
-            ModelMessage::system(system_prompt_for_session(
-                SessionMode::Code,
-                &options,
-                context.lists_subprojects(),
-                self.chat_commands,
-                self.explains_code_notes(&session.id)?,
-                offer_handoffs,
-                &self.config.shell,
-            )),
-            ModelMessage::user(build_model_prompt_with_conversation(
-                &context,
-                &prompt_conversation,
-                None,
-            )),
-        ];
-        note_turn_overhead(&mut context.manifest, &prompt_conversation, &messages);
-        context.manifest.skill_catalogue_tokens =
-            self.skill_catalogue_tokens(repository_root, SessionMode::Code);
-        if self.config.pause_for_context_review {
-            return self.pause_for_context_review(
-                repository_root,
-                session,
-                task,
-                context,
-                prompt_conversation,
-                conversation.summary.clone(),
-                Vec::new(),
-                Vec::new(),
-                messages,
-                turn_notes,
-                options,
-            );
-        }
-        let mut fields = vec![
-            ("actor", "system".to_string()),
-            ("sessionId", session.id.clone()),
-        ];
-        fields.extend(context.manifest.audit_fields());
-        self.audit_log.record("context_assembled", &fields)?;
-        sink.context(&context.manifest);
+        let mut turn_notes = self.carry_notes_from_the_previous_turn(&session.id, &task)?;
+        let (context_files, messages, completed_tool_rounds) = match self.request_after_the_patch(
+            repository_root,
+            &session.id,
+            options.skill.as_deref(),
+            &prompt,
+        )? {
+            Some(carried) => {
+                turn_notes.calls = carried.calls;
+                (
+                    carried.context_files,
+                    carried.messages,
+                    carried.completed_tool_rounds,
+                )
+            }
+            None => {
+                let project_setups = self.project_setup_texts(&session.id);
+                let mut context = self.context_manager.build_context_with_setups(
+                    ContextRequest {
+                        repository_root,
+                        repository_id: &index.repository_id,
+                        task_id: &task.id,
+                        prompt: &prompt,
+                        index: Some(&index),
+                        explicit_paths: &changed,
+                        limit: self.config.context_token_budget(),
+                        window: self.config.context_window(),
+                        hook_context: &[],
+                        plan: plan.as_ref(),
+                        pinned: &context_pins,
+                        restriction: context_restriction.as_deref(),
+                        conversation_summary: conversation.summary.as_ref(),
+                        // Like a repair continuation: the original turn's references and
+                        // recalled memory were sent with that request (spec 51 D5,
+                        // spec 30 Task 4).
+                        external_references: &[],
+                        memory: &[],
+                        command_runs: &[],
+                    },
+                    selected_skill.as_ref(),
+                    &project_setups,
+                )?;
+                let prompt_conversation = build_conversation(
+                    &conversation.messages,
+                    conversation.summary.as_ref(),
+                    self.conversation_window_tokens(),
+                    &self.scanner,
+                );
+                let offer_handoffs = self.can_offer_worker(repository_root, &session.id)?;
+                let messages = vec![
+                    ModelMessage::system(system_prompt_for_session(
+                        SessionMode::Code,
+                        &options,
+                        context.lists_subprojects(),
+                        self.chat_commands,
+                        self.explains_code_notes(&session.id)?,
+                        offer_handoffs,
+                        &self.config.shell,
+                    )),
+                    ModelMessage::user(build_model_prompt_with_conversation(
+                        &context,
+                        &prompt_conversation,
+                        None,
+                    )),
+                ];
+                note_turn_overhead(&mut context.manifest, &prompt_conversation, &messages);
+                context.manifest.skill_catalogue_tokens =
+                    self.skill_catalogue_tokens(repository_root, SessionMode::Code);
+                if self.config.pause_for_context_review {
+                    return self.pause_for_context_review(
+                        repository_root,
+                        session,
+                        task,
+                        context,
+                        prompt_conversation,
+                        conversation.summary.clone(),
+                        Vec::new(),
+                        Vec::new(),
+                        messages,
+                        turn_notes,
+                        options,
+                    );
+                }
+                let mut fields = vec![
+                    ("actor", "system".to_string()),
+                    ("sessionId", session.id.clone()),
+                ];
+                fields.extend(context.manifest.audit_fields());
+                self.audit_log.record("context_assembled", &fields)?;
+                sink.context(&context.manifest);
+                (context.files, messages, CompletedToolTracker::default())
+            }
+        };
         let task =
             self.session_store
                 .update_task_status(&task, TaskStatus::PreparingContext, None)?;
@@ -2950,12 +2968,12 @@ impl ChatOrchestrator {
             repository_root,
             session,
             task,
-            context.files,
+            context_files,
             messages,
             0,
             0,
             turn_notes,
-            CompletedToolTracker::default(),
+            completed_tool_rounds,
             Vec::new(),
             false,
             model_adapter,

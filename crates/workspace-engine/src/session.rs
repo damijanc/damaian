@@ -1826,6 +1826,10 @@ impl SessionStore {
         if progress.exists() {
             fs::remove_file(progress)?;
         }
+        let saved_request = crate::chat::saved_request_path(&self.data_dir, session_id);
+        if saved_request.exists() {
+            fs::remove_file(saved_request)?;
+        }
         Ok(())
     }
 

@@ -86,7 +86,8 @@ result unchanged unless:
 
 Otherwise it builds the continuation the way `run_repair_turn` builds a repair:
 
-- context assembly with the plan and the changed files;
+- since 2026-12-31, the saved request of §4.1 when there is one, and otherwise
+  context assembly with the plan and the changed files;
 - the session's conversation and notes;
 - the system prompt with handoffs offered as for any non-worker session;
 - the context-review pause when it is on;
@@ -98,6 +99,41 @@ The instruction is `CONTINUE_AFTER_VERIFICATION_PROMPT`. The user's request is
 the latest task prompt in the session that is not Damaian's own, i.e. one that
 does not start with the verification prompt.
 
+### 4.1 The next turn keeps what the task has read (2026-12-31)
+
+A continuation, and a repair, used to build a new request every time. Its
+conversation block keeps the first 2,000 characters of a message, so a file the
+task had read came back as a stub. In one real task of 30 turns, 60 % of all
+lines read were unchanged lines that an earlier turn had read already.
+
+A turn that stops on a patch now saves its request, as a turn that stops on a
+command does (`chat/after-patch/<session-id>.json`, one per session). The turn
+that follows the patch sends that request again, then the answer to the patch
+call, then the instruction of requirement 1 or the repair request. The earlier
+part is the same byte for byte, so the provider's cache still holds it.
+
+- The answer to the patch call names the files that are on disk as proposed and
+  those that are not, because the user rejected a file, took part of it or
+  edited it. The model is told to read the latter again.
+- Round budgets start new, as before. Reading a file again after the patch does
+  not count as a repeated call.
+- A new request is built as before when the verification was not started by the
+  saved patch, the provider, model or folder is another one, the task's skill
+  changed, the user changed the session's pinned or allowed files, the saved
+  file cannot be read, or the context-review pause is on, which shows a newly
+  assembled request.
+- It is also built when the history takes more than 75 % of the request limit
+  (`conversation_window_share` of the model's window; without a known window,
+  when it has more than `agent_max_turn_messages` messages). Past the limit
+  every request is shortened at another place, which leaves nothing in the
+  cache.
+- A turn that goes on from a saved request assembles no context, so it records
+  no `context_assembled` event, like a turn resumed after a command.
+
+The file holds what `chat/pending/` holds for a command: messages that went
+through the secret scanner before they were sent. It is deleted with the
+session.
+
 ## 5. Acceptance Criteria
 
 - An applied patch whose task has two open steps passes verification. The model
@@ -108,13 +144,19 @@ does not start with the verification prompt.
   report.
 - A failing check with the repair limit at 0 makes no model call and ends
   `failed`.
+- After a patch, the next request starts with the request that proposed it and
+  still holds a file that turn read in full; so does the one after the next
+  patch, and a repair's. A rejected or edited file is named. Another model, or
+  a history near the limit, starts with a new request.
 
 ## 6. Implementation Notes
 
 The tests are at the end of `workspace-engine/tests/verification_loop.rs`. In
 the first test, the #66 reminder follows the continuation, because the mock's
 answer leaves steps open. That is the intended combination, so the test checks
-the first request.
+the first request. §4.1 is in `workspace-engine/src/chat/after_patch.rs`, with
+its tests in `workspace-engine/tests/carry_on_after_patch.rs` and the repair's
+at the end of `verification_loop.rs`.
 
 The UI needed no change. `runVerificationStream` already passes the result to
 `appendProposals`, so a continuation's patch, command, plan or question card
@@ -125,3 +167,20 @@ is drawn the same way a repair patch is.
 The `workspace-engine`, `eval-harness` and `desktop-shell` suites passed
 locally (2,454 tests). The fast checks and scoped clippy are in the change's
 hand-back. The workspace clippy and test suite are left to CI.
+
+For §4.1 the full seven-check gate passed on 2026-12-31. The same task was then
+given to the program before and after the change, on two copies of this
+repository with `deepseek-v4-flash`: give three commands a `--json` flag, one
+patch for each step. Both finished it, and the tests of both results pass.
+
+| | Before | After |
+| --- | --- | --- |
+| Patches | 6 | 12 |
+| Lines read | 4,795 | 2,865 |
+| Read before in an earlier turn, unchanged | 1,180 | 11 |
+| Input tokens | 7,648,349 | 9,108,398 |
+| Input tokens not in the provider's cache | 517,597 | 225,582 |
+
+Each request now holds more, so the total per request is higher, but almost all
+of it comes from the cache. This is one run of each; the number of patches is
+the model's choice and differs between runs.
