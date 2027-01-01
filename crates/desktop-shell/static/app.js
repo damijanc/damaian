@@ -5157,6 +5157,7 @@ const CONTEXT_CATEGORY_LABELS = {
 // Items without a path that have a name of their own in the panel.
 const CONTEXT_KIND_LABELS = {
   user_prompt: "Your message",
+  working_memory_index: "Ways of working and decisions",
   code_note_index: "Notes about the code",
 };
 
@@ -24028,7 +24029,7 @@ async function sendSteeringNote(sessionId) {
   markNoteWaiting(note, true);
   waitingNotes.push(note);
   try {
-    await api("/api/session-note", form({ session_id: sessionId, text }));
+    await api("/api/session-note", form({ session_id: sessionId, text, typed: "true" }));
   } catch (error) {
     if (error.payload?.code === "not_working") {
       // The turn ended as this was sent; the message is still the user's and
@@ -25287,6 +25288,9 @@ async function sendChatPrompt(options = {}) {
       {
         repo: chatRepo,
         prompt,
+        // Spec 125 D9: only the composer's own text is typed; a prompt a card
+        // or button supplies through `promptOverride` is not.
+        ...(promptOverride ? {} : { typed: "true" }),
         session_id: currentSessionId,
         context_files: pinnedContextFiles.join("\n"),
         // Recorded beside the turn's task, so a reload shows this line again

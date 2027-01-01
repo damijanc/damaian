@@ -456,6 +456,8 @@ pub fn split_profile_keys(overlay: ConfigOverlay) -> (ConfigOverlay, Vec<Rejecte
         skill_enabled_by_repository,
         skills_enabled,
         code_memory_enabled,
+        working_memory_enabled,
+        working_memory_all_projects_enabled,
         project_checks_by_repository,
         language_servers,
         command_rules,
@@ -768,6 +770,8 @@ pub fn split_profile_keys(overlay: ConfigOverlay) -> (ConfigOverlay, Vec<Rejecte
         // scope.
         skills_enabled,
         code_memory_enabled,
+        working_memory_enabled,
+        working_memory_all_projects_enabled,
         agent_max_exploration_rounds,
         worker_preplan_exploration_rounds,
         worker_task_budget_action_rounds,

@@ -772,6 +772,13 @@ pub struct Config {
     /// Whether Damaian saves notes about how the code works and uses them
     /// (spec 124). A repository or a profile can only turn it off.
     pub code_memory_enabled: bool,
+    /// Whether Damaian saves what the user decides, corrects or explains and
+    /// uses it in later sessions (spec 125). A repository or a profile can
+    /// only turn it off.
+    pub working_memory_enabled: bool,
+    /// Whether a working memory may be for all projects (spec 125 D3, D12).
+    /// A repository or a profile can only turn it off.
+    pub working_memory_all_projects_enabled: bool,
     /// Checks the user added to one repository's task-completion floor
     /// (spec 109 D9), keyed by repository id: how a project whose files
     /// Damaian detects no check for is still verified. The user's own
@@ -1867,6 +1874,8 @@ impl Config {
             skill_enabled_by_repository,
             skills_enabled,
             code_memory_enabled,
+            working_memory_enabled,
+            working_memory_all_projects_enabled,
             project_checks_by_repository,
             language_servers,
             command_rules,
@@ -2302,6 +2311,18 @@ impl Config {
                 "code_memory_enabled",
                 &mut self.code_memory_enabled,
                 code_memory_enabled,
+                false,
+            ),
+            (
+                "working_memory_enabled",
+                &mut self.working_memory_enabled,
+                working_memory_enabled,
+                false,
+            ),
+            (
+                "working_memory_all_projects_enabled",
+                &mut self.working_memory_all_projects_enabled,
+                working_memory_all_projects_enabled,
                 false,
             ),
         ] {
@@ -4516,6 +4537,16 @@ impl Config {
         );
         push_line(
             &mut output,
+            "working_memory_enabled",
+            &self.working_memory_enabled.to_string(),
+        );
+        push_line(
+            &mut output,
+            "working_memory_all_projects_enabled",
+            &self.working_memory_all_projects_enabled.to_string(),
+        );
+        push_line(
+            &mut output,
             "agent_max_tool_rounds",
             &self.agent_max_tool_rounds.to_string(),
         );
@@ -4844,6 +4875,8 @@ impl Default for Config {
             // turn them off.
             skills_enabled: true,
             code_memory_enabled: true,
+            working_memory_enabled: true,
+            working_memory_all_projects_enabled: true,
             project_checks_by_repository: BTreeMap::new(),
             // None: with nothing configured no server is ever spawned, and the
             // heuristic tier stands alone (proposal §5.4).
@@ -5007,6 +5040,10 @@ pub struct ConfigOverlay {
     pub skills_enabled: Option<bool>,
     /// `code_memory_enabled`, restrict-only like `skills_enabled`.
     pub code_memory_enabled: Option<bool>,
+    /// `working_memory_enabled`, restrict-only like `code_memory_enabled`.
+    pub working_memory_enabled: Option<bool>,
+    /// `working_memory_all_projects_enabled`, restrict-only.
+    pub working_memory_all_projects_enabled: Option<bool>,
     /// `project_checks.<repository_id>` entries (spec 109 D9).
     pub project_checks_by_repository: BTreeMap<String, Vec<ProjectCheck>>,
     /// `language_server.<language>` entries, by language.
@@ -5281,6 +5318,10 @@ classify_overlay_fields! {
     // Notes go to the model provider with a request, so a repository may refuse
     // them for itself and may not turn them on.
     code_memory_enabled => Capability,
+    // Working memories go to the model provider with a request, so a
+    // repository or profile may turn each key off and never on (spec 125).
+    working_memory_enabled => Capability,
+    working_memory_all_projects_enabled => Capability,
     // Spec 109 D9: a check is a command Damaian runs at task completion, so
     // adding one is a capability; a repository may only narrow the list.
     project_checks_by_repository => Capability,
@@ -5615,6 +5656,10 @@ impl ConfigOverlay {
             "enable_worker_sessions" => self.enable_worker_sessions = Some(parse_bool(key, value)?),
             "skills_enabled" => self.skills_enabled = Some(parse_bool(key, value)?),
             "code_memory_enabled" => self.code_memory_enabled = Some(parse_bool(key, value)?),
+            "working_memory_enabled" => self.working_memory_enabled = Some(parse_bool(key, value)?),
+            "working_memory_all_projects_enabled" => {
+                self.working_memory_all_projects_enabled = Some(parse_bool(key, value)?)
+            }
             "agent_max_tool_rounds" => {
                 self.agent_max_tool_rounds = Some(parse_round_count(key, value)?)
             }
@@ -6322,6 +6367,8 @@ impl ConfigOverlay {
             skill_enabled_by_repository,
             skills_enabled,
             code_memory_enabled,
+            working_memory_enabled,
+            working_memory_all_projects_enabled,
             project_checks_by_repository,
             language_servers,
             command_rules,
@@ -6771,6 +6818,16 @@ impl ConfigOverlay {
         }
         if let Some(value) = code_memory_enabled {
             push_line(&mut output, "code_memory_enabled", &value.to_string());
+        }
+        if let Some(value) = working_memory_enabled {
+            push_line(&mut output, "working_memory_enabled", &value.to_string());
+        }
+        if let Some(value) = working_memory_all_projects_enabled {
+            push_line(
+                &mut output,
+                "working_memory_all_projects_enabled",
+                &value.to_string(),
+            );
         }
         for (repository_id, checks) in project_checks_by_repository {
             let entries: Vec<String> = checks.iter().map(ProjectCheck::to_entry).collect();

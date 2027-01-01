@@ -1,6 +1,6 @@
 # Feature Spec: Remember How the User Works
 
-Status: Not started (specified and approved by the owner 2026-12-30; seven tasks in [tasks.md](tasks.md))
+Status: In progress (specified and approved by the owner 2026-12-30, started 2026-12-30; Tasks 1 to 3 of seven done; seven tasks in [tasks.md](tasks.md))
 Order: 125 of 125
 Plan: none. It came from the owner's reading of **Settings › Memory** on 2026-12-30.
 Depends on: [#28](../28_memory_model_and_storage/proposal.md),
@@ -105,7 +105,9 @@ a reference: about 80 notes in nine projects.
 6. **It is tied to the user's own words.** The model names the message it rests on and
    quotes it. The engine checks that this text is in a message the user typed in this
    session. Otherwise nothing is saved, and the model may suggest it as a card, as
-   today.
+   today. The quote must state what is saved. "Follow that page" does not turn the page's
+   rules into the user's words: Damaian follows them now and saves nothing. The engine
+   cannot check this part, so the model is told.
 7. **Some texts are refused:** one with a detected credential, and one that grants a
    permission or tells Damaian to skip a question ("always approve", "without asking").
    Rules for permissions belong in the settings.

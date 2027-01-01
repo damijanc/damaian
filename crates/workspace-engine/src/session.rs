@@ -979,6 +979,10 @@ pub struct ChatMessage {
     /// The images this message was sent with (spec 54 §5.7), by reference.
     /// Empty for every message without one, and in every older log.
     pub images: Vec<ImageRef>,
+    /// Whether the user typed this message (spec 125 D9). Absent in every
+    /// older log, which reads as not typed; a message that is not typed is
+    /// stored without the field.
+    pub typed: bool,
     pub created_at_ms: u128,
 }
 
@@ -1646,7 +1650,7 @@ impl SessionStore {
         content: &str,
         kind: Option<&str>,
     ) -> Result<ChatMessage> {
-        self.append_message_entry(session_id, task_id, role, content, kind, &[])
+        self.append_message_entry(session_id, task_id, role, content, kind, &[], false)
     }
 
     /// [`Self::append_message`] for a message sent with images (spec 54 §5.7).
@@ -1659,9 +1663,36 @@ impl SessionStore {
         content: &str,
         images: &[ImageRef],
     ) -> Result<ChatMessage> {
-        self.append_message_entry(session_id, task_id, role, content, None, images)
+        self.append_message_entry(session_id, task_id, role, content, None, images, false)
     }
 
+    /// A user message the composer sent, marked as typed (spec 125 D9).
+    pub fn append_typed_message(
+        &self,
+        session_id: &str,
+        task_id: Option<&str>,
+        content: &str,
+    ) -> Result<ChatMessage> {
+        self.append_message_entry(session_id, task_id, "user", content, None, &[], true)
+    }
+
+    /// [`Self::append_message_with_images`] with the typed mark, for a typed
+    /// message that also carries images.
+    pub fn append_message_with_images_typed(
+        &self,
+        session_id: &str,
+        task_id: Option<&str>,
+        role: &str,
+        content: &str,
+        images: &[ImageRef],
+        typed: bool,
+    ) -> Result<ChatMessage> {
+        self.append_message_entry(session_id, task_id, role, content, None, images, typed)
+    }
+
+    // Keeps the message's written fields together; a struct here would only
+    // move the same list one level out, as ChatMessage itself does.
+    #[allow(clippy::too_many_arguments)]
     fn append_message_entry(
         &self,
         session_id: &str,
@@ -1670,6 +1701,7 @@ impl SessionStore {
         content: &str,
         kind: Option<&str>,
         images: &[ImageRef],
+        typed: bool,
     ) -> Result<ChatMessage> {
         let message = ChatMessage {
             id: create_id("msg"),
@@ -1680,6 +1712,7 @@ impl SessionStore {
             kind: kind.map(|value| value.to_string()),
             thinking: None,
             images: images.to_vec(),
+            typed,
             created_at_ms: now_millis(),
         };
         self.append_session_event(session_id, "message_appended", &message_json(&message))?;
@@ -7061,7 +7094,7 @@ fn task_json(task: &Task) -> String {
 
 fn message_json(message: &ChatMessage) -> String {
     format!(
-        "{{\"id\":\"{}\",\"sessionId\":\"{}\",\"taskId\":{},\"role\":\"{}\",\"content\":\"{}\",\"createdAtMs\":{}{}{}}}",
+        "{{\"id\":\"{}\",\"sessionId\":\"{}\",\"taskId\":{},\"role\":\"{}\",\"content\":\"{}\",\"createdAtMs\":{}{}{}{}}}",
         escape_json(&message.id),
         escape_json(&message.session_id),
         message
@@ -7077,6 +7110,7 @@ fn message_json(message: &ChatMessage) -> String {
             .as_ref()
             .map(|value| format!(",\"kind\":\"{}\"", escape_json(value)))
             .unwrap_or_default(),
+        if message.typed { ",\"typed\":true" } else { "" },
         if message.images.is_empty() {
             String::new()
         } else {
@@ -7143,6 +7177,33 @@ pub enum CodeNoteEventKind {
 
 const CODE_NOTE_EVENT: &str = "code_note_event";
 const FILE_READ_EVENT: &str = "file_read_recorded";
+
+/// One thing that happened to a working memory in a session (spec 125). It
+/// holds the title, which the store has redacted, and no other text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkingMemoryEvent {
+    pub task_id: String,
+    pub kind: WorkingMemoryEventKind,
+    pub memory_id: String,
+    pub version: u32,
+    pub title: String,
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
+    pub memory_date_ms: u128,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkingMemoryEventKind {
+    Saved,
+    Updated,
+    Undone,
+    LimitReached,
+}
+
+const WORKING_MEMORY_EVENT: &str = "working_memory_event";
 
 impl SessionStore {
     /// Records that Damaian read a file of the opened folder, once per path.
@@ -7221,10 +7282,41 @@ impl SessionStore {
         let content = fs::read_to_string(self.session_log_path(session_id)).unwrap_or_default();
         active_events(&content)
     }
+
+    pub(crate) fn record_working_memory_event(
+        &self,
+        session_id: &str,
+        event: &WorkingMemoryEvent,
+    ) -> Result<()> {
+        let payload = serde_json::to_string(event)
+            .map_err(|error| crate::error::ClientError::Io(error.to_string()))?;
+        self.append_session_event(session_id, WORKING_MEMORY_EVENT, &payload)
+    }
+
+    /// What happened to working memories in the active conversation, oldest
+    /// first.
+    pub fn working_memory_events(&self, session_id: &str) -> Result<Vec<WorkingMemoryEvent>> {
+        Ok(self
+            .working_memory_log(session_id)
+            .iter()
+            .filter_map(working_memory_event)
+            .collect())
+    }
+
+    fn working_memory_log(&self, session_id: &str) -> Vec<SessionEvent> {
+        let content = fs::read_to_string(self.session_log_path(session_id)).unwrap_or_default();
+        active_events(&content)
+    }
 }
 
 fn code_note_event(event: &SessionEvent) -> Option<CodeNoteEvent> {
     (event.event_type == CODE_NOTE_EVENT)
+        .then(|| serde_json::from_value(event.payload.clone()).ok())
+        .flatten()
+}
+
+fn working_memory_event(event: &SessionEvent) -> Option<WorkingMemoryEvent> {
+    (event.event_type == WORKING_MEMORY_EVENT)
         .then(|| serde_json::from_value(event.payload.clone()).ok())
         .flatten()
 }
@@ -7660,6 +7752,11 @@ fn parse_message_event(event: &SessionEvent) -> Option<ChatMessage> {
             .get("images")
             .and_then(|images| serde_json::from_value(images.clone()).ok())
             .unwrap_or_default(),
+        typed: event
+            .payload
+            .get("typed")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
         created_at_ms: event.number("createdAtMs")?,
     })
 }
@@ -7737,6 +7834,7 @@ fn parse_transcript_event(event: &SessionEvent) -> Option<ChatMessage> {
             kind: None,
             thinking: None,
             images: Vec::new(),
+            typed: false,
             created_at_ms: event.number("createdAtMs")?,
         }),
         "question_answered" => Some(ChatMessage {
@@ -7748,6 +7846,7 @@ fn parse_transcript_event(event: &SessionEvent) -> Option<ChatMessage> {
             kind: None,
             thinking: None,
             images: Vec::new(),
+            typed: false,
             created_at_ms: event.number("createdAtMs")?,
         }),
         _ => None,

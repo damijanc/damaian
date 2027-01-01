@@ -568,6 +568,8 @@ fn run() -> workspace_engine::Result<()> {
                 },
                 ChatTurnOptions {
                     skill,
+                    // The CLI prompt is the user's own typed request (spec 125 D9).
+                    typed: true,
                     ..ChatTurnOptions::default()
                 },
             )?;

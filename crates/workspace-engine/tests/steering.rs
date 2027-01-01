@@ -338,6 +338,54 @@ fn a_note_becomes_a_user_message_before_the_next_model_request() {
     let _ = fs::remove_dir_all(repo);
 }
 
+#[test]
+fn a_typed_note_is_stored_as_typed_and_an_untyped_note_is_not() {
+    let repo = temp_repo("typed-note");
+    let engine = engine(&repo);
+    let steering = Arc::new(TurnSteering::new());
+    let mut adapter = three_rounds();
+    let (result, _) = run(
+        &engine,
+        &repo,
+        &mut adapter,
+        Some(steering.as_ref()),
+        &CancelToken::new(),
+        |event| {
+            if is_model_phase(event, 1) {
+                steering.queue_typed_note("Typed from the composer.".to_string());
+                steering.queue_note("Sent by a button.".to_string());
+            }
+        },
+    );
+    let messages = engine
+        .session_store
+        .read_messages(&result.session.id)
+        .unwrap();
+    let mark = |content: &str| {
+        messages
+            .iter()
+            .find(|message| message.content == content)
+            .map(|message| message.typed)
+            .unwrap_or_else(|| panic!("missing message {content}"))
+    };
+    assert!(mark("Typed from the composer."));
+    assert!(!mark("Sent by a button."));
+    let log =
+        fs::read_to_string(repo.join(format!(".damaian/sessions/{}.jsonl", result.session.id)))
+            .unwrap();
+    let typed_line = log
+        .lines()
+        .find(|line| line.contains("Typed from the composer."))
+        .unwrap();
+    assert!(typed_line.contains("\"typed\":true"));
+    let untyped_line = log
+        .lines()
+        .find(|line| line.contains("Sent by a button."))
+        .unwrap();
+    assert!(!untyped_line.contains("\"typed\""));
+    let _ = fs::remove_dir_all(repo);
+}
+
 /// Correction C3: a note is redacted on its way to the model. The session
 /// log keeps it as written, as it keeps every user message.
 #[test]

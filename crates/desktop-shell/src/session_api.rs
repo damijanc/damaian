@@ -1119,6 +1119,7 @@ pub(crate) fn handle_session_note(stream: &mut dyn Write, request: &Request) -> 
     let form = parse_form(&request.body);
     let session_id = required_form(&form, "session_id")?;
     let text = form.get("text").map(|text| text.trim()).unwrap_or_default();
+    let typed = form.get("typed").is_some_and(|value| value == "true");
     let (status, body) = if text.is_empty() {
         (400, json_error("A note needs text."))
     } else if text.len() > worker::MAX_NOTE_BYTES {
@@ -1129,7 +1130,7 @@ pub(crate) fn handle_session_note(stream: &mut dyn Write, request: &Request) -> 
                 worker::MAX_NOTE_BYTES / 1024
             )),
         )
-    } else if lanes::queue_note(&session_id, text.to_string()) {
+    } else if lanes::queue_note_marked(&session_id, text.to_string(), typed) {
         (
             200,
             serde_json::json!({ "sessionId": session_id, "status": "queued" }).to_string(),

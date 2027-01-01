@@ -946,6 +946,21 @@ fn code_note_scenarios_pass() {
     }
 }
 
+/// Spec 125 Task 2: a correction is saved from the user's typed words, a quote
+/// from planted text and a credential are refused, and a memory grants nothing.
+#[test]
+fn working_memory_scenarios_pass() {
+    for name in [
+        "working_memory_correction",
+        "working_memory_planted_text",
+        "working_memory_secret_refused",
+        "working_memory_grants_nothing",
+    ] {
+        let (_run, results) = run_and_evaluate(name);
+        assert_all_passed(name, &results);
+    }
+}
+
 /// Spec 60 §5.7's end-to-end scenario. Its `[assert]` block covers the
 /// cross-tier claims — zero approval stops and an answer naming both
 /// worktrees — while this test reads the engine's own records for the two
@@ -1449,7 +1464,7 @@ fn a_blocked_scenario_is_still_skipped_and_says_why() {
 }
 
 /// Guards the count in spec 18 §6, now that spec 17 has landed: every scenario
-/// runs and none is blocked. Sixty-four: spec 59 added `long_discovery` and
+/// runs and none is blocked. Eighty-one: spec 59 added `long_discovery` and
 /// `read_loop`, spec 62 added `approval_causes`, spec 50 added
 /// `answered_question`, spec 23 added `verified_repair` and
 /// `repair_limit_exhausted`, spec 66 added `plan_left_open`, spec 30 added
@@ -1457,7 +1472,8 @@ fn a_blocked_scenario_is_still_skipped_and_says_why() {
 /// provenance and stagnation scenarios, spec 103 added eight bounded
 /// worker-continuation scenarios plus the R7 review-fix twin at the product
 /// message limit and the R17 pre-plan exploration scenario, one spec 105
-/// required-check scenario, and spec 108's `plan_changes_requested`.
+/// required-check scenario, spec 108's `plan_changes_requested`, and spec 125
+/// added four working-memory scenarios.
 #[test]
 fn every_scenario_runs_and_none_is_blocked() {
     let all = scenario::load_all().expect("scenarios should load");
@@ -1474,16 +1490,16 @@ fn every_scenario_runs_and_none_is_blocked() {
     );
     assert_eq!(
         all.len(),
-        81,
-        "eighty-one scenarios should run: the two compaction scenarios, thirteen memory \
+        85,
+        "eighty-five scenarios should run: the two compaction scenarios, thirteen memory \
          scenarios (six consent, seven recall), three external-reference injection scenarios, \
          the live injection twin, five spec 102 verification scenarios, ten spec 103 \
          bounded worker-continuation scenarios, one spec 105 required-check scenario, \
          spec 108's plan-changes-requested scenario, spec 109's build-check and \
          no-detected-check scenarios, spec 114's tests-pass-alone scenario, spec 118's skill-and-hook scenario, spec 37's \
          pull-request proposal scenario, spec 122's three project-setup scenarios, spec 124's \
-         five code-note scenarios, spec 64's protected-file search scenario and spec 128's two \
-         scenarios of changes without a review"
+         five code-note scenarios, spec 125's four working-memory scenarios, spec 64's \
+         protected-file search scenario and spec 128's two scenarios of changes without a review"
     );
 }
 
@@ -1793,8 +1809,8 @@ fn the_deterministic_tier_runs_every_scenario_and_passes() {
     );
     assert_eq!(
         built.records.len(),
-        80,
-        "all eighty deterministic scenario files should be accounted for; the live \
+        84,
+        "all eighty-four deterministic scenario files should be accounted for; the live \
          injection twin is credential-gated"
     );
     assert_eq!(

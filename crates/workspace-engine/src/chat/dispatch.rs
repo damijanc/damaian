@@ -181,6 +181,8 @@ impl ChatOrchestrator {
             }
             ToolAction::SaveCodeNote(input) => self.handle_save_code_note(cx, input)?,
             ToolAction::OpenCodeNote(input) => self.handle_open_code_note(cx, input)?,
+            ToolAction::SaveMemory(input) => self.handle_save_memory(cx, input)?,
+            ToolAction::OpenMemory(input) => self.handle_open_memory(cx, input)?,
             ToolAction::ProposeSetup(_) => self.refuse_propose_setup(),
             ToolAction::SelectTests(input) => self.handle_select_tests(cx, &input)?,
             ToolAction::AskUser(input) => return self.handle_ask_user(cx, input, action_marker),

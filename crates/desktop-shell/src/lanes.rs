@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use workspace_engine::{CancelToken, TurnSteering};
+use workspace_engine::{CancelToken, SteeringNote, TurnSteering};
 
 #[derive(Debug, Clone)]
 struct Lane {
@@ -50,7 +50,7 @@ pub(crate) trait RemoteWork: Send + Sync {
     fn status(&self) -> Option<RemoteStatus>;
     fn cancel(&self) -> Result<(), CancelRefusal>;
     /// Queues a note into the running turn; `false` when it has none.
-    fn note(&self, text: String) -> bool;
+    fn note(&self, text: String, typed: bool) -> bool;
 }
 
 /// One answer from a host about its session's work.
@@ -92,13 +92,20 @@ impl NoteQueue {
     }
 
     /// Queues `text` for the next round boundary; `false` once the turn ended.
+    #[cfg(test)]
     pub(crate) fn queue(&self, text: String) -> bool {
+        self.queue_marked(SteeringNote::untyped(text))
+    }
+
+    /// Queues a marked note for the next round boundary; `false` once the
+    /// turn ended.
+    pub(crate) fn queue_marked(&self, note: SteeringNote) -> bool {
         let mut state = self.lock();
         if state.closed {
             return false;
         }
-        state.pending.push_back(text.clone());
-        self.steering.queue_note(text);
+        state.pending.push_back(note.text.clone());
+        self.steering.queue_marked_note(note);
         true
     }
 
@@ -110,11 +117,21 @@ impl NoteQueue {
 
     /// Ends the queue and returns every note no boundary reached, oldest
     /// first. Later `queue` calls are refused.
+    #[cfg(test)]
     pub(crate) fn close(&self) -> Vec<String> {
+        self.close_marked()
+            .into_iter()
+            .map(|note| note.text)
+            .collect()
+    }
+
+    /// [`Self::close`] with each note's typed mark, for carrying it to the
+    /// turn that resumes a paused one.
+    pub(crate) fn close_marked(&self) -> Vec<SteeringNote> {
         let mut state = self.lock();
         state.closed = true;
         state.pending.clear();
-        self.steering.drain_notes()
+        self.steering.drain_marked_notes()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, NoteState> {
@@ -326,7 +343,13 @@ pub(crate) fn cancel_all() {
 /// patch apply), or the turn has just ended. Never touches a paused turn: a
 /// turn waiting for an approval or a question holds no lane, so a note can
 /// never stand in for an answer.
+#[cfg(test)]
 pub(crate) fn queue_note(session_id: &str, text: String) -> bool {
+    queue_note_marked(session_id, text, false)
+}
+
+/// [`queue_note`] with whether the user typed the note (spec 125 D9).
+pub(crate) fn queue_note_marked(session_id: &str, text: String, typed: bool) -> bool {
     let Some((notes, remote)) = lanes()
         .by_session
         .get(session_id)
@@ -335,9 +358,9 @@ pub(crate) fn queue_note(session_id: &str, text: String) -> bool {
         return false;
     };
     if let Some(remote) = remote {
-        return remote.note(text);
+        return remote.note(text, typed);
     }
-    notes.is_some_and(|notes| notes.queue(text))
+    notes.is_some_and(|notes| notes.queue_marked(SteeringNote { text, typed }))
 }
 
 /// Notes a paused turn left undelivered, kept beside the paused turns until
@@ -358,10 +381,21 @@ fn carried_notes_path(data_dir: &Path, session_id: &str) -> Option<PathBuf> {
 }
 
 /// Adds `notes` after any already carried for `session_id`.
+#[cfg(test)]
 pub(crate) fn carry_notes(
     data_dir: &Path,
     session_id: &str,
     notes: &[String],
+) -> Result<(), String> {
+    let notes: Vec<SteeringNote> = notes.iter().cloned().map(SteeringNote::untyped).collect();
+    carry_marked_notes(data_dir, session_id, &notes)
+}
+
+/// [`carry_notes`] with each note's typed mark (spec 125 D9).
+pub(crate) fn carry_marked_notes(
+    data_dir: &Path,
+    session_id: &str,
+    notes: &[SteeringNote],
 ) -> Result<(), String> {
     if notes.is_empty() {
         return Ok(());
@@ -380,7 +414,16 @@ pub(crate) fn carry_notes(
 }
 
 /// Every note carried for `session_id`, oldest first, removing them.
+#[cfg(test)]
 pub(crate) fn take_carried_notes(data_dir: &Path, session_id: &str) -> Vec<String> {
+    take_carried_marked_notes(data_dir, session_id)
+        .into_iter()
+        .map(|note| note.text)
+        .collect()
+}
+
+/// [`take_carried_notes`] with each note's typed mark.
+pub(crate) fn take_carried_marked_notes(data_dir: &Path, session_id: &str) -> Vec<SteeringNote> {
     let Some(path) = carried_notes_path(data_dir, session_id) else {
         return Vec::new();
     };
@@ -391,10 +434,19 @@ pub(crate) fn take_carried_notes(data_dir: &Path, session_id: &str) -> Vec<Strin
     notes
 }
 
-fn read_carried(path: &Path) -> Vec<String> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|body| serde_json::from_str(&body).ok())
+fn read_carried(path: &Path) -> Vec<SteeringNote> {
+    let Ok(body) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<SteeringNote>>(&body)
+        .or_else(|_| {
+            serde_json::from_str::<Vec<String>>(&body).map(|notes| {
+                notes
+                    .into_iter()
+                    .map(SteeringNote::untyped)
+                    .collect::<Vec<_>>()
+            })
+        })
         .unwrap_or_default()
 }
 
@@ -563,6 +615,25 @@ mod tests {
     }
 
     #[test]
+    fn a_marked_note_keeps_the_typed_flag_and_carried_notes_keep_it_too() {
+        let session = unique("typed-note");
+        let guard = claim(&session, "Answering a message").unwrap();
+        let notes = NoteQueue::new();
+        guard.set_notes(&notes);
+        assert!(queue_note_marked(&session, "Typed.".to_string(), true));
+        let marked = notes.steering().drain_marked_notes();
+        assert_eq!(marked.len(), 1);
+        assert!(marked[0].typed);
+        drop(guard);
+
+        let data_dir = std::env::temp_dir().join(unique("carried"));
+        let carried = vec![workspace_engine::SteeringNote::typed("Typed.")];
+        carry_marked_notes(&data_dir, &session, &carried).unwrap();
+        assert_eq!(take_carried_marked_notes(&data_dir, &session), carried);
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[test]
     fn a_note_reaches_only_a_lane_with_a_running_turn_and_never_after_it_ends() {
         let session = unique("note");
         assert!(!queue_note(&session, "idle".to_string()), "no lane");
@@ -612,7 +683,7 @@ mod tests {
             Ok(())
         }
 
-        fn note(&self, text: String) -> bool {
+        fn note(&self, text: String, _typed: bool) -> bool {
             self.notes.lock().unwrap().push(text);
             true
         }

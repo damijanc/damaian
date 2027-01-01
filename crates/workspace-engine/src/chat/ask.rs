@@ -330,12 +330,16 @@ impl ChatOrchestrator {
                 | Err(_) => {}
             }
         }
-        let user_message = self.session_store.append_message_with_images(
+        let typed = options.typed
+            && is_users_message
+            && self.session_store.worker_record(&session.id)?.is_none();
+        let user_message = self.session_store.append_message_with_images_typed(
             &session.id,
             Some(&task.id),
             "user",
             prompt,
             &options.images,
+            typed,
         )?;
         if is_direct_user_task {
             self.record_direct_prompt_protected_paths(
@@ -348,7 +352,7 @@ impl ChatOrchestrator {
         // Spec 29 §5.2: an explicit request is still a proposal. The user's own
         // sentence is the statement, so no model paraphrase or extra round trip
         // sits between what they asked and what the card will show.
-        self.propose_explicit_memory(
+        let memory_note = self.propose_explicit_memory(
             repository_root,
             &session.id,
             Some(&task.id),
@@ -483,6 +487,10 @@ impl ChatOrchestrator {
         let sent_runs = crate::chat_commands::ended_run_ids(&command_runs);
         let project_setups = self.project_setup_texts(&session.id);
         let code_note_index = self.code_note_index(repository_root, &session.id, prompt);
+        if self.working_memory_is_on() {
+            self.remember_project_key(repository_root, &session.id, &project_identity.key);
+        }
+        let working_memory_index = self.working_memory_index_for_key(&project_identity.key, prompt);
         let mut context = self.context_manager.build_context_for_turn(
             ContextRequest {
                 repository_root,
@@ -505,6 +513,7 @@ impl ChatOrchestrator {
             selected_skill.as_ref(),
             &project_setups,
             code_note_index.as_deref(),
+            working_memory_index.as_deref(),
         )?;
         // Spec 30 §5.6: the world can change between assembly and the call.
         // This drops an entry that is no longer sendable and its manifest row,
@@ -536,6 +545,10 @@ impl ChatOrchestrator {
         );
         let mut model_prompt =
             build_model_prompt_with_conversation(&context, &prompt_conversation, None);
+        if let Some(note) = &memory_note {
+            model_prompt.push_str("\n\n");
+            model_prompt.push_str(note);
+        }
         let undone = self
             .session_store
             .untold_task_changes_undone(&session.id)
@@ -553,6 +566,7 @@ impl ChatOrchestrator {
                 context.lists_subprojects(),
                 self.chat_commands,
                 self.explains_code_notes(&session.id)?,
+                self.explains_working_memory(&session.id)?,
                 offer_handoffs,
                 &self.config.shell,
             )),

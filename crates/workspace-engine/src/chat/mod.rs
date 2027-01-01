@@ -132,6 +132,8 @@ mod ask;
 mod code_memory;
 pub(crate) use code_memory::OpenCodeNoteInput;
 use code_memory::*;
+mod working_memory;
+use working_memory::*;
 mod code_memory_page;
 pub use code_memory_page::{
     CodeMemoryPage, CodeNoteChange, CodeNoteRow, DeletableCodeNotes, UnreadableCodeNote,
@@ -238,6 +240,9 @@ pub struct ChatOrchestrator {
     user_present: bool,
     /// See [`Self::disable_setup_step_for_tests`].
     setup_step: bool,
+    /// See [`Self::enable_working_memory_for_tests`]. False in the product;
+    /// the rollout constant stays off until Task 4 of spec 125.
+    working_memory_for_tests: bool,
     /// See [`Self::set_settings_files`].
     settings_files: Option<crate::config::SettingsFiles>,
 }
@@ -296,6 +301,7 @@ impl ChatOrchestrator {
             chat_commands: false,
             user_present: false,
             setup_step: true,
+            working_memory_for_tests: false,
             settings_files: None,
         }
     }
@@ -350,6 +356,13 @@ impl ChatOrchestrator {
     #[doc(hidden)]
     pub fn disable_setup_step_for_tests(&mut self) {
         self.setup_step = false;
+    }
+
+    /// Turns spec 125's working memory on for tests. The product stays off
+    /// until Task 4 flips the constant in `working_memory.rs`.
+    #[doc(hidden)]
+    pub fn enable_working_memory_for_tests(&mut self) {
+        self.working_memory_for_tests = true;
     }
 
     /// Lets the eval harness and integration tests fetch the `127.0.0.1` stub

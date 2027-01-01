@@ -266,6 +266,11 @@ impl ChatOrchestrator {
             )?
         };
         self.recheck_code_note_index_before_send(&repository_root, &pending.session.id, &mut plan);
+        self.recheck_working_memory_index_before_send(
+            &repository_root,
+            &pending.session.id,
+            &mut plan,
+        );
         let conversation = if review.summary_removed {
             let covered = review
                 .summary

@@ -240,6 +240,7 @@ fn a_plan_reminder_does_not_seed_the_next_turn() {
         kind: Some("plan_reminder".to_string()),
         thinking: None,
         images: Vec::new(),
+        typed: false,
         created_at_ms: 1,
     };
     let ordinary = ChatMessage {
@@ -251,6 +252,7 @@ fn a_plan_reminder_does_not_seed_the_next_turn() {
         kind: None,
         thinking: None,
         images: Vec::new(),
+        typed: false,
         created_at_ms: 2,
     };
 
@@ -355,6 +357,7 @@ fn conversation_message(role: &str, content: &str) -> ChatMessage {
         kind: None,
         thinking: None,
         images: Vec::new(),
+        typed: false,
         created_at_ms: 0,
     }
 }
@@ -446,6 +449,7 @@ fn a_summary_covers_only_the_messages_before_its_boundary() {
     let system = system_prompt_for_session(
         SessionMode::Code,
         &ChatTurnOptions::default(),
+        false,
         false,
         false,
         false,

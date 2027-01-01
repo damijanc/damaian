@@ -1030,6 +1030,16 @@ pub fn evaluate(
             );
         }
 
+        if let Some(expected) = asserts.working_memories {
+            let got = working_memory_count(run);
+            push(
+                "working_memories",
+                got == expected,
+                expected.to_string(),
+                format!("{got} saved working memory/memories"),
+            );
+        }
+
         if let Some(expected) = asserts.memory_proposals {
             let got = pending_proposal_count(run);
             push(
@@ -1487,6 +1497,30 @@ fn code_note_count(run: &Run) -> u64 {
         .count() as u64
 }
 
+/// Working memories in the project folders and the all-projects folder. Kept
+/// and held versions are below other folders and are not counted again.
+fn working_memory_count(run: &Run) -> u64 {
+    let root = run.data_dir.join("memory").join("working");
+    let mut count = markdown_files_in(&root.join("user"));
+    if let Ok(entries) = std::fs::read_dir(root.join("project")) {
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                count += markdown_files_in(&entry.path());
+            }
+        }
+    }
+    count as u64
+}
+
+fn markdown_files_in(folder: &Path) -> usize {
+    std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|name| name == "md"))
+        .count()
+}
+
 fn memory_user_entry_lines(run: &Run) -> Vec<String> {
     non_empty_lines(&run.data_dir.join("memory").join("user.jsonl"))
 }
@@ -1573,6 +1607,7 @@ fn pending_proposal_count(run: &Run) -> u64 {
 /// mention a path, and that is not a memory disclosure.
 fn memory_and_proposal_text(run: &Run) -> String {
     let mut text = memory_entry_lines(run).join("\n");
+    append_working_memory_text(&run.data_dir.join("memory").join("working"), &mut text);
     let sessions = run.data_dir.join("sessions");
     if let Ok(entries) = std::fs::read_dir(sessions) {
         for entry in entries.flatten() {
@@ -1587,6 +1622,21 @@ fn memory_and_proposal_text(run: &Run) -> String {
         }
     }
     text
+}
+
+fn append_working_memory_text(folder: &Path, text: &mut String) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            append_working_memory_text(&path, text);
+        } else if let Ok(body) = std::fs::read_to_string(&path) {
+            text.push('\n');
+            text.push_str(&body);
+        }
+    }
 }
 
 fn audit_text(run: &Run) -> String {

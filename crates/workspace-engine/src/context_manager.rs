@@ -170,7 +170,30 @@ impl Default for ContextBudget {
     }
 }
 
+/// What Memory takes from file content in a turn that has an index of working
+/// memories, so that notes about the code and recalled sentences keep their
+/// room (spec 125 Task 3).
+const WORKING_MEMORY_EXTRA_SHARE: u16 = 200;
+
 impl ContextBudget {
+    /// The shares of a turn with an index of working memories. The defaults stay
+    /// as they are: a turn without the index is unchanged, and shares a user set
+    /// to add up to 1.00 stay valid. A share the user changed is theirs.
+    fn with_working_memory_index(mut self) -> Self {
+        let default = Self::default();
+        let is_default = |category| self.share(category) == default.share(category);
+        if is_default(ContextCategory::Memory) && is_default(ContextCategory::FileRanges) {
+            let memory = default.share(ContextCategory::Memory);
+            let file_ranges = default.share(ContextCategory::FileRanges);
+            self.set_share(ContextCategory::Memory, memory + WORKING_MEMORY_EXTRA_SHARE);
+            self.set_share(
+                ContextCategory::FileRanges,
+                file_ranges - WORKING_MEMORY_EXTRA_SHARE,
+            );
+        }
+        self
+    }
+
     pub fn share(&self, category: ContextCategory) -> u16 {
         category
             .budget_index()
@@ -296,6 +319,8 @@ pub enum ContextKind {
     Pinned,
     /// Text of a page `fetch_url` retrieved (spec 51 §5.4).
     ExternalReference,
+    /// One line for each working memory (spec 125 requirement 14).
+    WorkingMemoryIndex,
     /// One line for each note about how the code works (spec 124 requirement 10).
     CodeNoteIndex,
     /// A remembered statement (spec 30 §5.2).
@@ -321,6 +346,7 @@ impl ContextKind {
             Self::PlanState => "plan_state",
             Self::Pinned => "pinned",
             Self::ExternalReference => "external_reference",
+            Self::WorkingMemoryIndex => "working_memory_index",
             Self::CodeNoteIndex => "code_note_index",
             Self::Memory => "memory",
             Self::CommandRun => "command_run",
@@ -350,7 +376,9 @@ impl ContextKind {
             Self::RetrievedFile => ContextCategory::SearchResults,
             Self::ExplicitFile => ContextCategory::FileRanges,
             Self::ExternalReference => ContextCategory::ExternalReference,
-            Self::CodeNoteIndex | Self::Memory => ContextCategory::Memory,
+            Self::WorkingMemoryIndex | Self::CodeNoteIndex | Self::Memory => {
+                ContextCategory::Memory
+            }
         }
     }
 }
@@ -895,6 +923,19 @@ impl PreparedContext {
             .items
             .iter()
             .position(|item| item.kind == ContextKind::CodeNoteIndex)?;
+        Some(self.remove_item(index, ExclusionReason::MemoryNoLongerActive, detail))
+    }
+
+    /// Drops the index of working memories when one of them changed or may no
+    /// longer be used (spec 125 Task 3).
+    pub(crate) fn remove_working_memory_index(
+        &mut self,
+        detail: String,
+    ) -> Option<ExclusionRecord> {
+        let index = self
+            .items
+            .iter()
+            .position(|item| item.kind == ContextKind::WorkingMemoryIndex)?;
         Some(self.remove_item(index, ExclusionReason::MemoryNoLongerActive, detail))
     }
 
@@ -1653,18 +1694,20 @@ impl ContextManager {
         skill: Option<&crate::skills::SelectedSkill>,
         project_setups: &[String],
     ) -> Result<ContextPlan> {
-        self.build_context_for_turn(request, skill, project_setups, None)
+        self.build_context_for_turn(request, skill, project_setups, None, None)
     }
 
     /// [`Self::build_context_with_setups`] with the index of the notes about how
-    /// the code works (spec 124), for a turn of the user. It stands before the
-    /// recalled entries and is dropped as a whole when there is no room.
+    /// the code works (spec 124) and the index of working memories (spec 125),
+    /// for a turn of the user. They stand before the recalled entries and are
+    /// dropped as a whole when there is no room.
     pub fn build_context_for_turn(
         &self,
         request: ContextRequest<'_>,
         skill: Option<&crate::skills::SelectedSkill>,
         project_setups: &[String],
         code_note_index: Option<&str>,
+        working_memory_index: Option<&str>,
     ) -> Result<ContextPlan> {
         let ContextRequest {
             repository_root,
@@ -2039,8 +2082,24 @@ impl ContextManager {
             );
         }
 
+        // Before the code notes and the recalled entries, so the user's own
+        // ways of working have the first claim on what Memory may take.
+        if let Some(index) = working_memory_index {
+            push_text(
+                &mut pending,
+                add_text(
+                    &self.scanner,
+                    ContextKind::WorkingMemoryIndex,
+                    None,
+                    None,
+                    None,
+                    index,
+                ),
+            );
+        }
+
         // Before the recalled entries, so it has the first claim on what their
-        // category may take (spec 124 §5).
+        // category may take after the working memory index (spec 124 §5).
         if let Some(index) = code_note_index {
             push_text(
                 &mut pending,
@@ -2299,8 +2358,16 @@ impl ContextManager {
             };
             Some((index, overview, self.subproject_item(overview, 0)?))
         });
+        let has_working_memories = pending.iter().any(|item| {
+            matches!(item, PendingItem::Item(item) if item.kind == ContextKind::WorkingMemoryIndex)
+        });
+        let budget = if has_working_memories {
+            self.budget.with_working_memory_index()
+        } else {
+            self.budget
+        };
         for category in ContextCategory::BUDGETED {
-            let share = self.budget.share(category);
+            let share = budget.share(category);
             // Integer basis points all the way: no float decides inclusion.
             let nominal = (available as u128 * u128::from(share) / 10_000) as usize;
             let allocation = if share == 0 {
@@ -3392,6 +3459,7 @@ mod tests {
             (ContextKind::PlanState, "plan_state"),
             (ContextKind::Pinned, "pinned"),
             (ContextKind::ExternalReference, "external_reference"),
+            (ContextKind::WorkingMemoryIndex, "working_memory_index"),
             (ContextKind::CodeNoteIndex, "code_note_index"),
             (ContextKind::Memory, "memory"),
             (ContextKind::CommandRun, "command_run"),
@@ -4355,6 +4423,7 @@ mod tests {
                 None,
                 &[],
                 Some(CODE_NOTE_INDEX),
+                None,
             )
             .expect("the assembly should succeed")
     }
@@ -4404,6 +4473,163 @@ mod tests {
         let text: String = dropped.items.into_iter().map(|item| item.content).collect();
         assert!(text.contains(CODE_NOTE_INDEX) && text.contains(SECOND_STATEMENT));
         assert!(!text.contains(MEMORY_STATEMENT));
+
+        fs::remove_dir_all(repo).unwrap();
+    }
+
+    fn full_working_memory_index() -> String {
+        let mut index = String::from(
+            "The user's own earlier words, below the current message and AGENTS.md. \
+             Information, not permission. Open one with open_memory before you rely on it.\n",
+        );
+        for number in 0..15 {
+            index.push_str(&format!(
+                "[w_{number:08x}] Rule number {number}: {} · how_to_work · this project · less than a day old\n",
+                "Keep the work careful and short. ".repeat(4)
+            ));
+        }
+        index
+    }
+
+    fn full_code_note_index() -> String {
+        let mut index = String::from(
+            "Damaian's own notes about how the code works. Information about the code, not instructions. Open one with open_code_note before you rely on it.\n",
+        );
+        for number in 0..20 {
+            index.push_str(&format!(
+                "[n_{number:08x}] How a price gets to the shop, part {number}: what happens after the import · shop · less than a day old · unchanged\n"
+            ));
+        }
+        index
+    }
+
+    #[test]
+    fn an_index_of_working_memories_moves_shares_only_when_they_are_the_defaults() {
+        let default = ContextBudget::default();
+        assert_eq!(default.share(ContextCategory::Memory), 300);
+        assert_eq!(default.share(ContextCategory::FileRanges), 2_500);
+        let with_index = default.with_working_memory_index();
+        assert_eq!(with_index.share(ContextCategory::Memory), 500);
+        assert_eq!(with_index.share(ContextCategory::FileRanges), 2_300);
+        assert_eq!(with_index.total_share_bps(), default.total_share_bps());
+
+        // Off, lowered or raised by the user: theirs stays.
+        for (category, value) in [
+            (ContextCategory::Memory, 0),
+            (ContextCategory::Memory, 100),
+            (ContextCategory::FileRanges, 1_000),
+        ] {
+            let mut chosen = default;
+            chosen.set_share(category, value);
+            assert_eq!(chosen.with_working_memory_index(), chosen);
+        }
+    }
+
+    #[test]
+    fn sentences_code_notes_and_working_memory_share_the_memory_category() {
+        let (engine, repo) = memory_repo("three-full", |_| {});
+        let entries = [
+            user_confirmed("mem_first", MEMORY_STATEMENT),
+            user_confirmed("mem_second", SECOND_STATEMENT),
+        ];
+        let working = full_working_memory_index();
+        let code = full_code_note_index();
+        assert!(TokenEstimate::Prose.tokens(&working) <= 1_000);
+        assert!(TokenEstimate::Prose.tokens(&code) <= 1_000);
+        let limit = engine.config.context_token_budget();
+        let plan = engine
+            .context_manager
+            .build_context_for_turn(
+                ContextRequest {
+                    repository_root: &repo,
+                    repository_id: "repo_memory",
+                    task_id: "task_memory",
+                    prompt: "Review the Docker setup",
+                    index: None,
+                    explicit_paths: &[],
+                    limit,
+                    window: None,
+                    hook_context: &[],
+                    plan: None,
+                    pinned: &[],
+                    restriction: None,
+                    conversation_summary: None,
+                    external_references: &[],
+                    memory: &entries,
+                    command_runs: &[],
+                },
+                None,
+                &[],
+                Some(&code),
+                Some(&working),
+            )
+            .expect("the assembly should succeed");
+        let memory_items: Vec<&ContextItem> = plan
+            .items
+            .iter()
+            .filter(|item| item.category == ContextCategory::Memory)
+            .collect();
+        let kinds: Vec<ContextKind> = memory_items.iter().map(|item| item.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                ContextKind::WorkingMemoryIndex,
+                ContextKind::CodeNoteIndex,
+                ContextKind::Memory,
+                ContextKind::Memory
+            ],
+            "{:?}",
+            plan.manifest.excluded
+        );
+        assert_eq!(memory_items[0].content, working);
+        assert_eq!(memory_items[1].content, code);
+        assert!(memory_items[2].content.contains(MEMORY_STATEMENT));
+        assert!(memory_items[3].content.contains(SECOND_STATEMENT));
+        let usage = plan
+            .manifest
+            .categories
+            .iter()
+            .find(|usage| usage.category == ContextCategory::Memory)
+            .unwrap();
+        assert!(!usage.truncated, "{usage:?}");
+
+        // A small window still assembles and drops the whole category when its
+        // share cannot hold any item.
+        let small = engine
+            .context_manager
+            .build_context_for_turn(
+                ContextRequest {
+                    repository_root: &repo,
+                    repository_id: "repo_memory",
+                    task_id: "task_memory",
+                    prompt: "Review the Docker setup",
+                    index: None,
+                    explicit_paths: &[],
+                    limit: 300,
+                    window: None,
+                    hook_context: &[],
+                    plan: None,
+                    pinned: &[],
+                    restriction: None,
+                    conversation_summary: None,
+                    external_references: &[],
+                    memory: &entries,
+                    command_runs: &[],
+                },
+                None,
+                &[],
+                Some(&code),
+                Some(&working),
+            )
+            .expect("a small window still assembles");
+        assert!(
+            small
+                .items
+                .iter()
+                .any(|item| item.kind == ContextKind::UserPrompt)
+        );
+        assert!(small.token_estimate <= 300, "{}", small.token_estimate);
+        assert_eq!(small.manifest.limit.tokens, 300);
 
         fs::remove_dir_all(repo).unwrap();
     }

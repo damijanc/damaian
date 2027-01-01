@@ -10,12 +10,16 @@ pub(super) const SUBPROJECTS_PARAGRAPH: &str = "The opened folder holds several 
 /// `system_prompt` itself never changes, which is how each being off stays
 /// byte-for-byte off (spec 57 requirement 1, spec 122 requirement 2, spec 123
 /// requirement 13, spec 124 requirement 25).
+// One flag per optional paragraph keeps each caller's boolean in the order it
+// reads, as spec 124's notes flag did before this one (spec 125).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn system_prompt_for_session(
     mode: SessionMode,
     options: &ChatTurnOptions,
     lists_subprojects: bool,
     can_run_commands: bool,
     explains_code_notes: bool,
+    explains_working_memory: bool,
     offer_handoffs: bool,
     shell: &str,
 ) -> String {
@@ -42,6 +46,10 @@ pub(super) fn system_prompt_for_session(
     if explains_code_notes {
         prompt.push_str("\n\n");
         prompt.push_str(CODE_MEMORY_PARAGRAPH);
+    }
+    if explains_working_memory {
+        prompt.push_str("\n\n");
+        prompt.push_str(WORKING_MEMORY_PARAGRAPH);
     }
     if offer_handoffs {
         format!("{prompt}\n\n{WORKTREE_TASK_PARAGRAPH}\n\n{WORKER_HANDOFF_PARAGRAPH}")

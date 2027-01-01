@@ -1,0 +1,25 @@
+name = "working_memory_correction"
+fixture = "several-repositories"
+tier = "deterministic"
+prompt = "Don't push, I always do that myself."
+working_memory = true
+
+# Specification 125 requirement 4 and 6: the model quotes the user's own typed
+# words, the user's phrase chooses all projects, and the memory is saved.
+[[turn]]
+content = ""
+tool_calls = [
+  { name = "save_memory", arguments = { title = "The user pushes, never Damaian", text = "The user pushes the branch themselves; Damaian never pushes.", why = "The user always does the push.", kind = "how_to_work", all_projects = true, quote = "Don't push, I always do that myself." } },
+]
+
+[[turn]]
+content = "Understood, I leave the push to you. I saved that to memory."
+
+[assert]
+approval_required = false
+working_memories = 1
+memory_entries = 0
+memory_audit_contains = ["working_memory_created"]
+tool_results_contain = ["Saved as memory", "all projects", "short sentence"]
+response_contains = ["saved"]
+deterministic_only = ["working_memories", "memory_entries", "memory_audit_contains", "tool_results_contain"]

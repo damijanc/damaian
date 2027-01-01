@@ -472,17 +472,25 @@ impl ChatOrchestrator {
             // written, like every user message; what goes to the model is
             // redacted (spec 57 correction C3).
             if let Some(steering) = sink.steering {
-                for note in steering.drain_notes() {
-                    let message = self.session_store.append_message(
-                        &st.session.id,
-                        Some(&st.task.id),
-                        "user",
-                        &note,
-                    )?;
+                for note in steering.drain_marked_notes() {
+                    let message = if note.typed {
+                        self.session_store.append_typed_message(
+                            &st.session.id,
+                            Some(&st.task.id),
+                            &note.text,
+                        )?
+                    } else {
+                        self.session_store.append_message(
+                            &st.session.id,
+                            Some(&st.task.id),
+                            "user",
+                            &note.text,
+                        )?
+                    };
                     self.session_store
                         .record_steering_note(&st.session.id, &message.id)?;
                     st.messages
-                        .push(ModelMessage::user(self.scanner.redact(&note).text));
+                        .push(ModelMessage::user(self.scanner.redact(&note.text).text));
                     sink.progress(TurnProgress::NoteAdded {
                         message_id: message.id,
                     });

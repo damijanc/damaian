@@ -577,6 +577,44 @@ fn repository_config_cannot_enable_mcp_or_widen_the_server_allowlist() {
     fixture.cleanup();
 }
 
+/// Spec 125 D12: like spec 124's key, both working-memory keys can only be
+/// turned off by a repository.
+#[test]
+fn repository_config_can_only_turn_working_memory_off() {
+    for key in [
+        "working_memory_enabled",
+        "working_memory_all_projects_enabled",
+    ] {
+        let off = fixture("working-memory-off", "", &format!("{key}=false\n"));
+        let config = off.load();
+        if key == "working_memory_enabled" {
+            assert!(!config.working_memory_enabled);
+            assert!(config.working_memory_all_projects_enabled);
+        } else {
+            assert!(config.working_memory_enabled);
+            assert!(!config.working_memory_all_projects_enabled);
+        }
+        off.cleanup();
+
+        let on = fixture(
+            "working-memory-on",
+            &format!("{key}=false\n"),
+            &format!("{key}=true\n"),
+        );
+        let (config, report) = on.load_reporting();
+        if key == "working_memory_enabled" {
+            assert!(!config.working_memory_enabled, "the user value must stand");
+        } else {
+            assert!(
+                !config.working_memory_all_projects_enabled,
+                "the user value must stand"
+            );
+        }
+        assert_eq!(report.rejected_key_names(), vec![key]);
+        on.cleanup();
+    }
+}
+
 /// Spec 124 requirement 25.
 #[test]
 fn repository_config_can_only_turn_code_memory_off() {

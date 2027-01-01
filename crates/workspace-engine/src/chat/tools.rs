@@ -177,6 +177,11 @@ pub(crate) enum ToolAction {
     SaveCodeNote(SaveCodeNoteInput),
     /// Opens a note, or searches all of them.
     OpenCodeNote(OpenCodeNoteInput),
+    /// Saves or updates what the user decided, corrected or explained (spec
+    /// 125). It needs no approval, since it changes nothing in the project.
+    SaveMemory(SaveMemoryInput),
+    /// Opens one of the user's working memories, or searches them.
+    OpenMemory(OpenMemoryInput),
     /// Proposes how one part of the project is installed, started and checked
     /// (spec 122). It authorises nothing: each command keeps its approval.
     ProposeSetup(ProposeSetupInput),
@@ -282,6 +287,7 @@ pub(crate) fn action_effect(action: &ToolAction) -> ActionEffect {
         // write, so a crash leaves the old or the new file. Opening one stores
         // when it was checked, so it is no plain read either.
         ToolAction::SaveCodeNote(_) | ToolAction::OpenCodeNote(_) => ActionEffect::Notes,
+        ToolAction::SaveMemory(_) | ToolAction::OpenMemory(_) => ActionEffect::Notes,
         // Both write the session log only.
         ToolAction::ProposeSetup(_) | ToolAction::SelectTests(_) => ActionEffect::Notes,
         // A search reads the local inventory and calls no tool, so it is
@@ -409,6 +415,8 @@ pub(super) fn tool_event_payload(
         ToolAction::ProposeMemory { .. } => ("propose_memory", Vec::new()),
         ToolAction::SaveCodeNote(_) => ("save_code_note", Vec::new()),
         ToolAction::OpenCodeNote(_) => ("open_code_note", Vec::new()),
+        ToolAction::SaveMemory(_) => ("save_memory", Vec::new()),
+        ToolAction::OpenMemory(_) => ("open_memory", Vec::new()),
         ToolAction::ProposeSetup(_) => ("propose_setup", Vec::new()),
         ToolAction::SelectTests(_) => ("select_tests", Vec::new()),
         ToolAction::ProposePullRequest(_) => ("propose_pull_request", Vec::new()),
@@ -558,6 +566,8 @@ fn tool_action_marker_unscoped(
         // Empty for the same reason: every text is the model's.
         ToolAction::SaveCodeNote(_) => ("save_code_note", String::new(), side_effecting),
         ToolAction::OpenCodeNote(_) => ("open_code_note", String::new(), side_effecting),
+        ToolAction::SaveMemory(_) => ("save_memory", String::new(), side_effecting),
+        ToolAction::OpenMemory(_) => ("open_memory", String::new(), side_effecting),
         ToolAction::ProposeSetup(_) => ("propose_setup", String::new(), side_effecting),
         ToolAction::SelectTests(_) => ("select_tests", String::new(), side_effecting),
         // The title is model-authored and not yet redacted when the marker is
@@ -692,6 +702,8 @@ pub(super) fn tool_action_label(action: &ToolAction) -> String {
         ToolAction::ProposeMemory { .. } => "Suggesting a memory".to_string(),
         ToolAction::SaveCodeNote(_) => "Saving to memory".to_string(),
         ToolAction::OpenCodeNote(_) => "Reading from memory".to_string(),
+        ToolAction::SaveMemory(_) => "Saving to memory".to_string(),
+        ToolAction::OpenMemory(_) => "Reading from memory".to_string(),
         ToolAction::ProposeSetup(_) => "Working out how the project is checked".to_string(),
         ToolAction::SelectTests(_) => "Choosing the tests to run".to_string(),
         ToolAction::ProposePullRequest(_) => "Preparing a pull request".to_string(),

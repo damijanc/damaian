@@ -640,8 +640,17 @@ impl ChatOrchestrator {
             if self.may_save_code_notes(&session.id).unwrap_or(false) {
                 tools.push(save_code_note_tool_definition());
             }
+            // Spec 125: allowed in every mode, so only the switch, the session
+            // and the rollout constant decide. A log that cannot be read offers
+            // no saving; the handler refuses for the same reasons.
+            if self.may_save_working_memories(&session.id).unwrap_or(false) {
+                tools.push(save_memory_tool_definition());
+            }
             if self.has_code_notes(repository_root, &session.id) {
                 tools.push(open_code_note_tool_definition());
+            }
+            if self.has_working_memories(repository_root, &session.id) {
+                tools.push(open_memory_tool_definition());
             }
             // Spec 122: only where a setup can run some of the tests. Setups are
             // proposed in their own step, never here.

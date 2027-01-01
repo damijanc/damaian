@@ -997,6 +997,7 @@ mod tests {
             kind: None,
             thinking: None,
             images: Vec::new(),
+            typed: false,
             created_at_ms: 1,
         };
         let approvals = (0..MAX_APPROVAL_ITEMS + 5)
@@ -1047,6 +1048,7 @@ mod tests {
                     kind: None,
                     thinking: None,
                     images: Vec::new(),
+                    typed: false,
                     created_at_ms: 1,
                 },
             ),
@@ -1061,6 +1063,7 @@ mod tests {
                     kind: None,
                     thinking: None,
                     images: Vec::new(),
+                    typed: false,
                     created_at_ms: 2,
                 },
             ),
@@ -1075,6 +1078,7 @@ mod tests {
                     kind: None,
                     thinking: None,
                     images: Vec::new(),
+                    typed: false,
                     created_at_ms: 3,
                 },
             ),

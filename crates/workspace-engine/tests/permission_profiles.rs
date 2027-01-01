@@ -698,6 +698,20 @@ fn weakening_cases() -> Vec<WeakeningCase> {
             "code_memory_enabled=true\n",
             Reported("code_memory_enabled"),
         ),
+        // Spec 125 D12: both working-memory keys are restrict-only, so a
+        // repository or profile can turn each off and never on.
+        case(
+            "working_memory_enabled",
+            "working_memory_enabled=false\n",
+            "working_memory_enabled=true\n",
+            Reported("working_memory_enabled"),
+        ),
+        case(
+            "working_memory_all_projects_enabled",
+            "working_memory_all_projects_enabled=false\n",
+            "working_memory_all_projects_enabled=true\n",
+            Reported("working_memory_all_projects_enabled"),
+        ),
         // Spec 109 D9: a check the user did not configure would make Damaian
         // run a command of the clone's choosing at every task's end, so a
         // repository may only narrow the user's list.

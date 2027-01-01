@@ -343,6 +343,9 @@ pub fn run(scenario: &Scenario) -> Result<Run> {
     config.model_providers.push(provider);
     let scanner = SecretScanner::new(config.secret_patterns.clone());
     let mut engine = WorkspaceEngine::new(config);
+    if scenario.working_memory {
+        engine.chat_orchestrator.enable_working_memory_for_tests();
+    }
     no_real_gh(&mut engine);
     // The stub page server binds 127.0.0.1. This is the harness's own
     // allowance, not something a scenario can configure: the scenario only
@@ -781,6 +784,9 @@ pub fn run_live(scenario: &Scenario) -> Result<Run> {
     let scanner = SecretScanner::new(config.secret_patterns.clone());
     let mut adapter = config.openai_compatible_adapter(transport);
     let mut engine = WorkspaceEngine::new(config);
+    if scenario.working_memory {
+        engine.chat_orchestrator.enable_working_memory_for_tests();
+    }
     no_real_gh(&mut engine);
     // Same allowance as the deterministic tier: a scenario's `[[stub_page]]`
     // is served on loopback, and no scenario config can grant it.
@@ -1126,11 +1132,13 @@ fn base_config(materialized: &Materialized) -> Config {
 /// neither the question route nor a synchronous user (spec 104), so the tool is
 /// absent and the prompt tells the model to stop on material ambiguity.
 fn turn_options(scenario: &Scenario) -> ChatTurnOptions {
-    if !scenario.answers.is_empty() || scenario.user_present {
+    let mut options = if !scenario.answers.is_empty() || scenario.user_present {
         ChatTurnOptions::interactive()
     } else {
         ChatTurnOptions::default()
-    }
+    };
+    options.typed = scenario.working_memory;
+    options
 }
 
 /// Applies the config a scenario declares for itself, at user scope — the

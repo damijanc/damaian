@@ -816,6 +816,8 @@ mod conversation_compaction_tests;
 /// and no route that takes a statement.
 #[cfg(test)]
 mod memory_route_tests;
+#[cfg(test)]
+mod working_memory_turn_tests;
 
 /// The routes of what a task changed: the list, the review and **Undo**
 /// (spec 128 Task 4).

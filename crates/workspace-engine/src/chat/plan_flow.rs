@@ -962,6 +962,8 @@ pub(super) fn action_awaits_plan_review(
         | ToolAction::ProposeMemory { .. }
         | ToolAction::SaveCodeNote(_)
         | ToolAction::OpenCodeNote(_)
+        | ToolAction::SaveMemory(_)
+        | ToolAction::OpenMemory(_)
         | ToolAction::ProposeSetup(_)
         | ToolAction::SelectTests(_)
         // Prepares local records and ends on its own card; the push and the

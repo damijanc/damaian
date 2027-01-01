@@ -89,10 +89,12 @@ pub mod tree_walk;
 pub mod validation;
 pub mod vector_index;
 pub mod verification;
+mod versioned_record;
 pub mod visible_text;
 pub mod web_diagnostics;
 pub mod within_turn_compaction;
 pub mod worker_progress;
+pub mod working_memory;
 pub mod workspace_engine;
 pub mod worktree;
 pub mod worktree_access;
@@ -374,7 +376,10 @@ pub use session::{
     TaskUsage, TurnNotes, TurnNotice, USER_ORIGIN, WorkerRecord, WorkerReturn,
     validate_plan_approval,
 };
-pub use session::{CodeNoteEvent, CodeNoteEventKind, CodeNoteFile, SetupQuestion};
+pub use session::{
+    CodeNoteEvent, CodeNoteEventKind, CodeNoteFile, SetupQuestion, WorkingMemoryEvent,
+    WorkingMemoryEventKind,
+};
 pub use setup_checks::{
     CheckScope, KnownDuration, OfferedCheck, SetupCheck, SetupPartSelection, SetupSelection,
     plan_setup_checks,
@@ -398,7 +403,7 @@ pub use stagnation::{
     RepairStall, RepairStallReason, detect_repair_stall, proposed_patch_digest, repair_state_entry,
     task_diff_digest,
 };
-pub use steering::TurnSteering;
+pub use steering::{SteeringNote, TurnSteering};
 pub use symbol_index::{
     CachedRelationSet, HEURISTIC_HEDGE, MERGE_LINE_TOLERANCE, MatchQuality, Provenance, Relation,
     RelationKind, RelationTarget, RenderedSymbols, SYMBOL_INDEX_SCHEMA_VERSION, Symbol, SymbolFile,
@@ -468,5 +473,13 @@ pub use within_turn_compaction::{
     WITHIN_TURN_MANIFEST_VERSION, WithinTurnCompaction, WithinTurnCompactionInvalidInput,
     WithinTurnCompactionOutcome, WithinTurnCompactionRefusal, WithinTurnCompactionRequest,
     compact_within_turn,
+};
+pub use working_memory::{
+    NewWorkingMemory, SeenWorkingMemory, StoredWorkingMemory, WORKING_MEMORIES_PER_SCOPE,
+    WORKING_MEMORY_HOW_TO_APPLY_MAX_CHARS, WORKING_MEMORY_KEPT_VERSIONS,
+    WORKING_MEMORY_REASON_MAX_CHARS, WORKING_MEMORY_TEXT_MAX_CHARS, WORKING_MEMORY_TITLE_MAX_CHARS,
+    WorkingMemory, WorkingMemoryError, WorkingMemoryFieldLimit, WorkingMemoryKind,
+    WorkingMemoryRefusal, WorkingMemoryResult, WorkingMemoryScope, WorkingMemoryStore,
+    WorkingMemoryTexts, grants_permission,
 };
 pub use workspace_engine::WorkspaceEngine;

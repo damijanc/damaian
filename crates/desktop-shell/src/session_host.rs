@@ -296,7 +296,8 @@ fn serve_host_connection(stream: UnixStream, token: &str, shutdown: &ShutdownSig
                 Some(Value::String(text)) if text.len() <= crate::worker::MAX_NOTE_BYTES => text,
                 _ => return,
             };
-            json!({"ok": crate::lanes::queue_note(&session, text)})
+            let typed = fields.remove("typed") == Some(Value::Bool(true));
+            json!({"ok": crate::lanes::queue_note_marked(&session, text, typed)})
         }
         // Spec 33 Task 7: this session's MCP health, and the manual retry's
         // first half, for the shell's `/api/mcp-health` and `/api/mcp-test`.

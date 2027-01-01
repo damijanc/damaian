@@ -6,6 +6,7 @@
 //! hands a turn one; every other host passes `None` and runs the turn exactly
 //! as before.
 
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
@@ -17,10 +18,35 @@ use crate::cancel::CancelToken;
 /// must cost at most this long rather than hang the turn.
 const RECHECK: Duration = Duration::from_millis(100);
 
+/// One queued note, with whether the user typed it (spec 125 D9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteeringNote {
+    pub text: String,
+    #[serde(default)]
+    pub typed: bool,
+}
+
+impl SteeringNote {
+    pub fn untyped(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            typed: false,
+        }
+    }
+
+    pub fn typed(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            typed: true,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct State {
     paused: bool,
-    notes: VecDeque<String>,
+    notes: VecDeque<SteeringNote>,
 }
 
 /// Shared between the turn and whatever controls it from another thread.
@@ -46,7 +72,15 @@ impl TurnSteering {
     }
 
     pub fn queue_note(&self, text: String) {
-        self.lock().notes.push_back(text);
+        self.queue_marked_note(SteeringNote::untyped(text));
+    }
+
+    pub fn queue_typed_note(&self, text: String) {
+        self.queue_marked_note(SteeringNote::typed(text));
+    }
+
+    pub fn queue_marked_note(&self, note: SteeringNote) {
+        self.lock().notes.push_back(note);
     }
 
     pub fn is_paused(&self) -> bool {
@@ -55,6 +89,14 @@ impl TurnSteering {
 
     /// Every queued note, oldest first, leaving the queue empty.
     pub fn drain_notes(&self) -> Vec<String> {
+        self.drain_marked_notes()
+            .into_iter()
+            .map(|note| note.text)
+            .collect()
+    }
+
+    /// Every queued note with its mark, oldest first, leaving the queue empty.
+    pub fn drain_marked_notes(&self) -> Vec<SteeringNote> {
         self.lock().notes.drain(..).collect()
     }
 
@@ -143,6 +185,17 @@ mod tests {
 
         assert!(waiter.join().unwrap());
         assert!(!steering.is_paused());
+    }
+
+    #[test]
+    fn a_typed_note_keeps_its_mark_across_the_queue() {
+        let steering = TurnSteering::new();
+        steering.queue_note("a".to_string());
+        steering.queue_typed_note("b".to_string());
+        assert_eq!(
+            steering.drain_marked_notes(),
+            vec![SteeringNote::untyped("a"), SteeringNote::typed("b")]
+        );
     }
 
     #[test]

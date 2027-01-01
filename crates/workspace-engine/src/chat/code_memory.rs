@@ -490,10 +490,10 @@ pub(super) fn files(steps: &[NoteStep]) -> Vec<NoteFile<'_>> {
     files
 }
 
-/// How well a note answers a search. A word in the title counts twice.
-fn search_score(note: &CodeNote, terms: &[String]) -> usize {
-    let title = note.title.to_lowercase();
-    let text = format!("{title}\n{}", text_of(note).to_lowercase());
+/// How well a text answers a search. A word in the title counts twice.
+pub(super) fn search_score_text(title: &str, text: &str, terms: &[String]) -> usize {
+    let title = title.to_lowercase();
+    let text = format!("{title}\n{}", text.to_lowercase());
     terms
         .iter()
         // "prices" also finds "price".
@@ -502,9 +502,14 @@ fn search_score(note: &CodeNote, terms: &[String]) -> usize {
         .sum()
 }
 
+/// How well a note answers a search. A word in the title counts twice.
+fn search_score(note: &CodeNote, terms: &[String]) -> usize {
+    search_score_text(&note.title, &text_of(note), terms)
+}
+
 /// The words that a request and a note are compared by. A path also counts by its
 /// parts, and "prices" is the same word as "price".
-fn words(text: &str) -> HashSet<String> {
+pub(super) fn words(text: &str) -> HashSet<String> {
     let parts = text.replace(['/', '.', '_', '-'], " ");
     scoring_terms(&format!("{text} {parts}"))
         .into_iter()
@@ -530,7 +535,7 @@ fn text_of(note: &CodeNote) -> String {
 }
 
 /// At most `max` characters in one line. A text edited by hand has no limit.
-fn cut(text: &str, max: usize) -> String {
+pub(super) fn cut(text: &str, max: usize) -> String {
     let text = one_line(text);
     if text.chars().count() <= max {
         return text;
@@ -576,14 +581,19 @@ fn render_index(
     Some(index)
 }
 
-/// How long ago a note was last checked.
-pub(super) fn age(note: &CodeNote, now_ms: u128) -> String {
+/// How long ago a date was.
+pub(super) fn age_of(timestamp_ms: u128, now_ms: u128) -> String {
     const DAY_MS: u128 = 24 * 60 * 60 * 1000;
-    match now_ms.saturating_sub(note.checked_at_ms) / DAY_MS {
+    match now_ms.saturating_sub(timestamp_ms) / DAY_MS {
         0 => "less than a day old".to_string(),
         1 => "1 day old".to_string(),
         days => format!("{days} days old"),
     }
+}
+
+/// How long ago a note was last checked.
+pub(super) fn age(note: &CodeNote, now_ms: u128) -> String {
+    age_of(note.checked_at_ms, now_ms)
 }
 
 fn index_line(note: &CodeNote, open: &OpenRepositories, now_ms: u128, deadline: Instant) -> String {

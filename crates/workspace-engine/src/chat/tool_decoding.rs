@@ -154,6 +154,12 @@ pub(super) fn tool_action_from_call(call: &ToolCall) -> Result<Option<ToolAction
         "open_code_note" => OpenCodeNoteInput::from_json(&call.arguments_json)
             .map(|input| Some(ToolAction::OpenCodeNote(input)))
             .map_err(ClientError::InvalidInput),
+        "save_memory" => SaveMemoryInput::from_json(&call.arguments_json)
+            .map(|input| Some(ToolAction::SaveMemory(input)))
+            .map_err(ClientError::InvalidInput),
+        "open_memory" => OpenMemoryInput::from_json(&call.arguments_json)
+            .map(|input| Some(ToolAction::OpenMemory(input)))
+            .map_err(ClientError::InvalidInput),
         "propose_setup" => ProposeSetupInput::from_json(&call.arguments_json)
             .map(|input| Some(ToolAction::ProposeSetup(input)))
             .map_err(ClientError::InvalidInput),

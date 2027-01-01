@@ -7,7 +7,31 @@ impl ChatOrchestrator {
     /// not fail the turn; it is also shown to the user, because a request that
     /// looks ignored is indistinguishable from one Damaian silently dropped
     /// (spec 29 §5.5).
+    ///
+    /// Returns what the model has to know when the request was handled as a
+    /// working memory (spec 125), and `None` for a proposal.
     pub(super) fn propose_explicit_memory(
+        &self,
+        root: &Path,
+        session_id: &str,
+        task_id: Option<&str>,
+        message_id: &str,
+        prompt: &str,
+    ) -> Result<Option<String>> {
+        // Spec 125 D14: while working memories are on, a typed "Remember
+        // that …" saves directly through the same checks. With the switch
+        // off, for a worker, or from a message nobody typed, the old proposal
+        // path below stays exactly as it was.
+        let note =
+            self.save_explicit_working_memory(root, session_id, task_id, message_id, prompt)?;
+        if note.is_some() {
+            return Ok(note);
+        }
+        self.propose_explicit_sentence(root, session_id, task_id, message_id, prompt)?;
+        Ok(None)
+    }
+
+    fn propose_explicit_sentence(
         &self,
         root: &Path,
         session_id: &str,

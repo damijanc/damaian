@@ -833,6 +833,11 @@ pub struct ChatTurnOptions {
     /// without images byte-identical.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageRef>,
+    /// The user typed this turn's prompt (spec 125 D9). Absent for a message
+    /// from a card, a button, an engine continuation or a worker, and in every
+    /// pending turn written before this field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub typed: bool,
     /// The progress digest at the start of the current run of rounds (spec 107
     /// D3). An approval resumes the turn with its rounds, so the comparison
     /// they are judged by has to come along: started anew, a turn approved

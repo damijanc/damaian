@@ -318,9 +318,10 @@ impl RemoteWork for RemoteHost {
         }
     }
 
-    fn note(&self, text: String) -> bool {
+    fn note(&self, text: String, typed: bool) -> bool {
         let mut arguments = Map::new();
         arguments.insert("text".to_string(), Value::from(text));
+        arguments.insert("typed".to_string(), Value::from(typed));
         self.ask("note", arguments)
             .is_some_and(|answer| answer["ok"] == true)
     }

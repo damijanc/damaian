@@ -234,8 +234,8 @@ where
     let notes = lanes::NoteQueue::new();
     let data_dir = effective_data_dir().ok();
     if let (Some(session_id), Some(data_dir)) = (lanes::current_session(), data_dir.as_deref()) {
-        for note in lanes::take_carried_notes(data_dir, &session_id) {
-            notes.queue(note);
+        for note in lanes::take_carried_marked_notes(data_dir, &session_id) {
+            notes.queue_marked(note);
         }
     }
     let worker_notes = std::sync::Arc::clone(&notes);
@@ -244,7 +244,7 @@ where
         // turn's Stop through the thread's scoped token.
         let outcome = worker_cancel
             .scope(|| lanes::with_turn_notes(&worker_notes, || turn(&worker_cancel, &sender)));
-        let left = worker_notes.close();
+        let left = worker_notes.close_marked();
         let returned = settle_left_notes(&outcome, left, data_dir.as_deref());
         if !returned.is_empty() {
             let _ = sender.send(TurnEvent::NotesReturned(returned));
@@ -286,20 +286,20 @@ where
 /// returned rather than lost.
 fn settle_left_notes(
     outcome: &Result<ChatTurnResult, String>,
-    left: Vec<String>,
+    left: Vec<workspace_engine::SteeringNote>,
     data_dir: Option<&Path>,
 ) -> Vec<String> {
     if left.is_empty() {
-        return left;
+        return Vec::new();
     }
     match (outcome, data_dir) {
         (Ok(result), Some(data_dir)) if turn_is_paused(result) => {
-            match lanes::carry_notes(data_dir, &result.session.id, &left) {
+            match lanes::carry_marked_notes(data_dir, &result.session.id, &left) {
                 Ok(()) => Vec::new(),
-                Err(_) => left,
+                Err(_) => left.into_iter().map(|note| note.text).collect(),
             }
         }
-        _ => left,
+        _ => left.into_iter().map(|note| note.text).collect(),
     }
 }
 

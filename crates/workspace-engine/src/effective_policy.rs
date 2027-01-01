@@ -190,6 +190,8 @@ pub fn rule_label(key: &str) -> Option<String> {
         "enable_worker_sessions" => "Worker sessions",
         "skills_enabled" => "Skills",
         "code_memory_enabled" => "Memory of how your code works",
+        "working_memory_enabled" => "Memory of how you work",
+        "working_memory_all_projects_enabled" => "Remember how you work across projects",
         "agent_max_tool_rounds" => "Tool rounds per turn",
         "agent_max_exploration_rounds" => "Read-only rounds per turn",
         "worker_preplan_exploration_rounds" => "Worker pre-plan exploration rounds",

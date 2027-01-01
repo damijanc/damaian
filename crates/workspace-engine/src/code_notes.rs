@@ -21,12 +21,18 @@ use crate::hash::{create_id, now_millis, repository_id_for_root, sha256, sha256_
 use crate::memory::{ProjectIdentity, is_ignored_in_repository, is_instruction_shaped};
 use crate::repository_map::RepositoryMap;
 use crate::secret_scanner::SecretScanner;
-use crate::shared_file::{CrossProcessLock, write_replacing};
+pub use crate::versioned_record::UndoOutcome;
+pub(crate) use crate::versioned_record::one_line;
+use crate::versioned_record::{
+    Document, FILE_SCHEMA, FolderError, KEPT_VERSIONS, Loaded, VersionedFile, VersionedFolder,
+    VersionedRecord, escape_lines, held_file, parse_document, render_document, tidy_lines,
+    unescape_line, version_file,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Instant, SystemTime};
@@ -42,7 +48,7 @@ pub const NOTE_MAX_OPEN_QUESTIONS: usize = 5;
 pub const NOTE_PLACE_MAX_LINES: usize = 40;
 pub const NOTES_PER_REPOSITORY: usize = 200;
 /// How many previous versions of a note are kept for Undo.
-pub const NOTE_KEPT_VERSIONS: usize = 5;
+pub const NOTE_KEPT_VERSIONS: usize = KEPT_VERSIONS;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeNote {
@@ -184,13 +190,6 @@ pub enum StoredNote {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UndoOutcome {
-    Restored { version: u32 },
-    Removed,
-    ChangedSince,
-}
-
 impl NoteRefusal {
     /// The reason in the audit log.
     pub fn code(&self) -> &'static str {
@@ -260,6 +259,17 @@ impl From<ClientError> for NoteError {
     }
 }
 
+impl From<FolderError> for NoteError {
+    fn from(error: FolderError) -> Self {
+        match error {
+            FolderError::Link(message) | FolderError::Io(message) => Self::Io(message),
+            FolderError::Unreadable { file, reason } => Self::Unreadable { file, reason },
+            FolderError::NotFound => Self::NotFound,
+            FolderError::NothingToUndo => Self::NothingToUndo,
+        }
+    }
+}
+
 /// The notes of all projects, one text file each, below `memory/notes/`.
 ///
 /// Every change holds one lock for the whole folder, because the limit for a
@@ -267,30 +277,31 @@ impl From<ClientError> for NoteError {
 /// whole. Every text that leaves the store is redacted.
 #[derive(Debug, Clone)]
 pub struct CodeNoteStore {
-    data_dir: PathBuf,
+    folder: VersionedFolder<NoteFile>,
     scanner: SecretScanner,
     audit: AuditLog,
 }
 
 impl CodeNoteStore {
     pub fn new(data_dir: impl AsRef<Path>, scanner: SecretScanner, audit: AuditLog) -> Self {
+        let root = data_dir.as_ref().join("memory").join("notes");
         Self {
-            data_dir: data_dir.as_ref().to_path_buf(),
+            folder: VersionedFolder::new(root),
             scanner,
             audit,
         }
     }
 
     pub fn notes_dir(&self) -> PathBuf {
-        self.data_dir.join("memory").join("notes")
+        self.folder.root().to_path_buf()
     }
 
     /// Every note, by file name. A held version that cannot be read is an entry
     /// of its own, since its note still can.
     pub fn list(&self) -> NoteResult<Vec<StoredNote>> {
-        self.refuse_linked_root()?;
+        self.folder.refuse_linked_root()?;
         let mut notes = Vec::new();
-        for file in self.note_files()? {
+        for file in self.folder.markdown_files()? {
             let id = file.trim_end_matches(".md");
             let stored = if is_note_id(id) {
                 self.get(id)?
@@ -299,7 +310,7 @@ impl CodeNoteStore {
             };
             notes.extend(stored);
             if is_note_id(id)
-                && let Loaded::Broken(reason) = self.load(&held_file(id), id)
+                && let Loaded::Broken(reason) = self.folder.load_unit(&held_file(id), id)
             {
                 notes.push(self.unreadable(&held_file(id), &reason));
             }
@@ -309,25 +320,25 @@ impl CodeNoteStore {
 
     /// The ids of the notes, without reading one.
     pub fn ids(&self) -> NoteResult<Vec<String>> {
-        self.refuse_linked_root()?;
-        let files = self.note_files()?;
+        self.folder.refuse_linked_root()?;
+        let files = self.folder.markdown_files()?;
         let ids = files.iter().map(|file| file.trim_end_matches(".md"));
         Ok(ids.filter(|id| is_note_id(id)).map(String::from).collect())
     }
 
     /// `None` when there is no such note.
     pub fn get(&self, id: &str) -> NoteResult<Option<StoredNote>> {
-        self.refuse_linked_root()?;
+        self.folder.refuse_linked_root()?;
         if !is_note_id(id) {
             return Ok(None);
         }
-        Ok(match self.load(&note_file(id), id) {
+        Ok(match self.folder.load_primary(&note_file(id), id) {
             Loaded::Missing => None,
             Loaded::Broken(reason) => Some(self.unreadable(&note_file(id), &reason)),
-            Loaded::Note(file) => Some(StoredNote::Readable {
+            Loaded::File(file) => Some(StoredNote::Readable {
                 edited_by_user: file.edited_by_user(),
-                held: match self.load(&held_file(id), id) {
-                    Loaded::Note(held) => Some(self.redacted(held.note)),
+                held: match self.folder.load_unit(&held_file(id), id) {
+                    Loaded::File(held) => Some(self.redacted(held.note)),
                     Loaded::Missing | Loaded::Broken(_) => None,
                 },
                 note: self.redacted(file.note),
@@ -337,14 +348,15 @@ impl CodeNoteStore {
 
     pub fn create(&self, new: NewNote) -> NoteResult<CodeNote> {
         let new = self.screen(None, new)?;
-        let _lock = self.lock()?;
+        let _lock = self.folder.lock()?;
         self.refuse_full_repository(None, &new)?;
         let mut id = new_note_id();
-        while fs::symlink_metadata(self.path(&note_file(&id))).is_ok() {
+        while fs::symlink_metadata(self.folder.path(&note_file(&id))).is_ok() {
             id = new_note_id();
         }
         let note = into_note(new, id, 1, now_millis());
-        self.write(&note_file(&note.id), &render_file(&note, 1))?;
+        self.folder
+            .write(&note_file(&note.id), &note.render_file(1))?;
         self.record("code_note_created", &note)?;
         Ok(self.redacted(note))
     }
@@ -369,7 +381,7 @@ impl CodeNoteStore {
         new: NewNote,
         also_edited: bool,
     ) -> NoteResult<CodeNote> {
-        let _lock = self.lock()?;
+        let _lock = self.folder.lock()?;
         let current = self.current(id)?;
         if current.note.version != expected_version {
             return Err(NoteError::Conflict {
@@ -389,7 +401,7 @@ impl CodeNoteStore {
     /// Damaian's last version, which is what makes the note count as the user's
     /// (D14), and a version that waits beside it goes on waiting.
     pub fn edit(&self, id: &str, seen: &SeenNote, texts: NoteTexts) -> NoteResult<CodeNote> {
-        let _lock = self.lock()?;
+        let _lock = self.folder.lock()?;
         let current = self.current(id)?;
         self.expect_seen(&current, seen)?;
         if texts.steps.len() != current.note.steps.len() {
@@ -404,21 +416,16 @@ impl CodeNoteStore {
             step.hands_on = hands_on;
         }
         let new = self.screen(Some(id), new)?;
-        let held = match self.load(&held_file(id), id) {
-            Loaded::Note(held) => held.note.version,
+        let held = match self.folder.load_unit(&held_file(id), id) {
+            Loaded::File(held) => held.note.version,
             Loaded::Missing | Loaded::Broken(_) => 0,
         };
         let version = current.next_version().max(held.saturating_add(1));
         let mut note = into_note(new, id.to_string(), version, current.note.created_at_ms);
         note.checked_at_ms = current.note.checked_at_ms;
-        let body = render_body(
-            &note.title,
-            &note.summary,
-            &note.steps,
-            &note.open_questions,
-        );
-        let content = render_parts(&note, version, &current.body_hash, &format!("\n{body}"));
-        self.write_after(&current, &note, &content)?;
+        let body = note.render_body();
+        let content = note.render_parts(version, &current.body_hash, &format!("\n{body}"));
+        self.folder.write_after(&current, &note, &content)?;
         self.record("code_note_edited", &note)?;
         Ok(self.redacted(note))
     }
@@ -427,63 +434,45 @@ impl CodeNoteStore {
     /// never had another one is removed. A note that the user edited since is
     /// [`UndoOutcome::ChangedSince`], because no version holds that edit.
     pub fn undo(&self, id: &str, expected_version: u32) -> NoteResult<UndoOutcome> {
-        let _lock = self.lock()?;
+        let _lock = self.folder.lock()?;
         let current = self.current(id)?;
-        if current.note.version != expected_version || current.edited_by_user() {
-            return Ok(UndoOutcome::ChangedSince);
-        }
-        let Some(previous) = self.kept_versions(&current.note)?.pop() else {
-            if current.note.version > 1 {
-                return Err(NoteError::NothingToUndo);
+        let done = self.folder.undo(&current, expected_version)?;
+        match done.outcome {
+            UndoOutcome::ChangedSince => Ok(UndoOutcome::ChangedSince),
+            outcome @ (UndoOutcome::Restored { .. } | UndoOutcome::Removed) => {
+                self.record("code_note_undone", &done.record)?;
+                Ok(outcome)
             }
-            self.remove(id)?;
-            self.record("code_note_undone", &current.note)?;
-            return Ok(UndoOutcome::Removed);
-        };
-        let file = version_file(id, previous);
-        let restored = self.expect_note(&file, id)?;
-        // The number of the version taken back stays used.
-        let content = render_parts(
-            &restored.note,
-            current.last_version,
-            &restored.body_hash,
-            &restored.body,
-        );
-        self.write(&note_file(id), &content)?;
-        fs::remove_file(self.path(&file))?;
-        self.record("code_note_undone", &restored.note)?;
-        Ok(UndoOutcome::Restored {
-            version: restored.note.version,
-        })
+        }
     }
 
     /// Removes a note, its versions and the held one, if it still is what the
     /// user saw.
     pub fn delete(&self, id: &str, seen: &SeenNote) -> NoteResult<()> {
-        let _lock = self.lock()?;
+        let _lock = self.folder.lock()?;
         let current = self.current(id)?;
         self.expect_seen(&current, seen)?;
-        self.remove(id)?;
+        self.folder.remove_record(&current.note)?;
         self.record("code_note_deleted", &current.note)
     }
 
     /// Keeps Damaian's newer version beside a note that the user edited. It
     /// replaces one held earlier.
     pub fn hold(&self, id: &str, new: NewNote) -> NoteResult<CodeNote> {
-        let _lock = self.lock()?;
+        let _lock = self.folder.lock()?;
         let current = self.current(id)?;
         if !current.edited_by_user() {
             return Err(NoteError::NotEditedByUser);
         }
         let held_file = held_file(id);
-        if let Loaded::Broken(reason) = self.load(&held_file, id) {
+        if let Loaded::Broken(reason) = self.folder.load_unit(&held_file, id) {
             return Err(self.unreadable_error(&held_file, &reason));
         }
         let new = self.screen(Some(id), new)?;
         self.refuse_full_repository(Some(&current.note), &new)?;
         let version = current.next_version();
         let held = into_note(new, id.to_string(), version, current.note.created_at_ms);
-        self.write(&held_file, &render_file(&held, version))?;
+        self.folder.write(&held_file, &held.render_file(version))?;
         self.record("code_note_held", &held)?;
         Ok(self.redacted(held))
     }
@@ -496,20 +485,20 @@ impl CodeNoteStore {
         seen_held: &SeenNote,
         use_new: bool,
     ) -> NoteResult<CodeNote> {
-        let _lock = self.lock()?;
+        let _lock = self.folder.lock()?;
         let current = self.current(id)?;
         let held_file = held_file(id);
-        if matches!(self.load(&held_file, id), Loaded::Missing) {
+        if matches!(self.folder.load_unit(&held_file, id), Loaded::Missing) {
             return Err(NoteError::NothingHeld);
         }
-        let held = self.expect_note(&held_file, id)?;
+        let held = self.expect_unit(&held_file, id)?;
         self.expect_seen(&held, seen_held)?;
         let note = if use_new {
             // Screened again, because the held file could be edited by hand too.
             let new = self.screen(Some(id), from_note(held.note))?;
             self.write_next(&current, new)?
         } else {
-            fs::remove_file(self.path(&held_file))?;
+            fs::remove_file(self.folder.path(&held_file))?;
             current.note
         };
         self.record("code_note_held_resolved", &note)?;
@@ -525,7 +514,7 @@ impl CodeNoteStore {
         expected_version: u32,
         check: &NoteCheck,
     ) -> NoteResult<CodeNote> {
-        let _lock = self.lock()?;
+        let _lock = self.folder.lock()?;
         let current = self.current(id)?;
         let steps = current.note.steps.len();
         if current.note.version != expected_version || check.steps.iter().any(|step| *step >= steps)
@@ -548,14 +537,15 @@ impl CodeNoteStore {
         }
         if !check.protections.is_empty() {
             let mut others: Vec<String> = self
-                .kept_versions(&note)?
+                .folder
+                .kept_versions(&note.id, note.version)?
                 .into_iter()
                 .map(|version| version_file(id, version))
                 .collect();
             others.push(held_file(id));
             for file in others {
                 // One that cannot be read is left as it is, and is never used.
-                if let Loaded::Note(other) = self.load(&file, id) {
+                if let Loaded::File(other) = self.folder.load_unit(&file, id) {
                     let mut updated = other.note.clone();
                     if set_protection(&mut updated, &check.protections) {
                         self.write_head(&file, &other, &updated)?;
@@ -572,8 +562,8 @@ impl CodeNoteStore {
 
     /// Writes `note` with the body that `stored` has, so an edit stays an edit.
     fn write_head(&self, file: &str, stored: &NoteFile, note: &CodeNote) -> NoteResult<()> {
-        let content = render_parts(note, stored.last_version, &stored.body_hash, &stored.body);
-        self.write(file, &content)
+        let content = note.render_parts(stored.last_version, &stored.body_hash, &stored.body);
+        Ok(self.folder.write(file, &content)?)
     }
 
     /// A caller saw the redacted texts, so these are compared.
@@ -592,27 +582,9 @@ impl CodeNoteStore {
         let id = current.note.id.clone();
         let version = current.next_version();
         let note = into_note(new, id, version, current.note.created_at_ms);
-        self.write_after(current, &note, &render_file(&note, version))?;
-        let held_file = held_file(&note.id);
-        if matches!(self.load(&held_file, &note.id), Loaded::Note(_)) {
-            fs::remove_file(self.path(&held_file))?;
-        }
+        self.folder
+            .write_next(current, &note, &note.render_file(version))?;
         Ok(note)
-    }
-
-    /// Writes `content`, which is `note`, after `current`, which joins the kept
-    /// versions. The copy is written first, so a crash in between loses nothing.
-    fn write_after(&self, current: &NoteFile, note: &CodeNote, content: &str) -> NoteResult<()> {
-        self.write(
-            &version_file(&note.id, current.note.version),
-            &current.content,
-        )?;
-        self.write(&note_file(&note.id), content)?;
-        let kept = self.kept_versions(note)?;
-        for old in &kept[..kept.len().saturating_sub(NOTE_KEPT_VERSIONS)] {
-            fs::remove_file(self.path(&version_file(&note.id, *old)))?;
-        }
-        Ok(())
     }
 
     /// Checks every text and returns the note as it will be stored.
@@ -640,12 +612,12 @@ impl CodeNoteStore {
             return Ok(());
         }
         let mut counts = vec![0; added.len()];
-        for file in self.note_files()? {
+        for file in self.folder.markdown_files()? {
             let id = file.trim_end_matches(".md");
             if !is_note_id(id) || current.is_some_and(|note| note.id == id) {
                 continue;
             }
-            if let Loaded::Note(other) = self.load(&file, id) {
+            if let Loaded::File(other) = self.folder.load_primary(&file, id) {
                 for (count, repository) in counts.iter_mut().zip(&added) {
                     *count += usize::from(is_in(&other.note.steps, repository));
                 }
@@ -719,83 +691,13 @@ impl CodeNoteStore {
         }
     }
 
-    // Files. Each is named by its path below the notes folder.
-
-    fn path(&self, file: &str) -> PathBuf {
-        self.notes_dir().join(file)
-    }
-
-    fn refuse_linked_root(&self) -> NoteResult<()> {
-        if is_link(&self.notes_dir()) {
-            return Err(NoteError::Io(format!(
-                "{} is a link, which Damaian does not follow.",
-                self.notes_dir().display()
-            )));
-        }
-        Ok(())
-    }
-
-    /// Whether a folder between the notes folder and `file` is a link.
-    fn is_behind_link(&self, file: &str) -> bool {
-        let root = self.notes_dir();
-        self.path(file)
-            .ancestors()
-            .skip(1)
-            .take_while(|folder| *folder != root)
-            .any(is_link)
-    }
-
-    fn lock(&self) -> NoteResult<CrossProcessLock> {
-        self.refuse_linked_root()?;
-        let root = self.notes_dir();
-        fs::create_dir_all(&root)?;
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
-        let lock = root.join(".lock");
-        if is_link(&lock) {
-            return Err(NoteError::Io(format!("{} is a link.", lock.display())));
-        }
-        Ok(CrossProcessLock::acquire(&lock)?)
-    }
-
-    /// The `.md` files directly in the notes folder, sorted.
-    fn note_files(&self) -> NoteResult<Vec<String>> {
-        let entries = match fs::read_dir(self.notes_dir()) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error.into()),
-        };
-        let mut files = Vec::new();
-        for entry in entries {
-            let name = entry?.file_name().to_string_lossy().to_string();
-            if name.ends_with(".md") && !name.starts_with('.') {
-                files.push(name);
+    fn expect_unit(&self, file: &str, id: &str) -> NoteResult<NoteFile> {
+        match self.folder.expect_unit(file, id) {
+            Ok(file) => Ok(file),
+            Err(FolderError::Unreadable { file, reason }) => {
+                Err(self.unreadable_error(&file, &reason))
             }
-        }
-        files.sort();
-        Ok(files)
-    }
-
-    fn load(&self, file: &str, id: &str) -> Loaded {
-        if self.is_behind_link(file) {
-            return Loaded::Broken("its folder is a link".to_string());
-        }
-        let content = match read_text(&self.path(file)) {
-            Ok(Some(content)) => content,
-            Ok(None) => return Loaded::Missing,
-            Err(reason) => return Loaded::Broken(reason.to_string()),
-        };
-        match parse_file(content) {
-            Ok(note) if note.note.id == id => Loaded::Note(Box::new(note)),
-            Ok(_) => Loaded::Broken("its name and its id differ".to_string()),
-            Err(reason) => Loaded::Broken(reason.to_string()),
-        }
-    }
-
-    fn expect_note(&self, file: &str, id: &str) -> NoteResult<NoteFile> {
-        match self.load(file, id) {
-            Loaded::Note(note) => Ok(*note),
-            Loaded::Missing => Err(NoteError::NotFound),
-            Loaded::Broken(reason) => Err(self.unreadable_error(file, &reason)),
+            Err(error) => Err(error.into()),
         }
     }
 
@@ -803,79 +705,18 @@ impl CodeNoteStore {
         if !is_note_id(id) {
             return Err(NoteError::NotFound);
         }
-        self.expect_note(&note_file(id), id)
-    }
-
-    /// The numbers of the kept versions before this one, oldest first.
-    fn kept_versions(&self, note: &CodeNote) -> NoteResult<Vec<u32>> {
-        let folder = format!("versions/{}", note.id);
-        // Asked about a file in it, so the folder itself is looked at too.
-        if self.is_behind_link(&version_file(&note.id, 1)) {
-            return Err(self.unreadable_error(&folder, "it is behind a link"));
+        match self.folder.expect_primary(&note_file(id), id) {
+            Ok(file) => Ok(file),
+            Err(FolderError::Unreadable { file, reason }) => {
+                Err(self.unreadable_error(&file, &reason))
+            }
+            Err(error) => Err(error.into()),
         }
-        let entries = match fs::read_dir(self.path(&folder)) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error.into()),
-        };
-        let mut versions = Vec::new();
-        for entry in entries {
-            let name = entry?.file_name().to_string_lossy().to_string();
-            versions.extend(
-                name.strip_suffix(".md")
-                    .and_then(|number| number.parse::<u32>().ok())
-                    .filter(|number| *number < note.version),
-            );
-        }
-        versions.sort_unstable();
-        Ok(versions)
-    }
-
-    /// `write_replacing` follows a link, so one is refused before.
-    fn write(&self, file: &str, content: &str) -> NoteResult<()> {
-        let path = self.path(file);
-        if self.is_behind_link(file) || is_link(&path) {
-            return Err(self.unreadable_error(file, "it is a link"));
-        }
-        Ok(write_replacing(&path, content.as_bytes())?)
-    }
-
-    /// The note itself goes last, so a crash leaves nothing without its note. A
-    /// linked folder is left alone, because its files are not the store's.
-    fn remove(&self, id: &str) -> NoteResult<()> {
-        let held_file = held_file(id);
-        if !self.is_behind_link(&held_file) {
-            ignore_missing(fs::remove_file(self.path(&held_file)))?;
-        }
-        let versions = format!("versions/{id}");
-        if !self.is_behind_link(&versions) {
-            ignore_missing(fs::remove_dir_all(self.path(&versions)))?;
-        }
-        ignore_missing(fs::remove_file(self.path(&note_file(id))))
     }
 }
 
 fn note_file(id: &str) -> String {
     format!("{id}.md")
-}
-
-fn held_file(id: &str) -> String {
-    format!("held/{id}.md")
-}
-
-fn version_file(id: &str, version: u32) -> String {
-    format!("versions/{id}/{version}.md")
-}
-
-fn is_link(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
-}
-
-fn ignore_missing(result: std::io::Result<()>) -> NoteResult<()> {
-    match result {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
-        _ => Ok(()),
-    }
 }
 
 /// Short, since the model and the user see it.
@@ -1059,36 +900,10 @@ fn holds_instruction(text: &str) -> bool {
     })
 }
 
-pub(crate) fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn tidy_lines(text: &str) -> String {
-    text.replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .split('\n')
-        .map(str::trim_end)
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim()
-        .to_string()
-}
-
 // The file
 
-const FILE_SCHEMA: u64 = 1;
-/// Many times what the limits allow, so an edit by hand has room.
-const FILE_MAX_BYTES: u64 = 1024 * 1024;
-const FENCE: &str = "---";
 const HANDS_ON: &str = "Hands on:";
 const OPEN_QUESTIONS: &str = "Open questions";
-
-enum Loaded {
-    Missing,
-    /// The reason, which quotes nothing from the file.
-    Broken(String),
-    Note(Box<NoteFile>),
-}
 
 /// A note with what its file holds beside it.
 struct NoteFile {
@@ -1101,13 +916,58 @@ struct NoteFile {
     content: String,
 }
 
-impl NoteFile {
-    fn edited_by_user(&self) -> bool {
-        body_hash(&self.note) != self.body_hash
+impl VersionedRecord for CodeNote {
+    fn id(&self) -> &str {
+        &self.id
     }
 
-    fn next_version(&self) -> u32 {
-        self.last_version.max(self.note.version).saturating_add(1)
+    fn version(&self) -> u32 {
+        self.version
+    }
+
+    fn render_body(&self) -> String {
+        render_body(
+            &self.title,
+            &self.summary,
+            &self.steps,
+            &self.open_questions,
+        )
+    }
+
+    fn render_parts(&self, last_version: u32, body_hash: &str, body: &str) -> String {
+        render_parts(self, last_version, body_hash, body)
+    }
+
+    fn record_file(&self) -> String {
+        note_file(&self.id)
+    }
+}
+
+impl VersionedFile for NoteFile {
+    type Record = CodeNote;
+
+    fn parse(content: String) -> std::result::Result<Self, &'static str> {
+        parse_file(content)
+    }
+
+    fn record(&self) -> &CodeNote {
+        &self.note
+    }
+
+    fn last_version(&self) -> u32 {
+        self.last_version
+    }
+
+    fn stored_body_hash(&self) -> &str {
+        &self.body_hash
+    }
+
+    fn stored_body(&self) -> &str {
+        &self.body
+    }
+
+    fn content(&self) -> &str {
+        &self.content
     }
 }
 
@@ -1150,38 +1010,6 @@ struct HeadLines {
     protected: bool,
 }
 
-/// `None` when there is no file. A link is not followed, and nothing that is not
-/// a plain file is read.
-fn read_text(path: &Path) -> std::result::Result<Option<String>, &'static str> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path);
-    let file = match file {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Err("it is a link"),
-        Err(_) => return Err("it cannot be opened"),
-    };
-    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
-        return Err("it is not a file");
-    }
-    let mut bytes = Vec::new();
-    if file
-        .take(FILE_MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .is_err()
-    {
-        return Err("it cannot be read");
-    }
-    if bytes.len() as u64 > FILE_MAX_BYTES {
-        return Err("it is too large");
-    }
-    String::from_utf8(bytes)
-        .map(Some)
-        .map_err(|_| "it is not text")
-}
-
 fn body_hash(note: &CodeNote) -> String {
     sha256(render_body(
         &note.title,
@@ -1189,16 +1017,6 @@ fn body_hash(note: &CodeNote) -> String {
         &note.steps,
         &note.open_questions,
     ))
-}
-
-fn render_file(note: &CodeNote, last_version: u32) -> String {
-    let body = render_body(
-        &note.title,
-        &note.summary,
-        &note.steps,
-        &note.open_questions,
-    );
-    render_parts(note, last_version, &sha256(&body), &format!("\n{body}"))
 }
 
 fn render_parts(note: &CodeNote, last_version: u32, body_hash: &str, body: &str) -> String {
@@ -1240,20 +1058,21 @@ fn render_parts(note: &CodeNote, last_version: u32, body_hash: &str, body: &str)
             }
         })
         .collect();
-    let head = serde_json::to_string_pretty(&Head {
-        schema: FILE_SCHEMA,
-        id: note.id.clone(),
-        version: note.version,
-        last_version,
-        created_at_ms: note.created_at_ms,
-        checked_at_ms: note.checked_at_ms,
-        branch: note.branch.clone(),
-        repositories,
-        places,
-        body_hash: body_hash.to_string(),
-    })
-    .expect("a head has only texts, numbers and lists");
-    format!("{FENCE}\n{head}\n{FENCE}\n{body}")
+    render_document(
+        &Head {
+            schema: FILE_SCHEMA,
+            id: note.id.clone(),
+            version: note.version,
+            last_version,
+            created_at_ms: note.created_at_ms,
+            checked_at_ms: note.checked_at_ms,
+            branch: note.branch.clone(),
+            repositories,
+            places,
+            body_hash: body_hash.to_string(),
+        },
+        body,
+    )
 }
 
 fn render_body(
@@ -1262,9 +1081,13 @@ fn render_body(
     steps: &[NoteStep],
     open_questions: &[String],
 ) -> String {
-    let mut body = format!("# {title}\n\n{}\n", escape(summary));
+    let mut body = format!("# {title}\n\n{}\n", escape_lines(summary, needs_escape));
     for (index, step) in steps.iter().enumerate() {
-        body.push_str(&format!("\n## {}\n\n{}\n", index + 1, escape(&step.text)));
+        body.push_str(&format!(
+            "\n## {}\n\n{}\n",
+            index + 1,
+            escape_lines(&step.text, needs_escape)
+        ));
         if let Some(hands_on) = &step.hands_on {
             body.push_str(&format!("\n{HANDS_ON} {hands_on}\n"));
         }
@@ -1283,41 +1106,15 @@ fn needs_escape(line: &str) -> bool {
     line.starts_with(['#', '\\']) || line.starts_with(HANDS_ON)
 }
 
-fn escape(text: &str) -> String {
-    text.split('\n')
-        .map(|line| {
-            if needs_escape(line) {
-                format!("\\{line}")
-            } else {
-                line.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn unescape(line: &str) -> &str {
-    line.strip_prefix('\\')
-        .filter(|rest| needs_escape(rest))
-        .unwrap_or(line)
-}
-
 fn parse_file(content: String) -> std::result::Result<NoteFile, &'static str> {
     const HEAD: &str = "its head cannot be read";
-    // An editor may change the line ends or add a byte order mark.
-    let content = content.trim_start_matches('\u{feff}').replace("\r\n", "\n");
-    let (head, body) = content
-        .strip_prefix("---\n")
-        .and_then(|rest| rest.split_once("\n---\n"))
-        .ok_or(HEAD)?;
-    let head: serde_json::Value = serde_json::from_str(head).map_err(|_| HEAD)?;
-    match head.get("schema").and_then(serde_json::Value::as_u64) {
-        Some(FILE_SCHEMA) => {}
-        Some(_) => return Err("another version of Damaian wrote it"),
-        None => return Err(HEAD),
-    }
+    let Document {
+        content,
+        head,
+        body,
+    } = parse_document(content)?;
     let head: Head = serde_json::from_value(head).map_err(|_| HEAD)?;
-    let texts = parse_body(body)?;
+    let texts = parse_body(&body)?;
     if texts.steps.len() != head.places.len() {
         return Err("its steps do not match its head");
     }
@@ -1360,7 +1157,7 @@ fn parse_file(content: String) -> std::result::Result<NoteFile, &'static str> {
         },
         last_version: head.last_version,
         body_hash: head.body_hash,
-        body: body.to_string(),
+        body,
         content,
     })
 }
@@ -1435,7 +1232,10 @@ fn parse_body(body: &str) -> std::result::Result<BodyTexts, &'static str> {
 }
 
 fn join_text(lines: Vec<&str>) -> String {
-    let lines: Vec<&str> = lines.into_iter().map(unescape).collect();
+    let lines: Vec<&str> = lines
+        .into_iter()
+        .map(|line| unescape_line(line, needs_escape))
+        .collect();
     lines.join("\n").trim().to_string()
 }
 

@@ -2940,6 +2940,7 @@ impl ChatOrchestrator {
                         context.lists_subprojects(),
                         self.chat_commands,
                         self.explains_code_notes(&session.id)?,
+                        self.explains_working_memory(&session.id)?,
                         offer_handoffs,
                         &self.config.shell,
                     )),

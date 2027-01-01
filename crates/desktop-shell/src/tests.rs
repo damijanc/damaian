@@ -476,6 +476,7 @@ fn the_reminder_is_a_tagged_system_line_in_a_reloaded_session() {
         kind: Some("plan_reminder".to_string()),
         thinking: None,
         images: Vec::new(),
+        typed: false,
         created_at_ms: 5,
     };
     let json = message_json(1, &tagged, None);
@@ -490,6 +491,7 @@ fn the_reminder_is_a_tagged_system_line_in_a_reloaded_session() {
         kind: None,
         thinking: None,
         images: Vec::new(),
+        typed: false,
         created_at_ms: 6,
     };
     let json = message_json(2, &ordinary, None);
@@ -513,6 +515,7 @@ fn a_reloaded_message_carries_its_thinking() {
             truncated: false,
         }),
         images: Vec::new(),
+        typed: false,
         created_at_ms: 7,
     };
 

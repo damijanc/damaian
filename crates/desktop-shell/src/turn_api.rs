@@ -1514,11 +1514,11 @@ pub(crate) fn run_chat_request_with(
     // request (spec 61 §5.7), not by the client: the original request may have
     // scrolled out of what the client can see, and only `task.user_prompt` still
     // holds it verbatim.
-    let prompt = match form
+    let ask_again_task_id = form
         .get("ask_again_task_id")
         .map(String::as_str)
-        .filter(|value| !value.is_empty())
-    {
+        .filter(|value| !value.is_empty());
+    let prompt = match ask_again_task_id {
         Some(task_id) => {
             let session = session_id.ok_or_else(|| {
                 "ask_again_task_id requires the session the stopped task belongs to".to_string()
@@ -1530,6 +1530,10 @@ pub(crate) fn run_chat_request_with(
         }
         None => required_form(form, "prompt")?,
     };
+    // Spec 125 D9: the composer marks a message as typed. Ask again wraps the
+    // old text in a new prompt, so it is not the user's unchanged words.
+    let typed =
+        ask_again_task_id.is_none() && form.get("typed").is_some_and(|value| value == "true");
     let context_files = form
         .get("context_files")
         .map(|value| validate_context_files(&engine, &repo, value))
@@ -1564,6 +1568,7 @@ pub(crate) fn run_chat_request_with(
     let turn_options = ChatTurnOptions {
         images,
         skill: requested_skill(form),
+        typed,
         ..ChatTurnOptions::interactive()
     };
     // Spec 115 requirement 7: a turn Damaian starts itself (a stale patch's
