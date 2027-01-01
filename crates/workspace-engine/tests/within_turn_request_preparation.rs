@@ -2075,12 +2075,18 @@ fn a_long_budgeted_worker_at_the_default_message_limit_keeps_the_open_step_resul
 
     // (d) Pinning is not unboundedness: early unpinned completed rounds are
     // still cut by the message window.
-    let message_limit = engine.config.agent_max_turn_messages;
+    // Beside the bound stay four pinned pairs: the approval note, the failed
+    // command, the newest read and the reminder about the open steps.
+    let limit = engine.config.agent_max_turn_messages + 4 * 2;
+    let shape: Vec<&str> = final_request
+        .messages
+        .iter()
+        .map(|message| message.role.as_str())
+        .collect();
     assert!(
-        final_request.messages.len() <= message_limit + 2,
-        "the request grew past the count bound plus the pinned blocks: {} > {}",
-        final_request.messages.len(),
-        message_limit + 2
+        shape.len() <= limit,
+        "the request grew past the count bound plus the pinned blocks: {} > {limit}: {shape:?}",
+        shape.len(),
     );
     assert!(
         tool_message(final_request, "read_00").is_none(),
@@ -2481,4 +2487,132 @@ fn an_unpinned_completed_command_round_is_elided_by_compaction() {
         })
         .expect("the live request must send the command result as a manifest");
     assert_request_pairing(reduced_request, "with a compacted command result");
+}
+
+/// A planned worker that read `CHANGED` files its own patches had touched, and
+/// then some small notes. Reads of changed files are pinned, so the pins alone
+/// are more than either bound.
+fn worker_with_many_pinned_reads(
+    repo_name: &str,
+    context_window: Option<u32>,
+) -> (WorkspaceEngine, MockModelAdapter, ChatTurnResult) {
+    const CHANGED: usize = 30;
+    const NOTES: usize = 12;
+    let repo = temp_repo(repo_name);
+    for index in 0..CHANGED {
+        let body = format!("CHANGED {index} {}\n", "filler ".repeat(12)).repeat(60);
+        fs::write(repo.join(format!("changed_{index}.txt")), body).unwrap();
+    }
+    for index in 0..NOTES {
+        fs::write(
+            repo.join(format!("note_{index}.txt")),
+            format!("NOTE {index}\n"),
+        )
+        .unwrap();
+    }
+    let engine = default_limit_engine(&repo.join(".damaian"), context_window);
+    let session = worker_session(&engine, &repo);
+
+    let mut calls = vec![
+        vec![tool_call(
+            "plan",
+            "propose_plan",
+            r#"{"steps":[{"title":"Inspect the files"},{"title":"Report the result"}]}"#,
+        )],
+        vec![tool_call(
+            "deferred",
+            "propose_patch",
+            r#"{"summary":"Add a file","files":[{"path":"never.txt","content":"never\n"}]}"#,
+        )],
+    ];
+    for (name, count) in [("changed", CHANGED), ("note", NOTES)] {
+        for index in 0..count {
+            let id = format!("{name}_{index}");
+            calls.push(vec![read_call(&id, &format!("{id}.txt"))]);
+        }
+    }
+    calls.push(Vec::new());
+    let mut adapter = MockModelAdapter::new_sequence_with_tool_calls(
+        calls.iter().map(|_| "Going on.".to_string()).collect(),
+        calls,
+    );
+    let (paused, _) = run_turn_for_session(
+        &engine,
+        &repo,
+        Some(&session.id),
+        "Inspect the files.",
+        &mut adapter,
+    );
+    let paused = paused.expect("the worker should pause on its plan review");
+    let files = (0..CHANGED)
+        .map(|index| PatchedFile {
+            path: format!("changed_{index}.txt"),
+            applied_hash: "hash".to_string(),
+        })
+        .collect();
+    engine
+        .session_store
+        .append_step_evidence(
+            &session.id,
+            &paused.task.id,
+            Evidence::PatchApplied {
+                marker_id: "marker".to_string(),
+                files,
+            },
+        )
+        .unwrap();
+    let proposal = paused.plan_proposal.expect("the plan is reviewed");
+    let budget = proposal.budget_review.as_ref().unwrap().budget;
+    let finished = approve_plan_with_budget(&engine, &proposal, Some(&budget), &mut adapter);
+    (engine, adapter, finished)
+}
+
+/// The newest notes read before the last request, in full.
+fn assert_newest_reads_in_view(adapter: &MockModelAdapter) {
+    let last = adapter.requests.last().unwrap();
+    assert_request_pairing(last, "with more pins than the bound");
+    for index in 4..12 {
+        let result = tool_message(last, &format!("note_{index}"))
+            .unwrap_or_else(|| panic!("note_{index} is gone from the request"));
+        assert!(
+            result.content.contains(&format!("NOTE {index}")),
+            "{}",
+            result.content
+        );
+    }
+}
+
+/// Pinned rounds used up the whole count bound, so every other round was
+/// dropped, the one before the last included. The model forgot what it had just
+/// done and repeated it without an end (a real task on 2027-01-01).
+#[test]
+fn the_newest_rounds_stay_when_the_pins_alone_exceed_the_count_bound() {
+    let (_engine, adapter, _) = worker_with_many_pinned_reads("newest-count", None);
+    assert_newest_reads_in_view(&adapter);
+    // What the bound is for: old rounds that nothing pins still go.
+    let last = adapter.requests.last().unwrap();
+    assert!(tool_message(last, "changed_0").is_some());
+}
+
+/// With a known window, old reads of changed files become short records before
+/// any round is dropped.
+#[test]
+fn old_reads_of_changed_files_are_shortened_before_a_round_is_dropped() {
+    let (_engine, adapter, finished) = worker_with_many_pinned_reads("newest-window", Some(40_000));
+    assert!(
+        finished.task_control.terminal_outcome.is_none(),
+        "{:?}",
+        finished.task_control.terminal_outcome
+    );
+    assert_newest_reads_in_view(&adapter);
+    let last = adapter.requests.last().unwrap();
+    for index in 0..30 {
+        assert!(
+            tool_message(last, &format!("changed_{index}")).is_some(),
+            "the round of changed_{index} was dropped"
+        );
+    }
+    assert!(is_manifest(
+        &tool_message(last, "changed_0").unwrap().content
+    ));
 }

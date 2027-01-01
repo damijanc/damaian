@@ -514,19 +514,27 @@ pub(super) fn bounded_messages_preserving_safety(
 
     let mut dropped = vec![false; messages.len()];
     let budget = max_messages.saturating_sub(3);
-    let mut kept_tail = messages.len().saturating_sub(head_len);
+    // Only what may be dropped counts against the bound. Counting the protected
+    // rounds too let a long task's pins use up all of it, and then every other
+    // round went, the newest included.
+    let mut kept_tail = 0;
+    let mut index = head_len;
+    while index < messages.len() {
+        let end = round_end(messages, index);
+        if !(index..end).any(|position| protected[position]) {
+            kept_tail += end - index;
+        }
+        index = end;
+    }
     if messages.len() > max_messages {
-        let mut index = head_len;
+        index = head_len;
         while index < messages.len() {
             if messages[index].role != "assistant" {
                 index += 1;
                 continue;
             }
             let start = index;
-            let mut end = index + 1;
-            while end < messages.len() && messages[end].role != "assistant" {
-                end += 1;
-            }
+            let end = round_end(messages, start);
             let group_len = end - start;
             let group_protected = (start..end).any(|position| protected[position]);
             if !group_protected && kept_tail > budget {
@@ -566,6 +574,15 @@ pub(super) fn bounded_messages_preserving_safety(
         bounded.push(ModelMessage::system(warning));
     }
     bounded
+}
+
+/// The index after the round that starts at `start`: a message and what follows
+/// it up to the next assistant message.
+fn round_end(messages: &[ModelMessage], start: usize) -> usize {
+    messages[start + 1..]
+        .iter()
+        .position(|message| message.role == "assistant")
+        .map_or(messages.len(), |offset| start + 1 + offset)
 }
 
 fn safety_elision_notice(

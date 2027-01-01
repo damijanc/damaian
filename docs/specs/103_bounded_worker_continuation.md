@@ -589,3 +589,42 @@ Tests in `within_turn_request_preparation`:
 The full seven-check gate passed in CI on 2026-11-10. Scoped checks passed
 locally: `workspace-engine` (2,614 tests), `eval-harness` (151, including the
 deterministic tier), clippy for `workspace-engine`, and the fast checks.
+
+### 2027-01-01: the newest results stay, and old reads of changed files give way first
+
+A real implementation task of about 200 tool rounds stopped making progress. Its
+checks had passed, and it ran the same ones again, 31 commands in eight minutes,
+without changing a file. When the compactor could no longer fit the full history,
+the count cut ran. It counted the pinned rounds against `agent_max_turn_messages`.
+The reads of files the task had changed were all pinned and alone far above 24
+messages, so every other round was dropped, the newest included. The model saw its
+notes and its very last result. Of 237 results, 85 were sent, and of the newest 30
+only the last one.
+
+With a known window, a request over the share now gives way in this order, and the
+first selection that fits is sent:
+
+1. Old eligible results become manifests. The newest ten rounds stay in full.
+2. Results about files that a patch or a finding touched become manifests too, the
+   oldest first. They are the one kind of pin that can give way: the hashes a later
+   check needs are in the patch store and the plan's evidence, not in the text of an
+   old read, and the model can read the file again.
+3. The newest rounds may be shortened as well, as before this change.
+4. The count cut drops whole old rounds, with every pin kept.
+5. The count cut, with the results about changed files free to go.
+
+Only when the fifth cannot fit does the task stop with `TaskCompactionCannotFit`.
+Protected paths, unresolved failures, unknown external outcomes and the latest
+result of every open step never give way.
+
+**The count cut bounds only what it may drop,** with and without a known window.
+Pinned rounds no longer use up the bound, so the newest unpinned rounds always stay.
+
+Tests in `within_turn_request_preparation`, both red before the change:
+
+- `the_newest_rounds_stay_when_the_pins_alone_exceed_the_count_bound`;
+- `old_reads_of_changed_files_are_shortened_before_a_round_is_dropped`, which
+  stopped with `CompactionCannotFit`.
+
+The next request built from the stuck task's own stored history now holds all 237
+results, 62 of them shortened, and the newest 30 in full, in 249,000 tokens.

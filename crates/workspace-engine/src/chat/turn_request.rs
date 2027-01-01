@@ -1,5 +1,20 @@
 use super::*;
 
+/// The newest completed rounds that stay in full while anything older can still
+/// be shortened.
+const NEWEST_ROUNDS_IN_FULL: usize = 10;
+
+/// The results a request must not lose, by how firmly.
+struct WithinTurnPins {
+    /// Never shortened and never dropped.
+    firm: BTreeSet<String>,
+    /// Results about files that a patch or a finding touched. They stay while
+    /// there is room. The hashes a later check needs are in the patch store and
+    /// the plan's evidence, so their text may be shortened before a round is
+    /// dropped.
+    changed_files: BTreeSet<String>,
+}
+
 impl ChatOrchestrator {
     /// Seeds a new turn with the previous turn's final notes (spec 65 §5.5).
     ///
@@ -186,10 +201,15 @@ impl ChatOrchestrator {
         for message in messages {
             for call in &message.tool_calls {
                 if !tracked_ids.contains(call.id.as_str()) {
-                    pins.insert(call.id.clone());
+                    pins.firm.insert(call.id.clone());
                 }
             }
         }
+        let WithinTurnPins {
+            firm,
+            changed_files,
+        } = pins;
+        let pins: BTreeSet<String> = firm.union(&changed_files).cloned().collect();
         let Some(context_window) = context_window else {
             return Ok(TurnRequestDecision::prepared(self.request_for(
                 bounded_messages_preserving_safety(messages, message_budget, &notes_window, &pins),
@@ -202,16 +222,29 @@ impl ChatOrchestrator {
         // drops whole unpinned rounds. A very long turn in a small window
         // stays bounded rather than stopping `CannotFit` (the R7 command-heavy
         // case), while a turn below the share keeps every round.
+        //
+        // What gives way, in this order: old results, old results about changed
+        // files, the newest rounds' text, whole old rounds. A model that no
+        // longer sees what it just did does it again (2027-01-01).
+        let newest: BTreeSet<String> = completed_tool_rounds
+            .as_compaction_rounds()
+            .iter()
+            .rev()
+            .take(NEWEST_ROUNDS_IN_FULL)
+            .flat_map(|round| round.calls.iter().map(|call| call.call_id.clone()))
+            .collect();
         let fallback = self.config.agent_max_turn_messages;
-        let budgets = if message_budget == fallback {
-            vec![message_budget]
-        } else {
-            vec![message_budget, fallback]
-        };
-        for (index, budget) in budgets.iter().copied().enumerate() {
-            let last = index + 1 == budgets.len();
+        let selections = [
+            (message_budget, pins.union(&newest).cloned().collect()),
+            (message_budget, firm.union(&newest).cloned().collect()),
+            (message_budget, pins.clone()),
+            (fallback, pins),
+            (fallback, firm),
+        ];
+        for (index, (budget, pins)) in selections.iter().enumerate() {
+            let last = index + 1 == selections.len();
             let safety_request = self.request_for(
-                bounded_messages_preserving_safety(messages, budget, &notes_window, &pins),
+                bounded_messages_preserving_safety(messages, *budget, &notes_window, pins),
                 tools.clone(),
                 max_tokens,
             );
@@ -231,7 +264,7 @@ impl ChatOrchestrator {
             let outcome = prepare_request(&RequestPreparationInput {
                 request: &safety_request,
                 completed_rounds: &rounds,
-                pinned_call_ids: &pins,
+                pinned_call_ids: pins,
                 context_window: Some(context_window),
                 window_share_bps: self.config.conversation_window_share,
                 scanner: &self.scanner,
@@ -254,8 +287,8 @@ impl ChatOrchestrator {
                         compacted_call_ids,
                     }));
                 }
-                // The full history could not fit even compacted: try the count
-                // cut before giving up. Nothing is recorded for the attempt
+                // This selection could not fit even compacted: try the next one
+                // before giving up. Nothing is recorded for the attempt
                 // the fallback replaces, so the log shows only what was sent.
                 RequestPreparationOutcome::FailedClosed { attempt }
                     if !last
@@ -284,7 +317,7 @@ impl ChatOrchestrator {
                 }
             }
         }
-        unreachable!("the last budget always returns")
+        unreachable!("the last selection always returns")
     }
 
     /// Adds one call dispatched by a resume path to the paused turn's tracker.
@@ -368,8 +401,9 @@ impl ChatOrchestrator {
         plan: Option<&TaskPlan>,
         step_evidence: &[Evidence],
         protected: &TaskProtectedPaths,
-    ) -> Result<BTreeSet<String>> {
+    ) -> Result<WithinTurnPins> {
         let mut pins = BTreeSet::new();
+        let mut changed_files = BTreeSet::new();
         let mut safety_paths: BTreeSet<String> = BTreeSet::new();
 
         if let Some(plan) = plan {
@@ -462,12 +496,12 @@ impl ChatOrchestrator {
             // Requirement 6: protected paths, and the paths whose file hashes a
             // later patch or finding safety check rests on. This covers a read
             // and any other result whose typed identity names a path.
-            if call.call.identity.kind == crate::within_turn_compaction::ToolIdentityKind::Path
-                && (protected.covering_path(&call.call.identity.value).is_some()
-                    || safety_paths.contains(&call.call.identity.value))
-            {
-                pins.insert(call.call.call_id.clone());
-                continue;
+            if call.call.identity.kind == crate::within_turn_compaction::ToolIdentityKind::Path {
+                if protected.covering_path(&call.call.identity.value).is_some() {
+                    pins.insert(call.call.call_id.clone());
+                } else if safety_paths.contains(&call.call.identity.value) {
+                    changed_files.insert(call.call.call_id.clone());
+                }
             }
 
             // Requirement 6: the latest result for every open step is pinned
@@ -479,7 +513,10 @@ impl ChatOrchestrator {
             // an old result body.
         }
 
-        Ok(pins)
+        Ok(WithinTurnPins {
+            firm: pins,
+            changed_files,
+        })
     }
 
     fn record_within_turn_compaction_attempt(
