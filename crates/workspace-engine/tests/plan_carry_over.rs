@@ -210,6 +210,13 @@ fn a_typed_turn_picks_up_the_open_plan_and_works_on_it() {
         prompt.contains("The plan this task is carrying forward"),
         "{prompt}"
     );
+    // A step keeps its first words, so a later correction has to outrank it.
+    assert!(
+        prompt.contains(
+            "Where a later message from the user says something else, the user's message counts"
+        ),
+        "{prompt}"
+    );
     let tools = adapter.requests[0]
         .tools
         .as_ref()

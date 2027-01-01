@@ -326,7 +326,7 @@ impl ChatOrchestrator {
         });
         let target_count = report.repair_targets.len();
         let prompt = format!(
-            "{VERIFICATION_TURN_PROMPT} {} {}{} to repair. Fix only {} and propose a patch with `propose_patch`.\n\n{rendered}",
+            "{VERIFICATION_TURN_PROMPT} {} {}{} to repair. Fix only {} and propose a patch with `propose_patch`. Where only the formatting is wrong, run the project's formatter with `run_command` instead: that counts as the repair.\n\n{rendered}",
             target_count,
             // Nobody knows the cause of these (spec 122 requirement 14).
             if crate::provenance::are_of_unknown_cause(&report.repair_targets) {

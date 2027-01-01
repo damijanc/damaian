@@ -165,8 +165,10 @@ The session payload gains `chatCommandRuns`.
 
       > When a command is for the user to run, put it in its own fenced block whose
       > opening line is exactly ```run-command, as one line, with real values and
-      > without a prompt sign. The user can run it with one click. Use it only when
-      > you do not need the result to finish the task: the step is the user's decision
+      > without a prompt sign. The user can run it with one click. It starts in the
+      > project's folder, wherever the terminal or your last command was. For another
+      > folder, such as a worktree, begin with `cd` and the absolute path. Use it only
+      > when you do not need the result to finish the task: the step is the user's decision
       > (push, merge to main, deploy, publish), it takes too long for you (a full test
       > suite), or it needs the user (a login, a password, starting the app to look at
       > it). Run everything else you need yourself. Before you say that nothing is

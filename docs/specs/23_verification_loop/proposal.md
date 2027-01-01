@@ -333,6 +333,11 @@ handed to the model with a repair request, bounded by `agent_tool_retry_limit`
 2. The model proposes a patch. It goes through the normal preview and approval
    path; repair does not bypass `require_approval_for_file_edits`, and the
    `base_hash` conflict check at `patch_engine.rs:334` still applies.
+   Where only the formatting is wrong, the request asks for the project's
+   formatter instead (added 2027-01-01). A command that changes files is the
+   repair too ([spec 85](../85_verify_after_a_command_changes_files.md)
+   requirement 3). Asked for a patch only, Damaian corrected formatting by
+   hand, patch after patch.
 3. The check reruns once that patch is applied and settled (§5.1).
 4. On pass, the step's evidence is the passing `CommandExit`. On fail, attempt
    count increments and the loop returns to 1 until the limit.

@@ -55,6 +55,10 @@ for.
    it.
 6. Because the patch's task now holds the plan, the verification after it
    carries the plan, and #77 continues its open steps.
+7. (Added 2027-01-01.) A step keeps the words it was written with, so the
+   carried plan says that a later message from the user counts more than a
+   step, and that finished work is never changed back to match one. Once, a
+   correction had been undone that way.
 
 ## 3. Non-goals
 

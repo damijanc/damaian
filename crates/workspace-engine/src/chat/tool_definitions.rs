@@ -18,7 +18,7 @@ pub(super) fn run_command_tool_definition(shell: &str) -> ToolDefinition {
     ToolDefinition {
         name: "run_command".to_string(),
         description: format!(
-            "Request a local shell command in the selected repository. {} Damaian runs a short list of read-only commands without asking and pauses for user approval before running anything else, including commands with side effects, network access, Docker access, shell control, or unknown risk. For git diffs and commit content, use the read_git_diff and read_git_log tools instead; git log -p always needs approval in the shell.",
+            "Request a local shell command in the selected repository. {} Damaian runs a short list of read-only commands without asking and pauses for user approval before running anything else, including commands with side effects, network access, Docker access, shell control, or unknown risk. For git diffs and commit content, use the read_git_diff and read_git_log tools instead; git log -p always needs approval in the shell. Format with the project's formatter, never by hand.",
             shell_guidance(shell),
         ),
         parameters_json: "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"The shell command to run\"},\"reason\":{\"type\":\"string\",\"description\":\"Why this command is needed\"},\"working_directory\":{\"type\":\"string\",\"description\":\"Repository-relative directory to run in; defaults to the repository root\"}},\"required\":[\"command\"]}".to_string(),

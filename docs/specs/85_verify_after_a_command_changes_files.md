@@ -106,6 +106,9 @@ All in `tests/verification_loop.rs`:
 - `an_approved_command_that_changes_nothing_is_not_verified`: `mkdir -p
   empty` records no `Due` and returns no report.
 - `an_unavailable_census_reports_no_changed_paths`.
+- `a_formatter_run_in_a_repair_turn_is_the_repair` (added 2027-01-01,
+  requirement 3): the repair request names the formatter, and after the
+  approved command the checks run again and pass.
 
 Spec 109 Task 3 removed R18's pre-command baseline and these tests with it;
 the command-first case is now

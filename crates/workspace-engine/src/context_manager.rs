@@ -3034,6 +3034,8 @@ fn record_read_failure(
     true
 }
 
+const CARRIED_PLAN_INTRODUCTION: &str = "The plan this task is carrying forward. Its steps keep the words they were written with. Where a later message from the user says something else, the user's message counts: never change finished work back to match a step.\n";
+
 /// A carried plan as the `plan_state` item's text (proposal §5.11).
 ///
 /// Only the steps: evidence is the panel's record of what happened, not a
@@ -3043,7 +3045,9 @@ fn plan_state_text(plan: &TaskPlan) -> Option<String> {
     if plan.steps.is_empty() {
         return None;
     }
-    let mut text = String::from("The plan this task is carrying forward:\n");
+    // A step keeps the words it was written with, so a correction the user gave
+    // later would lose against it. The sentence says which of the two counts.
+    let mut text = String::from(CARRIED_PLAN_INTRODUCTION);
     for (index, step) in plan.steps.iter().enumerate() {
         let status = match step.status {
             crate::plan::StepStatus::Pending => "pending",

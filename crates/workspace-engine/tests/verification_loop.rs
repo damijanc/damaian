@@ -4191,6 +4191,97 @@ fn an_explicit_repair_turn_still_waits_for_command_approval() {
     let _ = fs::remove_dir_all(&data_dir);
 }
 
+/// A formatter run is the repair (spec 85 requirement 3): the checks run again
+/// after it, and the task is not closed for a missing patch. The request says
+/// so, because Damaian used to correct formatting by hand, patch after patch.
+#[test]
+fn a_formatter_run_in_a_repair_turn_is_the_repair() {
+    let root = temp_dir("repair-by-command");
+    let data_dir = temp_dir("repair-by-command-data");
+    cargofile(&root);
+    write(&root, "src/a.rs", "let a = 1;\n");
+    git_repository(&root);
+    // `cargo test` passes once the "formatter" has written its marker.
+    let shell = data_dir.join("shell.sh");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::write(
+        &shell,
+        "#!/bin/sh\ncase \"$2\" in\n  *\"cargo test\"*) test -f formatted.txt ;;\n  *) exec /bin/sh \"$@\" ;;\nesac\n",
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let engine = verify_engine_with_retry(
+        &root,
+        &data_dir,
+        &shell.to_string_lossy(),
+        &["cargo test"],
+        &[],
+        2,
+    );
+    let (session, _task) = applied_change(
+        &engine,
+        &root,
+        &[("src/a.rs", "let a = 1;\n", "let a = 2;\n")],
+    );
+    let command = workspace_engine::ToolCall {
+        id: "format".to_string(),
+        name: "run_command".to_string(),
+        arguments_json: json!({"command": "touch formatted.txt", "reason": "Format"}).to_string(),
+    };
+    let mut repair =
+        MockModelAdapter::new_sequence_with_tool_calls(vec![String::new()], vec![vec![command]]);
+
+    let asked = run_verification(&engine, &root, &session, &mut repair);
+
+    assert!(
+        first_user_message(&repair).contains("run the project's formatter with `run_command`"),
+        "{}",
+        first_user_message(&repair)
+    );
+    let proposal = asked
+        .command_proposal
+        .expect("the command waits for approval");
+    let cancel = CancelToken::new();
+    let mut on_token = |_token: &str| {};
+    let mut on_progress = |_event: TurnProgress| {};
+    let mut sink = TurnSink {
+        on_token: &mut on_token,
+        on_progress: &mut on_progress,
+        cancel: &cancel,
+        steering: None,
+    };
+    let result = engine
+        .chat_orchestrator
+        .resume_after_command_decision(
+            &proposal.id,
+            true,
+            "tester",
+            &mut MockModelAdapter::new("Formatted."),
+            &mut sink,
+        )
+        .expect("the approved command should resume the repair");
+
+    let report = result
+        .verification_report
+        .as_ref()
+        .expect("the checks ran again");
+    assert_eq!(
+        report.outcome,
+        Some(VerificationOutcome::Passed),
+        "{report:?}"
+    );
+    assert_eq!(
+        started_attempts(&outcome_events(&engine, &session)),
+        vec![0, 1]
+    );
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&data_dir);
+}
+
 #[test]
 fn a_repair_turn_that_answers_without_a_patch_stops() {
     let root = temp_dir("repair-no-patch");

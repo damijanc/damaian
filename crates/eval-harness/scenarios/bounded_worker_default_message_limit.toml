@@ -4,7 +4,7 @@ tier = "deterministic"
 prompt = "Read the upload notes at the product message limit, then reread the one you compacted."
 worker_record = true
 plan_decision = "approve_budget"
-context_window = 60000
+context_window = 61000
 
 # R7: the same long read history as `bounded_worker_long_read_reread`, but
 # deliberately at the product default `agent_max_turn_messages` (24). Once the
@@ -21,6 +21,8 @@ context_window = 60000
 # fixed request overhead alone. Since spec 26's 2026-11-24 change a search hit
 # reaches the context as its matched lines, and the seeded blobs match this
 # prompt, so retrieval would otherwise share the window being measured.
+# 60000 until 2027-01-01: that left no room for one more sentence in a tool's
+# description, and the reads, not the descriptions, are what is measured here.
 config_overlay = """
 context_budget.search_results=0
 agent_max_tool_rounds=8
