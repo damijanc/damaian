@@ -532,9 +532,9 @@ fn off_leaves_the_request_byte_identical_with_memories_present_and_workers_only_
         "Usability comes before features.",
     );
 
-    // Without the rollout the memories in the store leave no trace, even
-    // with the configuration key on.
-    let baseline_engine = fixture.engine();
+    // With the switch off the memories in the store leave no trace, even
+    // though the rollout is on.
+    let baseline_engine = fixture.engine_with(false, true, true, false);
     let baseline = run_turn(
         &baseline_engine,
         &fixture.repo,
@@ -561,7 +561,7 @@ fn off_leaves_the_request_byte_identical_with_memories_present_and_workers_only_
     assert_eq!(model_request_json(&key_off_turn.requests[0]), baseline_body);
 
     // Without native tool calls, the request matches the no-tools baseline.
-    let no_tools_baseline = fixture.engine_with(true, true, false, false);
+    let no_tools_baseline = fixture.engine_with(false, true, false, false);
     let before = run_turn(
         &no_tools_baseline,
         &fixture.repo,
@@ -598,6 +598,24 @@ fn off_leaves_the_request_byte_identical_with_memories_present_and_workers_only_
     assert!(
         on_index.contains(&id) && on_index.contains(rule),
         "{on_index}"
+    );
+
+    // The product default carries the same index and both tools without a test
+    // flag, since spec 125 Task 4 turned the rollout constant on.
+    let product = fixture.engine();
+    let product_turn = run_turn(
+        &product,
+        &fixture.repo,
+        None,
+        "How does a price get to the shop?",
+        &[],
+    );
+    assert!(product_turn.offers("open_memory"));
+    assert!(product_turn.offers("save_memory"));
+    let product_index = product_turn.index().expect("the index is in the context");
+    assert!(
+        product_index.contains(&id) && product_index.contains(rule),
+        "{product_index}"
     );
 
     // A worker gets the index and open_memory, but neither saves nor gets the
@@ -1314,7 +1332,7 @@ fn measures_a_turn_with_200_memories_in_each_scope() {
     timed("project identity", &mut || {
         drop(ProjectIdentity::resolve_for_root(&fixture.repo, &engine.git).unwrap());
     });
-    let off = fixture.engine();
+    let off = fixture.engine_with(false, true, true, false);
     timed("a turn without memories", &mut || {
         let asked = run_turn(&off, &fixture.repo, None, "How do I push and deploy?", &[]);
         assert_eq!(asked.index(), None);

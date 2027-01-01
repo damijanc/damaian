@@ -695,11 +695,14 @@ fn remember_that_saves_directly_and_stays_old_when_the_switch_is_off() {
     assert_eq!(old.pending_proposals, 1);
     assert!(events(&off, &old.session).is_empty());
 
-    // The rollout off, even with the key on, is the old behaviour too.
+    // The product default needs no test flag since the rollout is on. A
+    // memory of its own, since the first one is saved here already.
     let released = fixture.engine();
-    let released_turn = run_turn(&released, &fixture.repo, None, prompt, true, &[]);
-    assert_eq!(released_turn.pending_proposals, 1);
-    assert!(events(&released, &released_turn.session).is_empty());
+    let released_prompt = "Remember that release notes are written for users.";
+    let released_turn = run_turn(&released, &fixture.repo, None, released_prompt, true, &[]);
+    assert_eq!(released_turn.pending_proposals, 0);
+    let released_events = events(&released, &released_turn.session);
+    assert_eq!(released_events.len(), 1, "{released_events:?}");
 
     // A card's message is not typed, so it does not save directly.
     let card = run_turn(&engine, &fixture.repo, None, prompt, false, &[]);
@@ -737,17 +740,14 @@ fn off_workers_and_no_native_tools_leave_the_request_byte_identical() {
         run_turn(engine, &fixture.repo, session, prompt, typed, &[])
     };
 
-    // Without the constant, the key on or off makes no difference.
-    let baseline_engine = fixture.engine();
-    let baseline = turn(&baseline_engine, None, true);
+    // With the key off the request carries none of this spec, whether or not
+    // a test turned the rollout on for it.
+    let key_off = fixture.engine_with(false, true, true);
+    let baseline = turn(&key_off, None, true);
     let baseline_body = model_request_json(&baseline.requests[0]);
     assert!(!baseline_body.contains("save_memory"));
     assert!(!baseline_body.contains("how they work"));
     assert!(!baseline.offers("save_memory"));
-
-    let key_off = fixture.engine_with(false, true, true);
-    let key_off_body = model_request_json(&turn(&key_off, None, true).requests[0]);
-    assert_eq!(key_off_body, baseline_body);
 
     let mut released_config = fixture.config();
     released_config.working_memory_enabled = false;
@@ -802,7 +802,7 @@ fn off_workers_and_no_native_tools_leave_the_request_byte_identical() {
             .unwrap();
         session.id
     };
-    let worker_off = fixture.engine();
+    let worker_off = fixture.engine_with(false, true, true);
     let off_session = worker_session(&worker_off);
     let off_worker = turn(&worker_off, Some(&off_session), true);
     let worker_on = fixture.enabled_engine();

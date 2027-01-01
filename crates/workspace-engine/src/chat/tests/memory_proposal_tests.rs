@@ -60,7 +60,7 @@ fn an_explicit_remember_request_creates_a_proposal_not_an_entry() {
         .unwrap();
     engine
         .chat_orchestrator
-        .propose_explicit_memory(&repo, &session.id, None, &message.id, prompt)
+        .propose_explicit_memory(&repo, &session.id, None, &message.id, prompt, None)
         .unwrap();
 
     let pending = engine.memory_store.pending_proposals(&session.id).unwrap();
@@ -100,6 +100,7 @@ fn a_prompt_without_a_remember_cue_creates_no_proposal() {
             None,
             &message.id,
             "How does indexing work?",
+            None,
         )
         .unwrap();
     assert!(
@@ -142,7 +143,7 @@ fn a_refused_explicit_request_says_why_instead_of_looking_ignored() {
         .unwrap();
     engine
         .chat_orchestrator
-        .propose_explicit_memory(&repo, &session.id, None, &message.id, prompt)
+        .propose_explicit_memory(&repo, &session.id, None, &message.id, prompt, None)
         .unwrap();
 
     assert!(
@@ -177,7 +178,7 @@ fn an_over_long_explicit_request_says_why_and_is_audited() {
         .unwrap();
     engine
         .chat_orchestrator
-        .propose_explicit_memory(&repo, &session.id, None, &message.id, &prompt)
+        .propose_explicit_memory(&repo, &session.id, None, &message.id, &prompt, None)
         .unwrap();
 
     let messages = refusal_messages(&engine, &session.id);

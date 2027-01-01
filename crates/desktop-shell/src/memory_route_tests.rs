@@ -1324,3 +1324,644 @@ fn the_memory_switch_says_what_is_saved_and_what_is_sent() {
     let switch = page.find("id=\"code-memory-input\"").unwrap();
     assert!(switch < page.find("id=\"memory-note-list\"").unwrap());
 }
+
+// Working memories in the conversation (spec 125, Task 4)
+
+const WORKING_TITLE: &str = "The user pushes, never Damaian";
+const WORKING_TEXT: &str = "The user pushes the branch themselves; Damaian never pushes.";
+const WORKING_QUOTE: &str = "Don't push, I always do that myself.";
+
+/// One turn of a scripted model that calls `calls` in order, from a typed
+/// composer message: only typed words may start a working memory.
+fn working_memory_turn(
+    repo: &Path,
+    session: Option<&str>,
+    prompt: &str,
+    calls: &[(&str, serde_json::Value)],
+) -> String {
+    let mut config = engine_for_repo(&repo.to_string_lossy()).unwrap().config;
+    config.enable_index_watcher = false;
+    config
+        .model_providers
+        .push(workspace_engine::ModelProviderConfig {
+            id: "working-memory-tests".to_string(),
+            label: "Working memory tests".to_string(),
+            base_url: String::new(),
+            api_key_env: String::new(),
+            models: Vec::new(),
+            supports_native_tools: true,
+            max_output_tokens: None,
+            context_token_budget: None,
+            context_window: None,
+            provider_reports_usage: true,
+            price_per_million_input_tokens: None,
+            price_per_million_output_tokens: None,
+            price_per_million_cached_input_tokens: None,
+            supports_explicit_cache_breakpoints: false,
+            supports_image_input: None,
+            image_token_rule: None,
+        });
+    config.model_provider = "working-memory-tests".to_string();
+    let mut engine = WorkspaceEngine::new(config);
+    engine.chat_orchestrator.disable_setup_step_for_tests();
+    let mut responses = vec![String::new(); calls.len()];
+    responses.push("Done.".to_string());
+    let mut tool_calls: Vec<Vec<workspace_engine::ToolCall>> = calls
+        .iter()
+        .enumerate()
+        .map(|(number, (name, arguments))| {
+            vec![workspace_engine::ToolCall {
+                id: format!("call_{number}"),
+                name: name.to_string(),
+                arguments_json: arguments.to_string(),
+            }]
+        })
+        .collect();
+    tool_calls.push(Vec::new());
+    let mut adapter =
+        workspace_engine::MockModelAdapter::new_sequence_with_tool_calls(responses, tool_calls);
+    let cancel = CancelToken::new();
+    engine
+        .chat_orchestrator
+        .ask_with_session_with_options(
+            repo,
+            prompt,
+            &[],
+            session,
+            &mut adapter,
+            &mut workspace_engine::TurnSink {
+                on_token: &mut |_: &str| {},
+                on_progress: &mut |_: workspace_engine::TurnProgress| {},
+                cancel: &cancel,
+                steering: None,
+            },
+            ChatTurnOptions {
+                typed: true,
+                ..ChatTurnOptions::interactive()
+            },
+        )
+        .unwrap()
+        .session
+        .id
+}
+
+fn memory_call(title: &str, text: &str, quote: &str) -> (&'static str, serde_json::Value) {
+    (
+        "save_memory",
+        serde_json::json!({
+            "title": title,
+            "text": text,
+            "kind": "how_to_work",
+            "quote": quote,
+        }),
+    )
+}
+
+fn memory_update_call(
+    id: &str,
+    title: &str,
+    text: &str,
+    quote: &str,
+) -> (&'static str, serde_json::Value) {
+    (
+        "save_memory",
+        serde_json::json!({
+            "id": id,
+            "title": title,
+            "text": text,
+            "kind": "how_to_work",
+            "quote": quote,
+        }),
+    )
+}
+
+/// The lines of a conversation about working memories, as a reload gets them.
+fn working_memory_lines(repo: &Path, session: &str) -> Vec<serde_json::Value> {
+    let (port, token) = serve();
+    let reloaded = get(
+        port,
+        &token,
+        &format!(
+            "/api/session?repo={}&session_id={session}",
+            encode(&repo.to_string_lossy())
+        ),
+    );
+    body_json(&reloaded)["workingMemories"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// A repository and a session in it that saved one working memory.
+fn saved_working_memory(name: &str) -> (PathBuf, String, String) {
+    isolated_data_dir();
+    let repo = repo_fixture(name);
+    let session = working_memory_turn(
+        &repo,
+        None,
+        WORKING_QUOTE,
+        &[memory_call(WORKING_TITLE, WORKING_TEXT, WORKING_QUOTE)],
+    );
+    let lines = working_memory_lines(&repo, &session);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let id = lines[0]["memoryId"].as_str().unwrap().to_string();
+    (repo, session, id)
+}
+
+fn view_working_memory(repo: &Path, session: &str, id: &str) -> String {
+    let (port, token) = serve();
+    get(
+        port,
+        &token,
+        &format!(
+            "/api/working-memories?repo={}&session_id={session}&id={id}",
+            encode(&repo.to_string_lossy())
+        ),
+    )
+}
+
+fn undo_working_memory(session: &str, id: &str, version: &str) -> String {
+    let (port, token) = serve();
+    post(
+        port,
+        &token,
+        "/api/working-memories/undo",
+        &[
+            ("session_id", session),
+            ("memory_id", id),
+            ("version", version),
+        ],
+    )
+}
+
+fn move_working_memory(
+    repo: &Path,
+    session: &str,
+    id: &str,
+    version: &str,
+    to_all_projects: &str,
+) -> String {
+    let (port, token) = serve();
+    let repo_text = repo.to_string_lossy().into_owned();
+    post(
+        port,
+        &token,
+        "/api/working-memories/move",
+        &[
+            ("repo", repo_text.as_str()),
+            ("session_id", session),
+            ("memory_id", id),
+            ("version", version),
+            ("to_all_projects", to_all_projects),
+        ],
+    )
+}
+
+#[test]
+fn a_reload_shows_a_saved_working_memory_and_undo_removes_it() {
+    let (repo, session, id) = saved_working_memory("working-undo");
+    let lines = working_memory_lines(&repo, &session);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["kind"], "saved");
+    assert_eq!(lines[0]["title"], WORKING_TITLE);
+    assert_eq!(lines[0]["scope"], "project");
+    assert_eq!(lines[0]["version"], 1);
+    assert_eq!(lines[0]["canMove"], true);
+
+    let viewed = view_working_memory(&repo, &session, &id);
+    assert!(viewed.starts_with("HTTP/1.1 200"), "{viewed}");
+    let viewed = body_json(&viewed);
+    assert_eq!(viewed["memory"]["id"], id.as_str());
+    assert_eq!(viewed["memory"]["title"], WORKING_TITLE);
+    assert_eq!(viewed["memory"]["text"], WORKING_TEXT);
+    assert_eq!(viewed["memory"]["kind"], "how_to_work");
+    assert_eq!(viewed["memory"]["scope"], "project");
+    assert_eq!(viewed["memory"]["version"], 1);
+    // The sentence is read from the session, not stored in the memory.
+    assert_eq!(viewed["quote"], WORKING_QUOTE);
+
+    let undone = undo_working_memory(&session, &id, "1");
+    assert!(undone.starts_with("HTTP/1.1 200"), "{undone}");
+    let undone = body_json(&undone);
+    assert_eq!(undone["outcome"], "undone", "{undone}");
+    assert_eq!(undone["line"]["kind"], "undone");
+    assert_eq!(undone["line"]["title"], WORKING_TITLE);
+    assert_eq!(undone["line"]["canMove"], false);
+
+    let lines = working_memory_lines(&repo, &session);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["kind"], "undone");
+    assert!(view_working_memory(&repo, &session, &id).starts_with("HTTP/1.1 404"));
+    assert_eq!(
+        body_json(&undo_working_memory(&session, &id, "1"))["outcome"],
+        "gone"
+    );
+}
+
+#[test]
+fn a_working_memory_moves_between_scopes_and_undo_returns_it() {
+    let (repo, session, id) = saved_working_memory("working-move");
+    let moved = move_working_memory(&repo, &session, &id, "1", "true");
+    assert!(moved.starts_with("HTTP/1.1 200"), "{moved}");
+    let moved = body_json(&moved);
+    assert_eq!(moved["outcome"], "moved", "{moved}");
+    assert_eq!(moved["line"]["kind"], "moved");
+    assert_eq!(moved["line"]["scope"], "all_projects");
+    assert_eq!(moved["line"]["version"], 2);
+    assert_eq!(moved["line"]["canMove"], true);
+
+    // A move replaces the line it was pressed in, as the page shows live, so
+    // a reload shows one line, now in the other scope.
+    let lines = working_memory_lines(&repo, &session);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["kind"], "moved");
+    assert_eq!(lines[0]["scope"], "all_projects");
+    assert_eq!(lines[0]["version"], 2);
+    assert_eq!(lines[0]["canMove"], true);
+    let viewed = body_json(&view_working_memory(&repo, &session, &id));
+    assert_eq!(viewed["memory"]["scope"], "all_projects");
+    assert_eq!(viewed["quote"], WORKING_QUOTE);
+
+    // Undoing the move brings back the line it replaced, still saved, with
+    // its buttons.
+    let undone = body_json(&undo_working_memory(&session, &id, "2"));
+    assert_eq!(undone["outcome"], "undone", "{undone}");
+    assert_eq!(undone["line"]["kind"], "saved");
+    assert_eq!(undone["line"]["scope"], "project");
+    assert_eq!(undone["line"]["version"], 1);
+    assert_eq!(undone["line"]["canMove"], true);
+    let lines = working_memory_lines(&repo, &session);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["kind"], "saved");
+    assert_eq!(lines[0]["scope"], "project");
+    assert_eq!(lines[0]["canMove"], true);
+
+    // Out again, back, then undo of the move back brings the moved line back
+    // with its buttons.
+    let moved = body_json(&move_working_memory(&repo, &session, &id, "1", "true"));
+    assert_eq!(moved["line"]["scope"], "all_projects");
+    assert_eq!(moved["line"]["version"], 3);
+    let back = body_json(&move_working_memory(&repo, &session, &id, "3", "false"));
+    assert_eq!(back["outcome"], "moved", "{back}");
+    assert_eq!(back["line"]["scope"], "project");
+    assert_eq!(back["line"]["version"], 4);
+    let undone = body_json(&undo_working_memory(&session, &id, "4"));
+    assert_eq!(undone["outcome"], "undone", "{undone}");
+    assert_eq!(undone["line"]["kind"], "moved");
+    assert_eq!(undone["line"]["scope"], "all_projects");
+    assert_eq!(undone["line"]["version"], 3);
+    assert_eq!(undone["line"]["canMove"], true);
+    let lines = working_memory_lines(&repo, &session);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["kind"], "moved");
+    assert_eq!(lines[0]["scope"], "all_projects");
+    assert_eq!(lines[0]["version"], 3);
+    assert_eq!(lines[0]["canMove"], true);
+    assert_eq!(
+        body_json(&view_working_memory(&repo, &session, &id))["memory"]["scope"],
+        "all_projects"
+    );
+    // Anything but true or false is refused and changes nothing.
+    assert!(move_working_memory(&repo, &session, &id, "4", "maybe").starts_with("HTTP/1.1 500"));
+}
+
+#[test]
+fn after_undo_the_view_shows_the_sentence_of_the_version_that_is_current() {
+    isolated_data_dir();
+    let repo = repo_fixture("working-quote");
+    let prompt = format!(
+        "A long message before the sentence that matters, so this is not the quote \
+         itself: {WORKING_QUOTE} And here is a lot more of what I was doing today, which \
+         belongs to no memory."
+    );
+    let session = working_memory_turn(
+        &repo,
+        None,
+        &prompt,
+        &[memory_call(WORKING_TITLE, WORKING_TEXT, WORKING_QUOTE)],
+    );
+    let lines = working_memory_lines(&repo, &session);
+    let id = lines[0]["memoryId"].as_str().unwrap().to_string();
+    let viewed = body_json(&view_working_memory(&repo, &session, &id));
+    assert_eq!(
+        viewed["quote"], WORKING_QUOTE,
+        "the checked sentence, not the whole message"
+    );
+    assert_ne!(viewed["quote"], prompt.as_str());
+
+    // An update rests on the correction; its sentence is shown while it is
+    // current and the first sentence is not.
+    let correction = "Ask me before you push the branch.";
+    let updated_text = "The user decides when the branch is pushed.";
+    working_memory_turn(
+        &repo,
+        Some(&session),
+        correction,
+        &[memory_update_call(
+            &id,
+            WORKING_TITLE,
+            updated_text,
+            correction,
+        )],
+    );
+    let updated = body_json(&view_working_memory(&repo, &session, &id));
+    assert_eq!(updated["memory"]["text"], updated_text);
+    assert_eq!(updated["memory"]["version"], 2);
+    assert_eq!(updated["quote"], correction);
+
+    // Taking the update back makes the first version current again, so the
+    // view shows the sentence that belongs to it.
+    let undone = body_json(&undo_working_memory(&session, &id, "2"));
+    assert_eq!(undone["outcome"], "undone", "{undone}");
+    let restored = body_json(&view_working_memory(&repo, &session, &id));
+    assert_eq!(restored["memory"]["text"], WORKING_TEXT);
+    assert_eq!(restored["memory"]["version"], 1);
+    assert_eq!(restored["quote"], WORKING_QUOTE);
+
+    // The sentence is kept in the session's event, not in the memory file or
+    // the audit log.
+    let log = isolated_data_dir()
+        .join("sessions")
+        .join(format!("{session}.jsonl"));
+    let log = fs::read_to_string(&log).unwrap();
+    assert!(log.contains("working_memory_event"), "{log}");
+    assert!(log.contains(WORKING_QUOTE), "{log}");
+    let mut folders = vec![isolated_data_dir().join("memory").join("working")];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(!text.contains(WORKING_QUOTE), "{}: {text}", path.display());
+        }
+    }
+    let audit = fs::read_to_string(isolated_data_dir().join("audit").join("events.jsonl")).unwrap();
+    for line in audit
+        .lines()
+        .filter(|line| line.contains("working_memory_"))
+    {
+        assert!(!line.contains(WORKING_QUOTE), "{line}");
+        assert!(!line.contains(correction), "{line}");
+    }
+}
+
+#[test]
+fn a_repository_that_turned_all_projects_off_cannot_move_to_it() {
+    isolated_data_dir();
+    let repo = repo_fixture("working-off");
+    fs::create_dir_all(repo.join(".damaian")).unwrap();
+    fs::write(
+        repo.join(".damaian/config.conf"),
+        "working_memory_all_projects_enabled=false\n",
+    )
+    .unwrap();
+    let session = working_memory_turn(
+        &repo,
+        None,
+        WORKING_QUOTE,
+        &[memory_call(WORKING_TITLE, WORKING_TEXT, WORKING_QUOTE)],
+    );
+    let lines = working_memory_lines(&repo, &session);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["canMove"], false, "{lines:?}");
+    let id = lines[0]["memoryId"].as_str().unwrap().to_string();
+    let moved = body_json(&move_working_memory(&repo, &session, &id, "1", "true"));
+    assert_eq!(moved["outcome"], "off", "{moved}");
+    let lines = working_memory_lines(&repo, &session);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["kind"], "saved");
+    let viewed = body_json(&view_working_memory(&repo, &session, &id));
+    assert_eq!(viewed["memory"]["scope"], "project");
+    assert_eq!(viewed["memory"]["version"], 1);
+}
+
+#[test]
+fn a_working_memory_is_not_readable_in_another_project_or_from_another_session() {
+    let (repo, session, id) = saved_working_memory("working-private");
+    let other = repo_fixture("working-other");
+    let sessions = SessionStore::new(isolated_data_dir());
+    let elsewhere = sessions
+        .create_session(&repository_id_for_root(&other), "Another project")
+        .unwrap()
+        .id;
+    // A session cannot stand for a repository that is not its own.
+    let borrowed = view_working_memory(&other, &session, &id);
+    assert!(borrowed.starts_with("HTTP/1.1 500"), "{borrowed}");
+    let mismatched = view_working_memory(&repo, &elsewhere, &id);
+    assert!(mismatched.starts_with("HTTP/1.1 500"), "{mismatched}");
+    let foreign = view_working_memory(&other, &elsewhere, &id);
+    assert!(foreign.starts_with("HTTP/1.1 404"), "{foreign}");
+    let absent = view_working_memory(&other, &elsewhere, "w_none");
+    assert_eq!(body_json(&foreign), body_json(&absent));
+    for response in [&borrowed, &mismatched, &foreign] {
+        assert!(!response.contains(WORKING_TEXT), "{response}");
+        assert!(!response.contains(WORKING_QUOTE), "{response}");
+    }
+}
+
+#[test]
+fn a_memory_moved_to_all_projects_is_readable_elsewhere_without_its_sentence() {
+    let (repo, session, id) = saved_working_memory("working-all");
+    let other = repo_fixture("working-all-other");
+    let sessions = SessionStore::new(isolated_data_dir());
+    let elsewhere = sessions
+        .create_session(&repository_id_for_root(&other), "Another project")
+        .unwrap()
+        .id;
+    assert!(view_working_memory(&other, &elsewhere, &id).starts_with("HTTP/1.1 404"));
+    let moved = body_json(&move_working_memory(&repo, &session, &id, "1", "true"));
+    assert_eq!(moved["outcome"], "moved", "{moved}");
+    let after = view_working_memory(&other, &elsewhere, &id);
+    assert!(after.starts_with("HTTP/1.1 200"), "{after}");
+    let after = body_json(&after);
+    assert_eq!(after["memory"]["scope"], "all_projects");
+    assert_eq!(after["memory"]["title"], WORKING_TITLE);
+    // The sentence lives in the session that saved it and is not shown here.
+    assert_eq!(after["quote"], serde_json::Value::Null);
+}
+
+#[test]
+fn undo_and_move_act_only_on_what_this_session_saved() {
+    let (repo, session, id) = saved_working_memory("working-session");
+    let other_session = working_memory_turn(&repo, None, "A different question.", &[]);
+    let refused = undo_working_memory(&other_session, &id, "1");
+    assert!(refused.starts_with("HTTP/1.1 500"), "{refused}");
+    assert!(refused.contains("saved no such version"), "{refused}");
+    let refused = move_working_memory(&repo, &other_session, &id, "1", "true");
+    assert!(refused.starts_with("HTTP/1.1 500"), "{refused}");
+    assert!(refused.contains("saved no such version"), "{refused}");
+    let refused = undo_working_memory(&session, &id, "2");
+    assert!(refused.starts_with("HTTP/1.1 500"), "{refused}");
+    let lines = working_memory_lines(&repo, &session);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["kind"], "saved");
+    let viewed = body_json(&view_working_memory(&repo, &session, &id));
+    assert_eq!(viewed["memory"]["version"], 1);
+    assert_eq!(viewed["memory"]["scope"], "project");
+}
+
+#[test]
+fn the_working_memory_routes_need_the_token() {
+    let (repo, session, id) = saved_working_memory("working-token");
+    let (port, _) = serve();
+    let read = get(
+        port,
+        "wrong",
+        &format!(
+            "/api/working-memories?repo={}&session_id={session}&id={id}",
+            encode(&repo.to_string_lossy())
+        ),
+    );
+    assert!(read.starts_with("HTTP/1.1 401"), "{read}");
+    let repo_text = repo.to_string_lossy().into_owned();
+    let fields = [
+        ("repo", repo_text.as_str()),
+        ("session_id", session.as_str()),
+        ("memory_id", id.as_str()),
+        ("version", "1"),
+        ("to_all_projects", "true"),
+    ];
+    for path in ["/api/working-memories/undo", "/api/working-memories/move"] {
+        let refused = post(port, "wrong", path, &fields);
+        assert!(refused.starts_with("HTTP/1.1 401"), "{path}: {refused}");
+    }
+    let lines = working_memory_lines(&repo, &session);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["kind"], "saved");
+}
+
+#[test]
+fn a_working_memory_is_drawn_as_text_and_never_as_markup() {
+    for name in [
+        "isWorkingMemoryLine",
+        "workingMemoryScopeLabel",
+        "workingMemoryLineText",
+        "memoryLineKey",
+        "createMemoryLine",
+        "drawMemoryLine",
+        "takeBackWorkingMemory",
+        "moveWorkingMemory",
+        "viewWorkingMemory",
+        "showWorkingMemory",
+        "insertLiveMemoryLine",
+        "renderMemoryLines",
+    ] {
+        let function = crate::tests::app_js_function(name);
+        for markup in [
+            "innerHTML",
+            "insertAdjacentHTML",
+            "outerHTML",
+            "renderMarkdown",
+        ] {
+            assert!(!function.contains(markup), "{name} uses {markup}");
+        }
+    }
+    let text = crate::tests::app_js_function("workingMemoryLineText");
+    for kind in ["saved", "updated", "moved", "undone", "limit_reached"] {
+        assert!(text.contains(&format!("case \"{kind}\"")), "{text}");
+    }
+    assert!(text.contains("event.title"), "{text}");
+    let drawn = crate::tests::app_js_function("drawMemoryLine");
+    for action in ["View", "Undo", "Use in all projects", "Only this project"] {
+        assert!(drawn.contains(action), "the line offers {action}: {drawn}");
+    }
+    assert!(drawn.contains("textContent"), "{drawn}");
+    let shown = crate::tests::app_js_function("showWorkingMemory");
+    for part in [
+        "memory.title",
+        "memory.text",
+        "memory.reason",
+        "memory.howToApply",
+        "quote",
+        "From your message",
+        "openMemoryDialog(dialog)",
+    ] {
+        assert!(shown.contains(part), "the dialog shows {part}: {shown}");
+    }
+    let undo = crate::tests::app_js_function("takeBackWorkingMemory");
+    assert!(undo.contains("/api/working-memories/undo"), "{undo}");
+    assert!(undo.contains("session_id: sessionId"), "{undo}");
+    let moved = crate::tests::app_js_function("moveWorkingMemory");
+    assert!(moved.contains("/api/working-memories/move"), "{moved}");
+    assert!(moved.contains("session_id: sessionId"), "{moved}");
+    assert!(moved.contains("repo: memoryRepo"), "{moved}");
+    let view = crate::tests::app_js_function("viewWorkingMemory");
+    assert!(view.contains("/api/working-memories?"), "{view}");
+    assert!(view.contains("session_id: line.sessionId"), "{view}");
+    let sse = crate::tests::app_js_function("processSseEvent");
+    assert!(sse.contains("event === \"working_memory\""), "{sse}");
+    assert!(
+        sse.contains("insertLiveMemoryLine(payload, turn.sessionId)"),
+        "{sse}"
+    );
+    let reload = crate::tests::app_js_function("loadSession");
+    assert!(
+        reload.contains("renderMemoryLines(payload.workingMemories, currentSessionId)"),
+        "{reload}"
+    );
+}
+
+#[test]
+fn a_working_memory_line_reaches_the_stream_after_the_session_it_belongs_to() {
+    let line = workspace_engine::WorkingMemoryLine {
+        event: workspace_engine::WorkingMemoryEvent {
+            task_id: "task_1".to_string(),
+            kind: workspace_engine::WorkingMemoryEventKind::Saved,
+            memory_id: "w_00000001".to_string(),
+            version: 1,
+            title: WORKING_TITLE.to_string(),
+            scope: "project".to_string(),
+            project_key: Some("root_abc".to_string()),
+            memory_date_ms: 1_700_000_000_000,
+            message_id: Some("message_1".to_string()),
+            quote: Some(WORKING_QUOTE.to_string()),
+        },
+        can_move: true,
+    };
+    let Some(turn_event) = turn_progress_event(workspace_engine::TurnProgress::WorkingMemory(line))
+    else {
+        panic!("a working memory line is streamed");
+    };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    // The engine announces the session of a first message before it sends a
+    // line for what that message saved (a_working_memory_view); the page drops
+    // a line whose session it has not been told yet.
+    sender
+        .send(
+            turn_progress_event(workspace_engine::TurnProgress::Session(
+                "session_new".to_string(),
+            ))
+            .expect("a session event"),
+        )
+        .unwrap();
+    sender.send(turn_event).unwrap();
+    drop(sender);
+    let mut out: Vec<u8> = Vec::new();
+    relay_turn_events(
+        &mut out,
+        &CancelToken::new(),
+        None,
+        receiver,
+        Duration::from_millis(25),
+    )
+    .expect("relay");
+    let text = String::from_utf8_lossy(&out);
+    let session_at = text.find("event: session").expect("the session event");
+    let line_at = text
+        .find("event: working_memory")
+        .expect("the memory segment");
+    assert!(session_at < line_at, "{text}");
+    let payload = text
+        .split("event: working_memory")
+        .nth(1)
+        .and_then(|rest| rest.lines().find_map(|line| line.strip_prefix("data: ")))
+        .expect("a data line");
+    let payload: serde_json::Value = serde_json::from_str(payload).unwrap();
+    assert_eq!(payload["kind"], "saved");
+    assert_eq!(payload["memoryId"], "w_00000001");
+    assert_eq!(payload["title"], WORKING_TITLE);
+    assert_eq!(payload["canMove"], true);
+}

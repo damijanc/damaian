@@ -32,6 +32,9 @@ pub(crate) enum TurnEvent {
     /// The memory line to draw: a note about the code was saved, changed,
     /// held or used (spec 124 §5.6).
     CodeNote(Box<CodeNoteLine>),
+    /// The memory line to draw: what just happened to a working memory
+    /// (spec 125). The same event is in the session log.
+    WorkingMemory(Box<WorkingMemoryLine>),
     /// Notes the turn ended without delivering, oldest first, sent just before
     /// its `Done` or `Failed` so the window can send them as the next turn or
     /// put them back in the composer (D7). A turn that paused carries them
@@ -147,6 +150,11 @@ pub(crate) fn relay_turn_events<W: Write + ?Sized>(
                         TurnEvent::CodeNote(line) => {
                             write_sse_event(out, "code_note", &serde_json::json!(line).to_string())
                         }
+                        TurnEvent::WorkingMemory(line) => write_sse_event(
+                            out,
+                            "working_memory",
+                            &serde_json::json!(line).to_string(),
+                        ),
                         TurnEvent::NotesReturned(returned) => write_sse_event(
                             out,
                             "notes_returned",

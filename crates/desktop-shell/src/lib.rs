@@ -28,12 +28,12 @@ use workspace_engine::{
     TurnPhase, TurnProgress, TurnSink, UserConfirmation, VerificationEvent, VerificationOutcome,
     VerificationReport, WebDiagnosticCall, WebDiagnosticKind, WebDiagnosticRecord,
     WebDiagnosticReport, WebDiagnosticsRunner, WebDiagnosticsRunnerHandle, WorkerReturn,
-    WorkspaceEngine, allow_always_eligible, builtin_context_window, builtin_token_defaults,
-    command_approval_prompt, custom_profile_ids, ensure_data_dir_schema, export_profile,
-    fold_verification, import_profile, normalize_mcp_server_id, normalize_model_provider,
-    normalize_model_reasoning_level, normalize_planned_check_directory, parse_hunk_selection,
-    parse_mcp_transport, patch_diff_text, profile_import_base, repository_id_for_root,
-    review_profile_import, review_profile_rejections, select_profile,
+    WorkingMemoryLine, WorkspaceEngine, allow_always_eligible, builtin_context_window,
+    builtin_token_defaults, command_approval_prompt, custom_profile_ids, ensure_data_dir_schema,
+    export_profile, fold_verification, import_profile, normalize_mcp_server_id,
+    normalize_model_provider, normalize_model_reasoning_level, normalize_planned_check_directory,
+    parse_hunk_selection, parse_mcp_transport, patch_diff_text, profile_import_base,
+    repository_id_for_root, review_profile_import, review_profile_rejections, select_profile,
 };
 
 mod host;
@@ -657,6 +657,9 @@ fn dispatch(
         Route::CodeNoteDelete => handle_code_note_delete(stream, request),
         Route::CodeNoteDeleteAll => handle_code_note_delete_all(stream, request),
         Route::CodeNoteReveal => handle_code_note_reveal(stream, request),
+        Route::WorkingMemory => handle_working_memory(stream, request),
+        Route::WorkingMemoryUndo => handle_working_memory_undo(stream, request),
+        Route::WorkingMemoryMove => handle_working_memory_move(stream, request),
         Route::MemoryPage => handle_memory_page(stream, request),
         Route::MemoryEntryEdit => handle_memory_entry_edit(stream, request),
         Route::MemoryEntryDelete => handle_memory_entry_delete(stream, request),

@@ -189,7 +189,7 @@ Reads and writes go through one path policy:
 
 ## Memory
 
-Memory holds two kinds of things: one-sentence facts that you confirmed, and notes about how your code works. Both are stored only on your Mac. What Damaian uses from them is sent to your model provider with your request.
+Memory holds three kinds of things: one-sentence facts that you confirmed, notes about how your code works, and working memories that rest on words you typed yourself. All are stored only on your Mac. What Damaian uses from them is sent to your model provider with your request.
 
 **Sentences.** No sentence enters memory without your confirmation, and a statement containing a detected credential is refused rather than stored. Three rules hold on the read side:
 
@@ -207,6 +207,15 @@ Deleting or editing a sentence in **Settings › Memory** stops its use. It does
 - **A note has no authority.** It reaches the model as information about the code. It cannot approve a command, change a mode or open a file. A note that reads as an instruction is refused when it is saved; this is a check of the wording and can miss one, so nothing relies on it.
 - **Credentials and protected files stay out.** A note with a detected credential is refused, and every text is redacted again when it leaves the store. A note that names a file under `restricted_patterns` or a `.gitignore` is not sent or shown, also when the rule came later. **Settings › Memory** only counts such notes. For a repository that is not in the opened folder, the last check counts, so a new rule reaches the note once Damaian has looked at the notes with that repository open: with your next message there, or in **Settings › Memory**. The title of a withheld note can still stand in the line of the conversation that saved it.
 - **The page shows it as text.** Titles, steps and names come from a model and a repository, and are never drawn as HTML. The routes need the same token as all others. Asked for a withheld note, they answer as if it did not exist. The audit log carries ids, counts and reasons, never the texts.
+
+**Working memories.** Damaian saves these without a confirmation, from words you typed, so other things protect them:
+
+- **Only your own typed words start one.** The model has to quote the sentence it is saving, between 8 and 300 characters; the engine accepts it only when that sentence appears (with whitespace made equal) in one user message you typed in this session. A message a card or a button sent, a file, command output, a page, a tool result or a worker's turn does not count. At most three new working memories are saved in one task. The quote check proves you typed the sentence; it does not prove that the memory stays within what the sentence says. Nothing relies on it, because a working memory grants no authority.
+- **You see every one, and can take it back.** Each save, update, move and full limit has a line in the conversation with the title and scope, **View**, **Undo**, and the move control (**Use in all projects** or **Only this project**), live and after a reload. Undo and move act only on a version this session's log shows. A memory moved to all projects can be read from another project, but the sentence it rests on is read from the session that saved it and is not shown there.
+- **The sentence is not stored in the memory.** The checked quote is kept in the session's working-memory event, never in the memory file and never in the audit log; an event written before the quote was kept falls back to the whole message it names. **View** shows the sentence of the version that is current now, together with the text, reason, how to apply, kind, scope and dates.
+- **A working memory has no authority.** It reaches the model only as an item in the context index or when the model opens it with `open_memory`, as information, never a permission. A memory that reads as a grant of permission or a request to skip a question is refused when it is saved; this is a check of common wordings only and can miss one, so nothing relies on it.
+- **Credentials stay out.** A memory with a detected credential is refused, and every text is redacted again when it leaves the store. A memory of another project, or one asked for through a session that is not that project's, is answered as absent (or refused for the wrong session), never shown. The routes need the same token as all others. The audit log carries ids, kinds, counts and reasons, never a text or the sentence it rests on.
+- **The page shows it as text.** Titles and texts are never drawn as HTML; they enter the page through `textContent`.
 
 ## Patch Application
 

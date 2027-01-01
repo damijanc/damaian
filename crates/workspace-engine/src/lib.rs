@@ -121,7 +121,8 @@ pub use chat::{
     McpTokenResolver, MemoryDisplayEntry, PausedTurns, PendingFetchCall, PhaseKind,
     PlanRevisionCheck, PlanRevisionStep, PlanWorkerPrompt, PullRequestProposalOutcome,
     ResumeDecisionOptions, RoundBudgetDecision, RoundBudgetPause, TurnPhase, TurnProgress,
-    TurnSink, UnreadableCodeNote, load_pull_request_proposal,
+    TurnSink, UnreadableCodeNote, WorkingMemoryContent, WorkingMemoryLine, WorkingMemoryMove,
+    WorkingMemoryUndo, WorkingMemoryView, load_pull_request_proposal,
 };
 pub use chat_commands::{
     ChatCommandRun, ChatCommandState, Playable, STORED_OUTPUT_CHARS, playable, runs_for_turn,

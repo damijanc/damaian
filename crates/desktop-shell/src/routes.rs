@@ -90,6 +90,9 @@ pub(crate) enum Route {
     CodeNoteDelete,
     CodeNoteDeleteAll,
     CodeNoteReveal,
+    WorkingMemory,
+    WorkingMemoryUndo,
+    WorkingMemoryMove,
     MemoryPage,
     MemoryEntryEdit,
     MemoryEntryDelete,
@@ -328,6 +331,17 @@ pub(crate) const ROUTES: &[(&str, &str, Route)] = &[
         Route::CodeNoteDeleteAll,
     ),
     ("POST", "/api/code-notes/reveal", Route::CodeNoteReveal),
+    ("GET", "/api/working-memories", Route::WorkingMemory),
+    (
+        "POST",
+        "/api/working-memories/undo",
+        Route::WorkingMemoryUndo,
+    ),
+    (
+        "POST",
+        "/api/working-memories/move",
+        Route::WorkingMemoryMove,
+    ),
     ("GET", "/api/memory", Route::MemoryPage),
     ("POST", "/api/memory/edit", Route::MemoryEntryEdit),
     ("POST", "/api/memory/delete", Route::MemoryEntryDelete),
@@ -662,6 +676,11 @@ impl Route {
             | Route::CodeNoteDelete
             | Route::CodeNoteDeleteAll
             | Route::CodeNoteReveal
+            // Spec 125: the user reads or decides about a working memory.
+            // No turn runs.
+            | Route::WorkingMemory
+            | Route::WorkingMemoryUndo
+            | Route::WorkingMemoryMove
             | Route::MemoryPage
             | Route::MemoryEntryEdit
             | Route::MemoryEntryDelete

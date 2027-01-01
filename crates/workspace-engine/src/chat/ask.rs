@@ -349,6 +349,13 @@ impl ChatOrchestrator {
                 prompt,
             )?;
         }
+        // Before the turn reports anything of its own — a typed "Remember
+        // that …" saves right below and sends its line — and before context
+        // assembly, which can take a while on a large repository: a client
+        // that stops during it must still know which session it stopped, and
+        // the window drops a memory line for a session it has not been told
+        // about yet.
+        sink.session(&session.id);
         // Spec 29 §5.2: an explicit request is still a proposal. The user's own
         // sentence is the statement, so no model paraphrase or extra round trip
         // sits between what they asked and what the card will show.
@@ -358,6 +365,7 @@ impl ChatOrchestrator {
             Some(&task.id),
             &user_message.id,
             prompt,
+            Some(&mut *sink),
         )?;
         self.take_turn_checkpoint(
             repository_root,
@@ -367,10 +375,6 @@ impl ChatOrchestrator {
             position,
             Some(&user_message.id),
         );
-
-        // Before context assembly, which can take a while on a large repository:
-        // a client that stops during it must still know which session it stopped.
-        sink.session(&session.id);
         sink.phase(
             PhaseKind::Context,
             "",

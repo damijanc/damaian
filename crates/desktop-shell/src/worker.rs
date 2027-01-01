@@ -1606,7 +1606,8 @@ impl ProgressSink<'_> {
             | TurnProgress::WebDiagnostic(_)
             | TurnProgress::Context(_)
             | TurnProgress::StatusRow { .. }
-            | TurnProgress::CodeNote(_) => {}
+            | TurnProgress::CodeNote(_)
+            | TurnProgress::WorkingMemory(_) => {}
         }
     }
 }

@@ -4872,6 +4872,13 @@ body.review-panel-resizing {
   flex: none;
 }
 
+/* Where a memory applies, beside its title (spec 125). */
+.memory-line-scope {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 /* A note in the browser's own `dialog`. `display` is set for the open one only,
    since a closed one must stay hidden. */
 .app-dialog.memory-note-dialog {
@@ -4949,9 +4956,18 @@ body.review-panel-resizing {
 }
 
 .memory-note-hands-on,
+.memory-note-meta,
 .memory-note-date {
   color: var(--muted);
   font-size: 12px;
+}
+
+/* The user's own words that the memory rests on, quoted as they were typed. */
+.memory-note-quote {
+  margin: 0;
+  border-left: 2px solid var(--line);
+  padding-left: 10px;
+  color: var(--ink);
 }
 
 .memory-note-status {

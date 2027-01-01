@@ -375,6 +375,23 @@ pub(crate) fn handle_session(stream: &mut dyn Write, request: &Request) -> Resul
         .chat_orchestrator
         .code_note_lines(&session_id)
         .map_err(|error| error.to_string())?;
+    // Spec 125 §5: what happened to the working memories in this session, so
+    // each line is drawn again with the actions that still apply. Whether
+    // "Use in all projects" still applies is the repository's own setting,
+    // which a session's id alone cannot say: when the window names the
+    // session's repository, the engine for that repository decides. A
+    // repository that cannot be read draws the lines as the default config
+    // does, and the move route still refuses on the repository's setting.
+    let repo_engine = request
+        .param("repo")
+        .filter(|repo| repository_id_for_root(Path::new(repo)) == session.repository_id)
+        .and_then(|repo| engine_for_repo(&repo).ok());
+    let working_memories = repo_engine
+        .as_ref()
+        .unwrap_or(&engine)
+        .chat_orchestrator
+        .working_memory_lines(&session_id)
+        .map_err(|error| error.to_string())?;
     // The skill the user chose for a task that is still open, for the composer's
     // chip (spec 118 §5.4). One the model loaded was nobody's choice.
     let open_task = task_control
@@ -396,7 +413,7 @@ pub(crate) fn handle_session(stream: &mut dyn Write, request: &Request) -> Resul
         200,
         "application/json",
         &format!(
-            "{{\"session\":{},\"messages\":[{}],\"tasks\":[{}],\"conversationView\":{},\"contextState\":{{\"pins\":{},\"restrictedPaths\":{}}},\"verification\":{},\"taskControl\":{},\"workerReturns\":{},\"patches\":{},\"turnNotices\":{},\"chatCommandRuns\":{},\"codeNotes\":{},\"taskOffers\":{},\"activeSkill\":{}}}",
+            "{{\"session\":{},\"messages\":[{}],\"tasks\":[{}],\"conversationView\":{},\"contextState\":{{\"pins\":{},\"restrictedPaths\":{}}},\"verification\":{},\"taskControl\":{},\"workerReturns\":{},\"patches\":{},\"turnNotices\":{},\"chatCommandRuns\":{},\"codeNotes\":{},\"workingMemories\":{},\"taskOffers\":{},\"activeSkill\":{}}}",
             session_json(&session, engine.session_store.session_mode(&session.id)),
             messages_json(&messages, &question_states),
             task_states_json_with_outcomes(
@@ -421,6 +438,7 @@ pub(crate) fn handle_session(stream: &mut dyn Write, request: &Request) -> Resul
             serde_json::to_string(&turn_notices).unwrap_or_else(|_| "[]".to_string()),
             serde_json::to_string(&chat_command_runs).unwrap_or_else(|_| "[]".to_string()),
             serde_json::to_string(&code_notes).unwrap_or_else(|_| "[]".to_string()),
+            serde_json::to_string(&working_memories).unwrap_or_else(|_| "[]".to_string()),
             task_offers_json(
                 &engine,
                 &request.param("repo").unwrap_or_default(),

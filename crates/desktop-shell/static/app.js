@@ -21029,9 +21029,50 @@ function memoryLineText(event) {
   }
 }
 
+// Working memories (spec 125) use the same lines as the notes about the code.
+// A working-memory event names its subject `memoryId`; a note's names `noteId`.
+function isWorkingMemoryLine(event) {
+  return event.memoryId !== undefined;
+}
+
+function workingMemoryScopeLabel(event) {
+  return event.scope === "all_projects" ? "All projects" : "This project";
+}
+
+function workingMemoryLineText(event) {
+  switch (event.kind) {
+    case "saved":
+      return `Saved to memory: ${event.title}`;
+    case "updated":
+      return `Updated in memory: ${event.title}`;
+    case "moved":
+      return `Moved in memory: ${event.title}`;
+    case "undone":
+      return `Taken back: ${event.title}`;
+    case "limit_reached": {
+      const scope = event.scope === "all_projects" ? "all projects" : "this project";
+      return `Memory is full for ${scope}. Delete something in Settings to save more.`;
+    }
+    default:
+      return "";
+  }
+}
+
+const WORKING_MEMORY_CHANGES = ["saved", "updated", "moved"];
+
 // Two lines with one key say the same thing. A note opened twice in a turn is
 // one use of it.
 function memoryLineKey(event) {
+  if (isWorkingMemoryLine(event)) {
+    return [
+      "working",
+      event.kind,
+      event.taskId,
+      event.memoryId,
+      event.version,
+      event.memoryDateMs,
+    ].join(" ");
+  }
   return event.kind === "used"
     ? `used ${event.taskId} ${event.noteId}`
     : [event.kind, event.taskId, event.noteId, event.version, event.noteDateMs].join(" ");
@@ -21050,13 +21091,15 @@ function createMemoryLine(event, sessionId) {
 // `note` is what an action came to, after the line's own text.
 function drawMemoryLine(line, note = "", { gone = false } = {}) {
   const { element, event } = line;
+  const working = isWorkingMemoryLine(event);
   const hadFocus = element.contains(document.activeElement);
   element.dataset.kind = event.kind;
-  element.dataset.noteId = event.noteId;
+  element.dataset.noteId = event.noteId ?? "";
+  element.dataset.memoryId = event.memoryId ?? "";
   element.dataset.key = memoryLineKey(event);
   const text = document.createElement("span");
   text.className = "memory-line-text";
-  const said = memoryLineText(event);
+  const said = working ? workingMemoryLineText(event) : memoryLineText(event);
   text.textContent = note ? `${said}${said.endsWith(".") ? "" : "."} ${note}` : said;
   const actions = document.createElement("span");
   actions.className = "memory-line-actions";
@@ -21081,17 +21124,39 @@ function drawMemoryLine(line, note = "", { gone = false } = {}) {
     actions.append(button);
     return button;
   };
-  if (!gone && ["saved", "updated", "held", "used"].includes(event.kind)) {
-    const view = add("View", () => viewMemoryNote(line));
-    // The line of a use does not name what was used.
-    if (event.kind === "used") view.setAttribute("aria-label", `View: ${event.title}`);
+  if (working) {
+    if (!gone && WORKING_MEMORY_CHANGES.includes(event.kind)) {
+      add("View", () => viewWorkingMemory(line));
+    }
+    if (!note && WORKING_MEMORY_CHANGES.includes(event.kind)) {
+      add("Undo", () => takeBackWorkingMemory(line));
+    }
+    if (!note && event.canMove) {
+      add(event.scope === "all_projects" ? "Only this project" : "Use in all projects", () =>
+        moveWorkingMemory(line, event.scope !== "all_projects"),
+      );
+    }
+  } else {
+    if (!gone && ["saved", "updated", "held", "used"].includes(event.kind)) {
+      const view = add("View", () => viewMemoryNote(line));
+      // The line of a use does not name what was used.
+      if (event.kind === "used") view.setAttribute("aria-label", `View: ${event.title}`);
+    }
+    if (!note && ["saved", "updated"].includes(event.kind)) add("Undo", () => takeBackMemory(line));
+    if (event.canChoose) {
+      add("Use new version", () => chooseMemoryVersion(line, true));
+      add("Keep mine", () => chooseMemoryVersion(line, false));
+    }
   }
-  if (!note && ["saved", "updated"].includes(event.kind)) add("Undo", () => takeBackMemory(line));
-  if (event.canChoose) {
-    add("Use new version", () => chooseMemoryVersion(line, true));
-    add("Keep mine", () => chooseMemoryVersion(line, false));
+  const parts = [text];
+  if (working && event.kind !== "limit_reached") {
+    const scope = document.createElement("span");
+    scope.className = "memory-line-scope";
+    scope.textContent = workingMemoryScopeLabel(event);
+    parts.push(scope);
   }
-  element.replaceChildren(text, ...(actions.childElementCount ? [actions] : []));
+  if (actions.childElementCount) parts.push(actions);
+  element.replaceChildren(...parts);
   if (hadFocus) element.focus({ preventScroll: true });
 }
 
@@ -21110,6 +21175,51 @@ async function takeBackMemory(line) {
     drawMemoryLine(line, MEMORY_CHANGED_SINCE);
   } else if (outcome === "too_old") {
     drawMemoryLine(line, "The version before it is not kept any more.");
+  } else {
+    drawMemoryLine(line, "It is not in memory any more.", { gone: true });
+  }
+}
+
+async function takeBackWorkingMemory(line) {
+  const { event, sessionId } = line;
+  const { outcome, line: undone } = await api(
+    "/api/working-memories/undo",
+    form({ session_id: sessionId, memory_id: event.memoryId, version: event.version }),
+  );
+  if (outcome === "undone") {
+    line.event = undone;
+    drawMemoryLine(line);
+  } else if (outcome === "changed_since") {
+    drawMemoryLine(line, MEMORY_CHANGED_SINCE);
+  } else if (outcome === "too_old") {
+    drawMemoryLine(line, "The version before it is not kept any more.");
+  } else {
+    drawMemoryLine(line, "It is not in memory any more.", { gone: true });
+  }
+}
+
+async function moveWorkingMemory(line, toAllProjects) {
+  const { event, sessionId } = line;
+  const memoryRepo = patchRepoFor(sessionId) || repo();
+  const { outcome, line: moved } = await api(
+    "/api/working-memories/move",
+    form({
+      repo: memoryRepo,
+      session_id: sessionId,
+      memory_id: event.memoryId,
+      version: event.version,
+      to_all_projects: toAllProjects ? "true" : "false",
+    }),
+  );
+  if (outcome === "moved") {
+    line.event = moved;
+    drawMemoryLine(line);
+  } else if (outcome === "changed_since") {
+    drawMemoryLine(line, MEMORY_CHANGED_SINCE);
+  } else if (outcome === "full") {
+    drawMemoryLine(line, "Memory is full there. Delete something in Settings first.");
+  } else if (outcome === "off") {
+    drawMemoryLine(line, "Memory for all projects is turned off in Settings.");
   } else {
     drawMemoryLine(line, "It is not in memory any more.", { gone: true });
   }
@@ -21167,7 +21277,7 @@ function renderMemoryLines(events, sessionId) {
   }
 }
 
-// One line while the turn works (`code_note` in its stream).
+// One line while the turn works (`code_note` or `working_memory` in its stream).
 function insertLiveMemoryLine(event, sessionId) {
   if (hasMemoryLine(event)) return;
   const log = $("chat-log");
@@ -21202,6 +21312,88 @@ async function viewMemoryNote(line) {
   const view = await api(`/api/code-notes?${query}`);
   // The user went elsewhere while it was read.
   if (line.element.isConnected) showMemoryNote(noteRepo, view);
+}
+
+async function viewWorkingMemory(line) {
+  const memoryRepo = patchRepoFor(line.sessionId) || repo();
+  const query = new URLSearchParams({
+    repo: memoryRepo,
+    session_id: line.sessionId,
+    id: line.event.memoryId,
+  });
+  const view = await api(`/api/working-memories?${query}`);
+  // The user went elsewhere while it was read.
+  if (line.element.isConnected) showWorkingMemory(view.memory, view.quote);
+}
+
+const WORKING_MEMORY_KIND_LABELS = {
+  how_to_work: "How to work",
+  how_to_do: "How to do it",
+  decision: "Decision",
+  where_to_find: "Where to find it",
+};
+
+// One memory in a dialog of the browser's own, like a note about the code: it
+// holds the focus, closes with Escape and gives the focus back. The sentence it
+// rests on comes from the session; the memory itself does not hold it.
+function showWorkingMemory(memory, quote) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "app-dialog memory-note-dialog";
+  dialog.setAttribute("aria-labelledby", "working-memory-title");
+  dialog.setAttribute("closedby", "any");
+  const title = document.createElement("h1");
+  title.id = "working-memory-title";
+  title.className = "app-dialog-title";
+  title.textContent = memory.title;
+  const body = document.createElement("div");
+  body.className = "memory-note-body";
+  body.tabIndex = 0;
+  body.setAttribute("role", "region");
+  body.setAttribute("aria-labelledby", "working-memory-title");
+  const section = document.createElement("section");
+  section.className = "memory-note-version";
+  const addText = (tag, className, text) => {
+    const element = document.createElement(tag);
+    element.className = className;
+    element.textContent = text;
+    section.append(element);
+    return element;
+  };
+  addText("p", "memory-note-summary", memory.text);
+  if (memory.reason) {
+    addText("h2", "memory-note-heading", "Why");
+    addText("p", "memory-note-summary", memory.reason);
+  }
+  if (memory.howToApply) {
+    addText("h2", "memory-note-heading", "How to apply");
+    addText("p", "memory-note-summary", memory.howToApply);
+  }
+  const kind = WORKING_MEMORY_KIND_LABELS[memory.kind] || memory.kind;
+  const scope = memory.scope === "all_projects" ? "All projects" : "This project";
+  addText("p", "memory-note-meta", `${kind} · ${scope}`);
+  const saved = memoryDate(memory.createdAtMs);
+  const updated =
+    memory.updatedAtMs !== memory.createdAtMs ? `, updated ${memoryDate(memory.updatedAtMs)}` : "";
+  addText("p", "memory-note-date", `Saved ${saved}${updated}.`);
+  if (memory.editedByUser) {
+    addText("p", "memory-note-date", "You edited this memory by hand.");
+  }
+  if (quote) {
+    addText("h2", "memory-note-heading", "From your message");
+    addText("blockquote", "memory-note-quote", quote);
+  }
+  body.append(section);
+  const actions = document.createElement("div");
+  actions.className = "app-dialog-actions";
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "app-dialog-btn";
+  close.autofocus = true;
+  close.textContent = "Close";
+  close.addEventListener("click", () => dialog.close());
+  actions.append(close);
+  dialog.append(title, body, actions);
+  openMemoryDialog(dialog);
 }
 
 // One note in a dialog of the browser's own: it holds the focus, closes with
@@ -23748,6 +23940,7 @@ async function loadSession(sessionId) {
   openSessionPatches = payload.patches || [];
   renderPatchLines(openSessionPatches, patchRepoFor(currentSessionId));
   renderMemoryLines(payload.codeNotes, currentSessionId);
+  renderMemoryLines(payload.workingMemories, currentSessionId);
   // Spec 100: a completed worker's durable result follows the conversation it
   // belongs to, with its own explicit continuation.
   renderWorkerResultCards(payload.workerReturns);
@@ -24231,6 +24424,9 @@ async function processSseEvent(raw, handlers, turn = null) {
     insertLiveStatusRow(payload);
   }
   if (event === "code_note" && turn?.sessionId && turn.sessionId === currentSessionId) {
+    insertLiveMemoryLine(payload, turn.sessionId);
+  }
+  if (event === "working_memory" && turn?.sessionId && turn.sessionId === currentSessionId) {
     insertLiveMemoryLine(payload, turn.sessionId);
   }
   if (event === "notes_returned" && turn) turn.returned = payload.notes || [];

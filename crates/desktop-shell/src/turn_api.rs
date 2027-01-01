@@ -1311,6 +1311,7 @@ pub(crate) fn turn_progress_event(progress: TurnProgress) -> Option<TurnEvent> {
             can_choose: event.kind == CodeNoteEventKind::Held,
             event,
         }))),
+        TurnProgress::WorkingMemory(line) => Some(TurnEvent::WorkingMemory(Box::new(line))),
         TurnProgress::Paused | TurnProgress::Resumed | TurnProgress::ProtectedPaths(_) => None,
     }
 }

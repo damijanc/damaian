@@ -7179,7 +7179,8 @@ const CODE_NOTE_EVENT: &str = "code_note_event";
 const FILE_READ_EVENT: &str = "file_read_recorded";
 
 /// One thing that happened to a working memory in a session (spec 125). It
-/// holds the title, which the store has redacted, and no other text.
+/// holds the title, which the store has redacted, and, when one was checked,
+/// the user's quote; no other memory text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkingMemoryEvent {
@@ -7192,6 +7193,15 @@ pub struct WorkingMemoryEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_key: Option<String>,
     pub memory_date_ms: u128,
+    /// The typed user message the memory rests on, so the conversation can read
+    /// that sentence back from the session (spec 125 Task 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    /// The checked quote from the user's message (spec 125 Task 4). Kept in
+    /// the session's event, never in the memory or the audit log; older events
+    /// have none and fall back to the whole message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -7199,6 +7209,7 @@ pub struct WorkingMemoryEvent {
 pub enum WorkingMemoryEventKind {
     Saved,
     Updated,
+    Moved,
     Undone,
     LimitReached,
 }

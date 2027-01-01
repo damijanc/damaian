@@ -272,6 +272,9 @@ pub enum TurnProgress {
     /// What just happened to a note about the code (spec 124), so an open
     /// conversation shows its line now. The same event is in the session log.
     CodeNote(crate::session::CodeNoteEvent),
+    /// What just happened to a working memory (spec 125), so an open
+    /// conversation shows its line now. The same event is in the session log.
+    WorkingMemory(WorkingMemoryLine),
 }
 
 /// The per-turn side channel: where answer tokens go, where progress goes, and

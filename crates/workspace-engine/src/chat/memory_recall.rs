@@ -17,13 +17,14 @@ impl ChatOrchestrator {
         task_id: Option<&str>,
         message_id: &str,
         prompt: &str,
+        sink: Option<&mut TurnSink<'_>>,
     ) -> Result<Option<String>> {
         // Spec 125 D14: while working memories are on, a typed "Remember
         // that …" saves directly through the same checks. With the switch
         // off, for a worker, or from a message nobody typed, the old proposal
         // path below stays exactly as it was.
         let note =
-            self.save_explicit_working_memory(root, session_id, task_id, message_id, prompt)?;
+            self.save_explicit_working_memory(root, session_id, task_id, message_id, prompt, sink)?;
         if note.is_some() {
             return Ok(note);
         }

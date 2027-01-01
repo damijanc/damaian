@@ -9,7 +9,8 @@ use super::*;
 use workspace_engine::config::ConfigScope;
 use workspace_engine::{
     CodeMemoryPage, CodeNoteChange, MemoryEntry, MemoryProvenance, MemoryState, MemoryTarget,
-    NoteRefusal, NoteTexts, SeenNote, Verification,
+    NoteRefusal, NoteTexts, SeenNote, Verification, WorkingMemoryLine, WorkingMemoryMove,
+    WorkingMemoryUndo,
 };
 
 /// `GET /api/memory-proposals`: what is still waiting for a decision in this
@@ -276,6 +277,133 @@ pub(crate) fn handle_code_note_resolve(
         CodeNoteChoice::ChangedSince => ("changed_since", None),
     };
     write_code_note_outcome(stream, request, outcome, line)
+}
+
+/// The one answer for a memory that cannot be shown. Whether it was deleted,
+/// taken back or belongs to another project is not said, since that would tell
+/// that it exists.
+const WORKING_MEMORY_NOT_AVAILABLE: &str = "This memory is not available. It may have been \
+     deleted, or it belongs to another project.";
+
+/// `GET /api/working-memories?repo=&session_id=&id=`: one memory with the words
+/// of the user it rests on, read from this session. The engine is built for the
+/// repository, so its restrictions and project identity decide what is shown.
+pub(crate) fn handle_working_memory(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let repo = required_param(request, "repo")?;
+    let session_id = required_param(request, "session_id")?;
+    let memory_id = required_param(request, "id")?;
+    let engine = engine_for_repo(&repo)?;
+    require_session_in_repository(&engine, &session_id, &repo)?;
+    let view = engine
+        .chat_orchestrator
+        .view_working_memory(Path::new(&repo), &session_id, &memory_id)
+        .map_err(|error| error.to_string())?;
+    let Some(view) = view else {
+        return write_response(
+            stream,
+            request,
+            404,
+            "application/json",
+            &json_error(WORKING_MEMORY_NOT_AVAILABLE),
+        );
+    };
+    write_response(
+        stream,
+        request,
+        200,
+        "application/json",
+        &serde_json::to_string(&view).map_err(|error| error.to_string())?,
+    )
+}
+
+/// `POST /api/working-memories/undo`: takes back the version that a line of
+/// this session shows, and only that one. A version the session's log does not
+/// show is refused.
+pub(crate) fn handle_working_memory_undo(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let session_id = required_form(&form, "session_id")?;
+    let memory_id = required_form(&form, "memory_id")?;
+    let version = required_form(&form, "version")?
+        .parse::<u32>()
+        .map_err(|_| "version must be a number".to_string())?;
+    let undone = default_engine()?
+        .chat_orchestrator
+        .undo_working_memory(&session_id, &memory_id, version)
+        .map_err(|error| error.to_string())?;
+    let (outcome, line) = match undone {
+        // Undoing a move brings back the line the move replaced, with its
+        // buttons; the engine's line carries whether it can move.
+        WorkingMemoryUndo::Undone(line) => ("undone", Some(*line)),
+        WorkingMemoryUndo::ChangedSince => ("changed_since", None),
+        WorkingMemoryUndo::TooOld => ("too_old", None),
+        WorkingMemoryUndo::Gone => ("gone", None),
+    };
+    write_working_memory_outcome(stream, request, outcome, line)
+}
+
+/// `POST /api/working-memories/move`: moves the memory that a line of this
+/// session shows to the other scope. Only a version this session's log shows
+/// may move.
+pub(crate) fn handle_working_memory_move(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let repo = required_form(&form, "repo")?;
+    let session_id = required_form(&form, "session_id")?;
+    let memory_id = required_form(&form, "memory_id")?;
+    let version = required_form(&form, "version")?
+        .parse::<u32>()
+        .map_err(|_| "version must be a number".to_string())?;
+    let to_all_projects = required_form(&form, "to_all_projects")?
+        .parse::<bool>()
+        .map_err(|_| "to_all_projects must be true or false".to_string())?;
+    let engine = engine_for_repo(&repo)?;
+    require_session_in_repository(&engine, &session_id, &repo)?;
+    let moved = engine
+        .chat_orchestrator
+        .move_working_memory(
+            Path::new(&repo),
+            &session_id,
+            &memory_id,
+            version,
+            to_all_projects,
+        )
+        .map_err(|error| error.to_string())?;
+    let (outcome, line) = match moved {
+        WorkingMemoryMove::Moved(event) => {
+            let can_move =
+                event.scope == "all_projects" || engine.config.working_memory_all_projects_enabled;
+            ("moved", Some(WorkingMemoryLine { event, can_move }))
+        }
+        WorkingMemoryMove::ChangedSince => ("changed_since", None),
+        WorkingMemoryMove::Gone => ("gone", None),
+        WorkingMemoryMove::Full => ("full", None),
+        WorkingMemoryMove::Off => ("off", None),
+    };
+    write_working_memory_outcome(stream, request, outcome, line)
+}
+
+/// What an action came to, and the line to draw for it when there is one.
+fn write_working_memory_outcome(
+    stream: &mut dyn Write,
+    request: &Request,
+    outcome: &str,
+    line: Option<WorkingMemoryLine>,
+) -> Result<(), String> {
+    write_response(
+        stream,
+        request,
+        200,
+        "application/json",
+        &serde_json::json!({ "outcome": outcome, "line": line }).to_string(),
+    )
 }
 
 /// What an action came to, and the line to draw for it when there is one.

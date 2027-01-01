@@ -27,10 +27,11 @@ fn project_key_cache() -> &'static Mutex<HashMap<(PathBuf, String), String>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Off until Task 4 turns it on. The one place the constant is checked is
-/// [`ChatOrchestrator::working_memory_is_on`]. Tests call
-/// [`ChatOrchestrator::enable_working_memory_for_tests`].
-const WORKING_MEMORY_FEATURE_ENABLED: bool = false;
+/// Turned on in Task 4. The one place the constant is checked is
+/// [`ChatOrchestrator::working_memory_is_on`]. Tests may still call
+/// [`ChatOrchestrator::enable_working_memory_for_tests`], which names the
+/// feature explicitly; while the constant is on it changes nothing.
+const WORKING_MEMORY_FEATURE_ENABLED: bool = true;
 
 /// The shortest and longest quote the model may give (D10).
 const QUOTE_MIN_CHARS: usize = 8;
@@ -301,13 +302,13 @@ fn normalize_quote(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn is_typed_user_message(message: &ChatMessage) -> bool {
+pub(super) fn is_typed_user_message(message: &ChatMessage) -> bool {
     message.role == "user" && message.typed && message.kind.is_none()
 }
 
 /// The text the user typed in this message. Images and any service note are
 /// stored beside or around the words, never as typed text.
-fn typed_text_of(message: &ChatMessage) -> String {
+pub(super) fn typed_text_of(message: &ChatMessage) -> String {
     let mut text = message.content.clone();
     let placeholders = message.image_placeholders();
     if !placeholders.is_empty() && text.ends_with(&placeholders) {
@@ -474,7 +475,7 @@ fn render_index(
     }
 }
 
-fn scope_event_fields(scope: &WorkingMemoryScope) -> (String, Option<String>) {
+pub(super) fn scope_event_fields(scope: &WorkingMemoryScope) -> (String, Option<String>) {
     match scope {
         WorkingMemoryScope::Project(key) => ("project".to_string(), Some(key.clone())),
         WorkingMemoryScope::AllProjects => ("all_projects".to_string(), None),
@@ -594,7 +595,7 @@ impl ChatOrchestrator {
 
     /// Resolves the project key the same way `save_memory` does: the session's
     /// repository id, then spec 28's project identity.
-    fn session_project_key(
+    pub(super) fn session_project_key(
         &self,
         repository_root: &Path,
         session_id: &str,
@@ -668,7 +669,7 @@ impl ChatOrchestrator {
         self.visible_working_memories_for_key(&here)
     }
 
-    fn memory_is_visible(&self, memory: &WorkingMemory, here: &str) -> bool {
+    pub(super) fn memory_is_visible(&self, memory: &WorkingMemory, here: &str) -> bool {
         match &memory.scope {
             WorkingMemoryScope::Project(key) => key == here,
             WorkingMemoryScope::AllProjects => self.config.working_memory_all_projects_enabled,
@@ -803,7 +804,7 @@ impl ChatOrchestrator {
             .map_err(|error| error.to_string().into())
     }
 
-    fn find_quote_message(&self, session_id: &str, quote: &str) -> Answer<String> {
+    fn find_quote_message(&self, session_id: &str, quote: &str) -> Answer<(String, String)> {
         let normalized = normalize_quote(quote);
         let length = normalized.chars().count();
         if !(QUOTE_MIN_CHARS..=QUOTE_MAX_CHARS).contains(&length) {
@@ -824,7 +825,7 @@ impl ChatOrchestrator {
         for message in messages.iter().rev().filter(|m| is_typed_user_message(m)) {
             let text = typed_text_of(message);
             if normalize_quote(&text).contains(&normalized) {
-                return Ok(text);
+                return Ok((text, message.id.clone()));
             }
         }
         self.refuse_working_memory(
@@ -860,6 +861,7 @@ impl ChatOrchestrator {
         task_id: &str,
         input: SaveMemoryInput,
         asked_by_user: bool,
+        sink: Option<&mut TurnSink<'_>>,
     ) -> Answer<SavedMemory> {
         if !self.working_memory_is_on() {
             return self.refuse_working_memory("off", None, TURNED_OFF.to_string());
@@ -874,7 +876,7 @@ impl ChatOrchestrator {
                 "A worker saves no memories. Put what you found in your result.".to_string(),
             );
         }
-        let message = self.find_quote_message(session_id, &input.quote)?;
+        let (message, message_id) = self.find_quote_message(session_id, &input.quote)?;
         let says_all = says_all_projects(&message);
         let all_projects_enabled = self.config.working_memory_all_projects_enabled;
         let repository_id = self
@@ -1054,7 +1056,7 @@ impl ChatOrchestrator {
             None => match store.create(new) {
                 Ok(memory) => (memory, false),
                 Err(error) => {
-                    self.record_limit_once(session_id, task_id, &events, &error)?;
+                    self.record_limit_once(session_id, task_id, &events, &error, sink)?;
                     return self.store_refusal(error);
                 }
             },
@@ -1067,7 +1069,7 @@ impl ChatOrchestrator {
                 match saved {
                     Ok(memory) => (memory, true),
                     Err(error) => {
-                        self.record_limit_once(session_id, task_id, &events, &error)?;
+                        self.record_limit_once(session_id, task_id, &events, &error, sink)?;
                         return self.store_refusal(error);
                     }
                 }
@@ -1087,10 +1089,17 @@ impl ChatOrchestrator {
             scope: scope_kind,
             project_key,
             memory_date_ms: memory.updated_at_ms,
+            message_id: Some(message_id),
+            quote: Some(input.quote),
         };
         self.session_store
             .record_working_memory_event(session_id, &event)
             .map_err(|error| error.to_string())?;
+        if let Some(sink) = sink {
+            sink.progress(TurnProgress::WorkingMemory(
+                self.working_memory_line(&event),
+            ));
+        }
         Ok(SavedMemory {
             memory,
             updated,
@@ -1110,6 +1119,7 @@ impl ChatOrchestrator {
         task_id: &str,
         events: &[WorkingMemoryEvent],
         error: &WorkingMemoryError,
+        sink: Option<&mut TurnSink<'_>>,
     ) -> Answer<()> {
         let WorkingMemoryError::Refused(WorkingMemoryRefusal::Full { scope }) = error else {
             return Ok(());
@@ -1130,10 +1140,33 @@ impl ChatOrchestrator {
             scope: scope_kind,
             project_key,
             memory_date_ms: now_millis(),
+            message_id: None,
+            quote: None,
         };
         self.session_store
             .record_working_memory_event(session_id, &event)
-            .map_err(|error| error.to_string().into())
+            .map_err(|error| error.to_string())?;
+        if let Some(sink) = sink {
+            sink.progress(TurnProgress::WorkingMemory(
+                self.working_memory_line(&event),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn working_memory_line(&self, event: &WorkingMemoryEvent) -> WorkingMemoryLine {
+        let changes = matches!(
+            event.kind,
+            WorkingMemoryEventKind::Saved
+                | WorkingMemoryEventKind::Updated
+                | WorkingMemoryEventKind::Moved
+        );
+        WorkingMemoryLine {
+            event: event.clone(),
+            can_move: changes
+                && (event.scope == "all_projects"
+                    || self.config.working_memory_all_projects_enabled),
+        }
     }
 
     pub(super) fn handle_save_memory(
@@ -1147,6 +1180,7 @@ impl ChatOrchestrator {
             &cx.task.id,
             input,
             false,
+            Some(&mut *cx.sink),
         ) {
             Ok(saved) => saved,
             Err(refusal) => {
@@ -1314,6 +1348,7 @@ impl ChatOrchestrator {
         task_id: Option<&str>,
         message_id: &str,
         prompt: &str,
+        sink: Option<&mut TurnSink<'_>>,
     ) -> Result<Option<String>> {
         if !self.may_save_working_memories(session_id)? {
             return Ok(None);
@@ -1353,7 +1388,8 @@ impl ChatOrchestrator {
         let task_id = task_id.unwrap_or_default();
         let can_update = self.config.supports_native_tools();
         let refusal =
-            match self.save_working_memory(repository_root, session_id, task_id, input, true) {
+            match self.save_working_memory(repository_root, session_id, task_id, input, true, sink)
+            {
                 Ok(saved) => {
                     let scope = match saved.memory.scope {
                         WorkingMemoryScope::Project(_) => "this project",
