@@ -354,6 +354,18 @@ fn app_js_starts_a_test_only_from_its_button_and_renders_text_only() {
     }
 }
 
+/// WebKit, the app's engine, stretches a grid in a real `<dialog>` to the
+/// height of the window; Chrome does not.
+#[test]
+fn style_css_does_not_lay_out_a_real_dialog_as_a_grid() {
+    let css = super::STYLE_CSS;
+    let start = css
+        .find("\ndialog.app-dialog[open] {")
+        .expect("style.css should have a rule for real dialogs");
+    let rule = &css[start..start + css[start..].find('}').unwrap()];
+    assert!(rule.contains("display: flex;"), "{rule}");
+}
+
 /// The provider editor says so in plain words when the rule's estimate and
 /// the measured test image differ by more than a quarter, and says what to do.
 #[test]

@@ -1814,7 +1814,6 @@ button:disabled {
   min-width: min(420px, calc(100vw - 32px));
   max-width: calc(100vw - 32px);
   max-height: calc(100vh - 32px);
-  grid-template-rows: auto minmax(0, 1fr) auto auto;
 }
 
 .image-viewer-frame {
@@ -4892,10 +4891,6 @@ body.review-panel-resizing {
   display: none;
 }
 
-.memory-note-dialog[open] {
-  grid-template-rows: auto minmax(0, 1fr);
-}
-
 .memory-note-dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
@@ -5079,6 +5074,13 @@ body.review-panel-resizing {
   box-shadow:
     0 24px 60px rgba(31, 36, 40, 0.28),
     0 4px 12px rgba(31, 36, 40, 0.1);
+}
+
+/* Not a grid: WebKit, the app's engine, stretches a grid in a real dialog to
+   the height of the window. Chrome does not, so a browser does not show it. */
+dialog.app-dialog[open] {
+  display: flex;
+  flex-direction: column;
 }
 
 /* The allowlist migration lists exact commands, which need more width than a
