@@ -398,7 +398,7 @@ Checks skipped       npm run lint (packages/web) — declined by you
                      browser check — no running target
 Checks stale         none
 Behaviour verified   none
-Unverified steps     "understand existing retry logic" — no observable evidence
+Unverified steps     "understand existing retry logic" — nothing observed confirms it
 Remaining            Review the retry backoff constant; it was chosen arbitrarily
 User action needed   none
 ```

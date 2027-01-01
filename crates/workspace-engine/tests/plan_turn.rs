@@ -681,6 +681,109 @@ fn a_different_command_passing_leaves_the_step_blocked() {
     );
 }
 
+/// An engine that may run `./measure`, which always fails, and `./check`,
+/// which fails once, without asking.
+fn engine_with_a_failing_helper(repo: &Path) -> WorkspaceEngine {
+    fs::write(
+        repo.join("check"),
+        "#!/bin/sh\nif [ -f .fixed ]; then exit 0; fi\ntouch .fixed\nexit 1\n",
+    )
+    .unwrap();
+    fs::write(repo.join("measure"), "#!/bin/sh\nexit 3\n").unwrap();
+    for name in ["check", "measure"] {
+        fs::set_permissions(repo.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    without_setup_step(Config {
+        command_allowlist: vec!["./check".to_string(), "./measure".to_string()],
+        data_dir: repo.join(".damaian"),
+        enable_index_watcher: false,
+        require_approval_for_file_edits: true,
+        ..Config::default()
+    })
+}
+
+/// Found in a session on 2026-12-31: three helper commands of a measuring step
+/// failed on the way, the measuring itself was finished, and seven
+/// `complete_step` calls were refused because two of the helpers were never
+/// run again word for word. The task ended incomplete with its work done.
+#[test]
+fn a_failed_helper_command_does_not_block_a_finished_step() {
+    let repo = temp_repo("helper-failed");
+    let engine = engine_with_a_failing_helper(&repo);
+    let mut adapter = scripted(vec![
+        vec![call(
+            "propose_plan",
+            r#"{"steps":[{"title":"Measure it"},{"title":"Report"}]}"#,
+        )],
+        vec![call(
+            "run_command",
+            r#"{"command":"./measure","reason":"Measure"}"#,
+        )],
+        vec![call("complete_step", "{}")],
+    ]);
+
+    let result = ask(&engine, &repo, "Measure it", &mut adapter);
+    let plan = plan_of(&engine, &result).expect("the turn proposed a plan");
+
+    assert_eq!(plan.steps[0].status, StepStatus::Completed);
+    assert_eq!(plan.steps[1].status, StepStatus::InProgress);
+    assert!(
+        plan.steps[0].is_unverified(),
+        "a failed command confirms nothing: {:?}",
+        plan.steps[0].evidence
+    );
+    let messages = tool_results(&engine, &result);
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.contains("is complete")
+                && message.contains("`./measure` (exit code 3)")),
+        "the model is told which command failed: {messages:?}"
+    );
+}
+
+/// Both refusals name the command that has to succeed, and only that one.
+#[test]
+fn a_blocked_step_names_the_command_that_blocks_it() {
+    let repo = temp_repo("block-names-command");
+    let engine = engine_with_a_failing_helper(&repo);
+    let mut adapter = scripted(vec![
+        vec![call(
+            "propose_plan",
+            r#"{"steps":[{"title":"A"},{"title":"B"}]}"#,
+        )],
+        vec![call(
+            "run_command",
+            r#"{"command":"./measure","reason":"Measure"}"#,
+        )],
+        vec![call(
+            "run_command",
+            r#"{"command":"./check","reason":"Check it"}"#,
+        )],
+        vec![call("complete_step", "{}")],
+        vec![call("complete_step", "{}")],
+        vec![call(
+            "run_command",
+            r#"{"command":"./check","reason":"Check it again"}"#,
+        )],
+        vec![call("complete_step", "{}")],
+    ]);
+
+    let result = ask(&engine, &repo, "Do it", &mut adapter);
+    let plan = plan_of(&engine, &result).expect("the turn proposed a plan");
+    let messages = tool_results(&engine, &result);
+    for refusal in ["is blocked:", "is still blocked:"] {
+        let message = messages
+            .iter()
+            .find(|message| message.contains(refusal))
+            .unwrap_or_else(|| panic!("no `{refusal}` in {messages:?}"));
+        assert!(message.contains("`./check` (exit code 1)"), "{message}");
+        assert!(!message.contains("./measure"), "{message}");
+    }
+    assert_eq!(plan.steps[0].status, StepStatus::Completed);
+    assert_eq!(plan.steps[1].status, StepStatus::InProgress);
+}
+
 #[test]
 fn a_check_that_failed_then_passed_within_the_step_completes_it() {
     let repo = temp_repo("fail-then-pass");

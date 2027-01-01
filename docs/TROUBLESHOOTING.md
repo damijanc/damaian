@@ -1609,7 +1609,9 @@ claimed. Four kinds:
 
 - `{"kind":"commandExit","markerId":…,"exitCode":0}` — a command ran. **A
   missing `exitCode` is not a zero**: the process was killed or signalled and
-  reported no code, which blocks the step rather than passing it.
+  reported no code, which is never a pass. `purpose` says what the command was
+  for: a failed `check` blocks the step, a failed `exploration` or `other`
+  command does not.
 - `{"kind":"patchApplied","markerId":…,"files":[{"path":…,"appliedHash":…}]}` —
   a patch landed. `appliedHash` is what was actually written, which differs
   from the proposal's hash when the user accepted only some hunks.
@@ -1626,15 +1628,17 @@ for that call, so you can find the command's stored output under
 A step showing `"status":"completed"` with `"evidence":[]` is **completed
 unverified** — it finished with nothing observable behind it. That is a
 reported outcome, not a missing record. A step showing `"status":"blocked"` had
-a command that did not succeed; the steps after it stay `pending` on purpose.
+a check that did not succeed; the steps after it stay `pending` on purpose.
 A `CommandExit` carries `commandHash`, the SHA-256 of the exact command line,
 and only the latest run of each command decides: an exit followed by another
 run with the same `commandHash` no longer blocks. So a blocked step that later
-shows `"status":"completed"` with a failing exit in its evidence is a check
+shows `"status":"completed"` with a failing `check` exit in its evidence is one
 that was rerun and passed, unless its evidence also holds
 `{"kind":"acceptedByUser"}`: then you accepted the step as done on the Task
 outcome card, which settles the failures before it and none after it. The audit
-log has the click as `plan_step_accepted`. Evidence written
+log has the click as `plan_step_accepted`. Until
+2026-12-31 a failed `other` command blocked a step as well; a step recorded that
+way clears when the assistant next closes it. Evidence written
 before 2026-10-29 has no `commandHash`, and each of its exits still counts on
 its own.
 

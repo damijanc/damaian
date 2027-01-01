@@ -263,13 +263,14 @@ pub struct PlanStep {
 impl PlanStep {
     /// Completed with nothing observable behind it — requirement 6's second
     /// sentence, and what the completion report prints as "completed
-    /// unverified".
+    /// unverified". Helper commands that failed are observed but confirm
+    /// nothing, so a step with only those behind it is unverified too.
     ///
     /// A `Blocked` step is deliberately **not** unverified. It is not completed
     /// at all, and reporting it as completed-unverified would turn a failure
     /// into a soft pass, which is precisely the laundering §5.3 forbids.
     pub fn is_unverified(&self) -> bool {
-        self.status == StepStatus::Completed && self.evidence.is_empty()
+        self.status == StepStatus::Completed && !self.evidence.iter().any(confirms)
     }
 
     /// Closed by the user's word, not by what Damaian observed.
@@ -308,6 +309,12 @@ pub enum TaskPhase {
 /// observation would be worse than admitting the gap —
 /// [`PlanStep::is_unverified`] is how the completion report admits it.
 ///
+/// Only a check blocks: a command recognised as one, or `check`, the one the
+/// step itself declares. A helper the model wrote on the way, such as a
+/// measuring script, says nothing about the step when it fails; blocking on it
+/// kept finished steps open until a mistyped command succeeded word for word
+/// (found in a session on 2026-12-31). [`failed_helper_evidence`] names those.
+///
 /// Only the latest run of a command decides. Evidence is in the order it was
 /// observed, so an exit followed by another run of the same command is
 /// superseded: a check that failed, was fixed and then passed is a step that
@@ -317,8 +324,8 @@ pub enum TaskPhase {
 ///
 /// The user can also settle a failure by accepting the step
 /// ([`Evidence::AcceptedByUser`]); what fails after that blocks again.
-pub fn status_from_evidence(evidence: &[Evidence]) -> StepStatus {
-    if blocking_evidence(evidence).is_empty() {
+pub fn status_from_evidence(evidence: &[Evidence], check: Option<&PlannedCheck>) -> StepStatus {
+    if blocking_evidence(evidence, check).is_empty() {
         StepStatus::Completed
     } else {
         StepStatus::Blocked
@@ -327,7 +334,64 @@ pub fn status_from_evidence(evidence: &[Evidence]) -> StepStatus {
 
 /// The observations that keep a step blocked, by [`status_from_evidence`]'s
 /// rule.
-pub fn blocking_evidence(evidence: &[Evidence]) -> Vec<&Evidence> {
+pub fn blocking_evidence<'a>(
+    evidence: &'a [Evidence],
+    check: Option<&PlannedCheck>,
+) -> Vec<&'a Evidence> {
+    let mut failed = standing_failures(evidence);
+    failed.retain(|item| is_check(item, check));
+    failed
+}
+
+/// The failed commands that do not block the step: neither a check nor a
+/// look-around. They are still said out loud, because the model may have
+/// needed one of them.
+pub fn failed_helper_evidence<'a>(
+    evidence: &'a [Evidence],
+    check: Option<&PlannedCheck>,
+) -> Vec<&'a Evidence> {
+    let mut failed = standing_failures(evidence);
+    failed.retain(|item| !is_check(item, check));
+    failed
+}
+
+fn is_check(evidence: &Evidence, check: Option<&PlannedCheck>) -> bool {
+    matches!(
+        evidence,
+        Evidence::CommandExit {
+            purpose: CommandPurpose::Check,
+            ..
+        }
+    ) || check.is_some_and(|check| {
+        let check = crate::verification::CheckId::new(
+            check.working_directory.as_str(),
+            check.command.as_str(),
+        );
+        crate::completion::evidence_answers_check(evidence, &check)
+    })
+}
+
+/// Whether an observation stands behind the step's work. A helper that failed
+/// does not, and findings only explain the command beside them.
+fn confirms(evidence: &Evidence) -> bool {
+    match evidence {
+        Evidence::CommandExit {
+            purpose: CommandPurpose::Other,
+            exit_code,
+            ..
+        } => *exit_code == Some(0),
+        Evidence::Findings { .. } => false,
+        Evidence::CommandExit { .. }
+        | Evidence::CommandDeclined { .. }
+        | Evidence::PatchApplied { .. }
+        | Evidence::FileRead { .. }
+        | Evidence::AcceptedByUser {} => true,
+    }
+}
+
+/// Every command whose latest run failed since the user last accepted the
+/// step, look-arounds left out.
+fn standing_failures(evidence: &[Evidence]) -> Vec<&Evidence> {
     let accepted = evidence
         .iter()
         .rposition(|item| matches!(item, Evidence::AcceptedByUser {}))
@@ -345,7 +409,7 @@ pub fn blocking_evidence(evidence: &[Evidence]) -> Vec<&Evidence> {
         }),
         _ => false,
     };
-    let blocks = |index: usize, item: &Evidence| match item {
+    let failed = |index: usize, item: &Evidence| match item {
         _ if superseded(index) => false,
         // `Some(0)` and nothing else. `None` means the command was killed or
         // signalled, so nothing is known — and "nothing is known" is not "it
@@ -357,7 +421,7 @@ pub fn blocking_evidence(evidence: &[Evidence]) -> Vec<&Evidence> {
         // or an `ls` of a missing path is an answer, not a failed step, so its
         // exit is kept as evidence and decides nothing. That includes `None`:
         // a killed or timed-out look-around says nothing about whether the
-        // step's work succeeded, and §5.3 blocks only for other purposes.
+        // step's work succeeded.
         Evidence::CommandExit {
             purpose: CommandPurpose::Exploration,
             ..
@@ -378,7 +442,7 @@ pub fn blocking_evidence(evidence: &[Evidence]) -> Vec<&Evidence> {
     evidence
         .iter()
         .enumerate()
-        .filter(|(index, item)| blocks(*index, item))
+        .filter(|(index, item)| failed(*index, item))
         .map(|(_, item)| item)
         .collect()
 }
@@ -577,7 +641,7 @@ pub enum StepOutcome {
 impl StepOutcome {
     pub fn of(step: &PlanStep) -> Self {
         match step.status {
-            StepStatus::Completed if step.evidence.is_empty() => Self::Unverified,
+            StepStatus::Completed if step.is_unverified() => Self::Unverified,
             StepStatus::Completed if step.is_accepted_by_user() => Self::Accepted,
             StepStatus::Completed => Self::Verified,
             StepStatus::Blocked => Self::Blocked,

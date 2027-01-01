@@ -1998,16 +1998,20 @@ Every finished step carries one of five outcomes:
 - **Completed, unverified** — the step finished, and nothing observable stands
   behind it. "Understand the retry logic" is a real step with nothing to
   measure. Damaian says so rather than implying a confirmation it does not
-  have.
-- **Blocked** — a check or other command the step ran did not succeed. The
-  steps after it stay pending: continuing would build on work that did not
-  happen. A look-around command that fails, such as a `grep` with no match or an
-  `ls` of a missing path, is kept as evidence but does not block the step. A
+  have. A step whose commands all failed without being checks reads this way
+  too.
+- **Blocked** — a check the step ran did not succeed: a test, a lint, a build,
+  or the check the plan names for the step. The steps after it stay pending:
+  continuing would build on work that did not happen. Any other command that
+  fails, such as a `grep` with no match or a small script the assistant wrote
+  to measure something, is kept as evidence but does not block the step. The
+  assistant is told which ones failed, so that it can say so when the result
+  depends on them. A
   block clears when the assistant fixes the cause and runs **the same command**
   again and it succeeds: only the latest run of a command counts, so a check
   that failed, was fixed and then passed confirms the step, with both runs
   still listed. A different command succeeding does not clear it.
-- **Accepted by you** — a command the step ran failed, and you accepted the step
+- **Accepted by you** — a check the step ran failed, and you accepted the step
   as done anyway ([below](#accepting-a-blocked-step)). It is never shown as
   confirmed.
 - **Skipped** — the step was not needed.
@@ -2018,7 +2022,7 @@ is not a plan that worked.
 
 Open **What confirms this** on any step to see the evidence itself — the command
 and its exit code, or the files a patch wrote. This is what Damaian observed,
-never what the model said about its own work. A step whose command exited 3 is
+never what the model said about its own work. A step whose check exited 3 is
 blocked no matter how confidently the reply describes it as done.
 
 ### When the turn ends with steps still open
@@ -3555,7 +3559,10 @@ whether a failure becomes a finding.
   validation (`cargo test`, `npm run lint`), a command the command policy
   knows as a validation, the same check run by another package manager or a
   build wrapper (`pnpm run test`, `./gradlew test`), or one whose output a finding parser reads
-  (`cargo build`, `cargo check`, `cargo clippy`, Biome).
+  (`cargo build`, `cargo check`, `cargo clippy`, Biome). So is a command whose
+  tool, script or task name says it checks something: `phpunit`, `make test`,
+  `scripts/run-tests.sh`, `npm run specs:check`. Only a failed check
+  [blocks a plan step](#what-each-step-says).
 - **Exploration** commands do not. These are the assistant looking around:
   searches (`grep`, `rg`, `find`), listings (`ls`, `pwd`, `du`, `stat`,
   `file`), program lookups (`which`, `type`, `whence`, `command -v`), text reads (`cat`, `head`, `tail`, `wc`, `sed` without `-i`, `awk`,
@@ -3569,7 +3576,7 @@ whether a failure becomes a finding.
   that does not exist is an answer, not a problem in your code, so its output
   still reaches the assistant and no finding is recorded.
 - **Other** commands, including any command Damaian does not recognise,
-  produce findings as a check does.
+  produce findings as a check does, but do not block a plan step.
 
 ### The findings list
 

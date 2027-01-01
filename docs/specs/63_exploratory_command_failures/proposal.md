@@ -129,6 +129,18 @@ the crate.
   or a registered finding parser `matches` the command. The parser test means
   `cargo clippy` counts as a check even though it is not on the validation list,
   because its output is something #22 already knows how to read.
+
+  Since 2026-12-31 the name of the tool, script or task also counts, for every
+  simple command in the text: a known checking tool (`eslint`, `phpunit`,
+  `tsc`, …), a script run by its path or by an interpreter whose name holds a
+  word such as `test`, `check`, `lint` or `verify` (`./check`,
+  `bash scripts/run-tests.sh`), or such a task of a task runner (`make test`,
+  `npm run -s specs:check`, `./gradlew check`). Variables in front, a `cd`, and
+  wrappers such as `timeout`, `npx` or `docker compose exec` are looked
+  through. The shell's own `test` is not a check. Only a check blocks a plan
+  step, so this errs towards calling a command a check: one wrongly called so
+  has to be run again, while a missed one would let a failed test pass
+  unnoticed.
 - **Exploration** when it is not a check and every simple command in it — split
   on `&&`, `||`, `;`, `|` and newlines, with a leading `cd <dir>` ignored —
   starts with a program from a closed list: `ls`, `pwd`, `cat`, `head`, `tail`,
@@ -158,7 +170,7 @@ the crate.
 - **Other** otherwise.
 
 The list is generous on purpose, because requirement 6 makes it harmless: it
-decides only whether a failure is reported as a finding. A command that is on it
+decides only whether a failure is reported as a finding and can block a step. A command that is on it
 and has side effects — `find -delete`, `awk` with `system()` — still went
 through the policy's approval first, and a missed finding for it is a lost hint,
 not a lost guard.
@@ -178,16 +190,18 @@ whatever the exit or termination. For `Check` and `Other` it is unchanged.
 ### 5.3 Plan evidence
 
 `Evidence::CommandExit` gains `purpose`, with `#[serde(default)]` reading old
-events as `Other`, which keeps their recorded behaviour. `status_from_evidence`
-blocks on a failed exit only when the purpose is not `Exploration`. The exit
-is still recorded as the step's evidence.
+events as `Other`. `status_from_evidence` blocks on a failed exit only when the
+purpose is `Check`, or when the command is the check the step itself declares.
+Until 2026-12-31 a failed `Other` command blocked too
+([spec 21](../21_task_plan_progress_and_budget/proposal.md) §7). The exit is
+still recorded as the step's evidence.
 
 The evidence is minted by `evidence_for` (`chat.rs`) from
 `ActionOutcome::CommandExit`, so the outcome carries the execution's purpose
 beside its exit code. `None` (killed, timed out, cancelled) from exploration
 does not block either: it is still not a pass, but a look-around that learned
-nothing says nothing about the step's own work. For `Check` and `Other`, `None`
-blocks as before.
+nothing says nothing about the step's own work. For `Check`, `None` blocks as
+before.
 
 ### 5.4 Telling the model about the shell
 
@@ -252,7 +266,8 @@ On Done: `docs/USER_GUIDE.md` (findings: which commands produce them), and
 - Approval, risk and blocking are identical for every command in the existing
   policy tests.
 - An old `CommandExit` event without `purpose` replays as `Other`, and a plan
-  replayed from a pre-spec log has the same step statuses as before.
+  replayed from a pre-spec log has the same step statuses as before. (Since
+  2026-12-31 such a blocked step clears when it is judged again.)
 - With `shell` set to zsh, the model-facing command description names zsh and
   the glob-quoting rule; with bash it names bash and omits the rule.
 - #23's checks still record and repair findings unchanged.
@@ -307,3 +322,8 @@ the design above have been folded into §5.1.
   `sed` that does not edit in place, and adds `read` for `| while read f`. The
   rules and their counter-cases are pinned in `command_purpose.rs`'s unit
   tests. Findings already recorded are unchanged (§4); they can be dismissed.
+- **Amendment (2026-12-31): only a check blocks a step.** Requirement 4 stands
+  for findings; for plan evidence, a failed `Other` command no longer blocks.
+  Because the purpose now decides that, §5.1 recognises checks by the name of
+  the tool, script or task as well. `cd web && npm test` and `./check` were
+  `Other` before.

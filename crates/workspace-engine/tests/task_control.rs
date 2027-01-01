@@ -2209,7 +2209,7 @@ fn the_card_never_shows_a_secret_of_the_failed_command() {
     blocked.evidence = vec![workspace_engine::plan::Evidence::CommandExit {
         marker_id: "marker".to_string(),
         exit_code: None,
-        purpose: Default::default(),
+        purpose: workspace_engine::CommandPurpose::Check,
         command_hash: Some(workspace_engine::hash::sha256(&command)),
         working_directory: String::new(),
     }];

@@ -201,11 +201,18 @@ The status rule:
 | Evidence present | Status |
 |---|---|
 | `CommandExit` with `exit_code: Some(0)` | `completed` |
-| `CommandExit` with a non-zero code | `blocked`, and the failure becomes a finding ([spec 22](../22_findings_model_and_panel/proposal.md)) |
-| `CommandExit` with `exit_code: None` | **not** `completed`. The command did not report an exit status, so nothing is known. `blocked` |
+| `CommandExit` of a **check** with a non-zero code | `blocked`, and the failure becomes a finding ([spec 22](../22_findings_model_and_panel/proposal.md)) |
+| `CommandExit` of a **check** with `exit_code: None` | **not** `completed`. The command did not report an exit status, so nothing is known. `blocked` |
 | `PatchApplied` with hashes matching what was written | `completed` |
 | No evidence of any kind | `completed_unverified` in the report; `completed` in the plan, with an empty `evidence` vec |
 | A `CommandExit` followed by a later run of the **same command** | superseded: only the latest run of a command decides (added 2026-10-29, §7) |
+| A failed `CommandExit` that is not a check | does not block; named to the model when the step closes, and it confirms nothing, so a step with only such commands is `completed_unverified` (changed 2026-12-31, §7) |
+
+A check is a command with the purpose `Check`
+([spec 63](../63_exploratory_command_failures/proposal.md) §5.1), or a run of
+the check the step itself declares
+([spec 105](../105_structured_plan_checks/proposal.md)),
+whatever that command looks like.
 
 "The same command" is the exact command line, compared by
 `CommandExit::command_hash` (SHA-256 of the text, so the text itself, which can
@@ -332,8 +339,8 @@ statuses.
   produces no plan.
 - The plan survives a restart mid-task with step statuses and evidence intact.
 - Only one step is `in_progress` at a time — asserted by test.
-- A step whose command exited non-zero is `blocked`, not `completed`.
-- A step whose command has `exit_code: None` is not `completed` — asserted
+- A step whose check exited non-zero is `blocked`, not `completed`.
+- A step whose check has `exit_code: None` is not `completed` — asserted
   directly, since this is the `unwrap_or(0)` failure mode.
 - A step with no observable evidence is reported as completed unverified, and the
   completion report says so.
@@ -546,6 +553,39 @@ that finds nothing no longer blocks. Pinned by
 (`tests/plan_turn.rs`), and the status-rule tests beside
 `one_failure_among_successes_still_blocks` (`tests/plan.rs`); with the
 supersession rule disabled, the three that rerun a command fail.
+
+### Only a check blocks a step
+
+Found in a live run on 2026-12-31. A measuring step ran 61 commands. Three
+helpers among them exited 1: a listing of a marker that should not exist, a
+count in a folder that was not there, and a Python one-liner with a typing
+error. The measuring was finished, but the step stayed blocked until each of
+the three succeeded word for word. The refusal named none of them, so the model
+ran one again and could not know about the other two. Seven `complete_step`
+calls were refused, five steps stayed `pending` with their work done, and the
+task ended incomplete.
+
+Until then every failed command that was not a look-around blocked. Now:
+
+- **Only a check blocks** (§5.3). A helper the model wrote on the way says
+  nothing about the step's work when it fails. The checks that decide about the
+  task are unchanged: required and detected checks are still answered at the
+  completion gate, and a step that declares a check does not close before that
+  check ran and passed.
+- **A failed helper is still named.** The result of `complete_step` lists the
+  commands that failed and tells the model to say so when the step's result
+  depends on one, such as an install. The panel lists them as before, and a step
+  with nothing but failed helpers behind it is unverified, not confirmed.
+- **Both refusals name the commands** that keep the step blocked, redacted, with
+  how each ended.
+- **More commands are recognised as checks**, because one that is missed now
+  lets a failed test pass (spec 63 §5.1).
+
+A step recorded as blocked under the old rule keeps that status in the log and
+clears at the next `complete_step`. Pinned by
+`a_failed_helper_command_does_not_block_a_finished_step` and
+`a_blocked_step_names_the_command_that_blocks_it` (`tests/plan_turn.rs`) and by
+the status-rule tests in `tests/plan.rs`.
 
 ### An `edit_file` first change skipped the review
 

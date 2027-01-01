@@ -1505,7 +1505,8 @@ impl ChatOrchestrator {
         let mut evidence = vec![Evidence::CommandExit {
             marker_id: marker_id.clone(),
             exit_code,
-            purpose: record.execution.purpose,
+            // The loop runs nothing but checks, whatever the command looks like.
+            purpose: CommandPurpose::Check,
             command_hash: Some(command_hash(&record.execution.command)),
             working_directory: relative_location(
                 repository_root,
@@ -1518,7 +1519,7 @@ impl ChatOrchestrator {
         }
         if let Some(step) = plan.steps.iter_mut().find(|step| step.id == step_id) {
             step.evidence = evidence;
-            step.status = status_from_evidence(&step.evidence);
+            step.status = status_from_evidence(&step.evidence, step.check.as_ref());
             step.completed_at_ms = Some(now_millis());
             self.session_store.update_plan_step(task, step)?;
         }
@@ -1630,7 +1631,7 @@ impl ChatOrchestrator {
         };
         if let Some(step) = plan.steps.iter_mut().find(|step| step.id == step_id) {
             step.evidence = vec![evidence];
-            step.status = status_from_evidence(&step.evidence);
+            step.status = status_from_evidence(&step.evidence, step.check.as_ref());
             step.completed_at_ms = Some(now_millis());
             self.session_store.update_plan_step(task, step)?;
         }
@@ -3003,19 +3004,13 @@ impl ChatOrchestrator {
         let steps = blocked
             .iter()
             .map(|step| {
-                let failed = crate::plan::blocking_evidence(&step.evidence)
-                    .into_iter()
-                    .filter_map(|evidence| match evidence {
-                        crate::plan::Evidence::CommandExit {
-                            command_hash: Some(hash),
-                            ..
-                        } => commands
-                            .get(hash)
-                            .map(|command| format!("`{}`", self.scanner.redact(command).text)),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                let failed = crate::plan::blocking_evidence(&step.evidence, step.check.as_ref());
+                // A step blocked before only checks could block one.
+                let failed = if failed.is_empty() {
+                    "nothing to run again, only call `complete_step`".to_string()
+                } else {
+                    self.failed_commands(&commands, &failed)
+                };
                 format!("- {} ({}): {failed}", step.title, step.id)
             })
             .collect::<Vec<_>>()
@@ -3023,6 +3018,40 @@ impl ChatOrchestrator {
         Ok(format!(
             "\n\nBlocked steps, first. A command listed here failed before this patch. Once its cause is fixed, run exactly that command again, then call `complete_step`; another command does not clear the step:\n{steps}"
         ))
+    }
+
+    /// Failed commands by name, for the model: each in backticks with how it
+    /// ended. The plan keeps only a hash, so the text comes from the session
+    /// log and is redacted here.
+    pub(super) fn failed_commands(
+        &self,
+        commands: &HashMap<String, String>,
+        failed: &[&Evidence],
+    ) -> String {
+        failed
+            .iter()
+            .filter_map(|evidence| match evidence {
+                Evidence::CommandExit {
+                    command_hash,
+                    exit_code,
+                    ..
+                } => {
+                    let name = command_hash
+                        .as_ref()
+                        .and_then(|hash| commands.get(hash))
+                        .map_or_else(
+                            || "a command".to_string(),
+                            |command| format!("`{}`", self.scanner.redact(command).text),
+                        );
+                    Some(match exit_code {
+                        Some(code) => format!("{name} (exit code {code})"),
+                        None => format!("{name} (did not finish)"),
+                    })
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     /// Whether `task_id`'s verification was the answer-time completion run:

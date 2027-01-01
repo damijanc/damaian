@@ -13,7 +13,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use workspace_engine::plan::{
     Evidence, PlanStep, PlannedCheck, StepOutcome, StepStatus, TaskPhase, TaskPlan,
-    normalize_planned_check_directory, status_from_evidence,
+    blocking_evidence, failed_helper_evidence, normalize_planned_check_directory,
+    status_from_evidence,
 };
 use workspace_engine::{CommandPurpose, PLANNED_CHECK_VERSION, SessionStore, Task, TaskStatus};
 
@@ -370,11 +371,11 @@ fn a_pre_spec_63_log_replays_with_the_same_step_statuses() {
             step.id,
             step.evidence
         );
-        // A resumed step is re-judged on everything it carries, so the rule
-        // must reach the same verdict on old evidence as the log recorded.
+        // The log keeps the verdict it was given. Judged again, when the model
+        // closes the step, a command with no known purpose blocks nothing.
         assert_eq!(
-            status_from_evidence(&step.evidence),
-            step.status,
+            status_from_evidence(&step.evidence, step.check.as_ref()),
+            StepStatus::Completed,
             "{}",
             step.id
         );
@@ -714,7 +715,7 @@ fn command_exit(exit_code: Option<i32>) -> Evidence {
     Evidence::CommandExit {
         marker_id: "action_1".to_string(),
         exit_code,
-        purpose: CommandPurpose::Other,
+        purpose: CommandPurpose::Check,
         command_hash: None,
         working_directory: String::new(),
     }
@@ -729,7 +730,7 @@ fn completed_step() -> PlanStep {
 #[test]
 fn a_clean_exit_completes_the_step() {
     assert_eq!(
-        status_from_evidence(&[command_exit(Some(0))]),
+        status_from_evidence(&[command_exit(Some(0))], None),
         StepStatus::Completed
     );
 }
@@ -737,7 +738,7 @@ fn a_clean_exit_completes_the_step() {
 #[test]
 fn a_non_zero_exit_blocks_the_step() {
     assert_eq!(
-        status_from_evidence(&[command_exit(Some(1))]),
+        status_from_evidence(&[command_exit(Some(1))], None),
         StepStatus::Blocked
     );
 }
@@ -753,13 +754,16 @@ fn findings(failing: usize) -> Evidence {
 /// blocked for finding them. The exit code decides.
 #[test]
 fn findings_evidence_alone_does_not_block_a_step() {
-    assert_eq!(status_from_evidence(&[findings(2)]), StepStatus::Completed);
+    assert_eq!(
+        status_from_evidence(&[findings(2)], None),
+        StepStatus::Completed
+    );
 }
 
 #[test]
 fn a_failing_exit_still_blocks_beside_its_findings() {
     assert_eq!(
-        status_from_evidence(&[command_exit(Some(1)), findings(2)]),
+        status_from_evidence(&[command_exit(Some(1)), findings(2)], None),
         StepStatus::Blocked
     );
 }
@@ -788,7 +792,7 @@ fn an_absent_exit_code_blocks_the_step() {
     // The `unwrap_or(0)` failure mode, asserted directly per §6. A killed or
     // signalled command reported nothing, and nothing is not success.
     assert_eq!(
-        status_from_evidence(&[command_exit(None)]),
+        status_from_evidence(&[command_exit(None)], None),
         StepStatus::Blocked
     );
 }
@@ -798,11 +802,11 @@ fn one_failure_among_successes_still_blocks() {
     // A step is not done because most of its checks passed. These carry no
     // command hash, so they are different commands as far as the rule knows.
     assert_eq!(
-        status_from_evidence(&[command_exit(Some(0)), command_exit(Some(1))]),
+        status_from_evidence(&[command_exit(Some(0)), command_exit(Some(1))], None),
         StepStatus::Blocked
     );
     assert_eq!(
-        status_from_evidence(&[command_exit(Some(1)), command_exit(Some(0))]),
+        status_from_evidence(&[command_exit(Some(1)), command_exit(Some(0))], None),
         StepStatus::Blocked
     );
 }
@@ -811,7 +815,7 @@ fn run_of(command: &str, exit_code: Option<i32>) -> Evidence {
     Evidence::CommandExit {
         marker_id: "action_1".to_string(),
         exit_code,
-        purpose: CommandPurpose::Other,
+        purpose: CommandPurpose::Check,
         command_hash: Some(format!("hash-of:{command}")),
         working_directory: String::new(),
     }
@@ -821,11 +825,17 @@ fn run_of(command: &str, exit_code: Option<i32>) -> Evidence {
 fn a_failure_the_same_command_later_passed_no_longer_blocks() {
     // Fix, then run it again: only the latest run of a command decides.
     assert_eq!(
-        status_from_evidence(&[run_of("cargo test", Some(1)), run_of("cargo test", Some(0))]),
+        status_from_evidence(
+            &[run_of("cargo test", Some(1)), run_of("cargo test", Some(0))],
+            None
+        ),
         StepStatus::Completed
     );
     assert_eq!(
-        status_from_evidence(&[run_of("cargo test", None), run_of("cargo test", Some(0))]),
+        status_from_evidence(
+            &[run_of("cargo test", None), run_of("cargo test", Some(0))],
+            None
+        ),
         StepStatus::Completed
     );
 }
@@ -833,11 +843,14 @@ fn a_failure_the_same_command_later_passed_no_longer_blocks() {
 #[test]
 fn a_pass_the_same_command_later_failed_still_blocks() {
     assert_eq!(
-        status_from_evidence(&[
-            run_of("cargo test", Some(1)),
-            run_of("cargo test", Some(0)),
-            run_of("cargo test", Some(1)),
-        ]),
+        status_from_evidence(
+            &[
+                run_of("cargo test", Some(1)),
+                run_of("cargo test", Some(0)),
+                run_of("cargo test", Some(1)),
+            ],
+            None
+        ),
         StepStatus::Blocked
     );
 }
@@ -848,15 +861,21 @@ fn a_different_command_passing_does_not_clear_a_failure() {
     // model runs something else that works. Nothing says the failed check
     // passed, so the step stays blocked.
     assert_eq!(
-        status_from_evidence(&[
-            run_of("npm run check", Some(127)),
-            run_of("node scripts/check.mjs", Some(0)),
-        ]),
+        status_from_evidence(
+            &[
+                run_of("npm run check", Some(127)),
+                run_of("node scripts/check.mjs", Some(0)),
+            ],
+            None
+        ),
         StepStatus::Blocked
     );
     // Nor does a run without a hash stand in for one with.
     assert_eq!(
-        status_from_evidence(&[run_of("cargo test", Some(1)), command_exit(Some(0))]),
+        status_from_evidence(
+            &[run_of("cargo test", Some(1)), command_exit(Some(0))],
+            None
+        ),
         StepStatus::Blocked
     );
 }
@@ -890,7 +909,7 @@ fn a_command_exit_working_directory_is_omitted_at_the_root_and_read_back_elsewhe
     let elsewhere = Evidence::CommandExit {
         marker_id: "action_1".to_string(),
         exit_code: Some(0),
-        purpose: CommandPurpose::Other,
+        purpose: CommandPurpose::Check,
         command_hash: None,
         working_directory: "crates/engine".to_string(),
     };
@@ -902,7 +921,7 @@ fn a_command_exit_working_directory_is_omitted_at_the_root_and_read_back_elsewhe
     assert_eq!(serde_json::from_str::<Evidence>(&text).unwrap(), elsewhere);
 
     let legacy: Evidence = serde_json::from_str(
-        r#"{"kind":"commandExit","markerId":"action_1","exitCode":0,"purpose":"other"}"#,
+        r#"{"kind":"commandExit","markerId":"action_1","exitCode":0,"purpose":"check"}"#,
     )
     .unwrap();
     assert_eq!(legacy, root);
@@ -959,7 +978,10 @@ fn a_failed_exploration_does_not_block_the_step() {
     // says nothing about whether the step's own work succeeded.
     for exit_code in [Some(1), Some(2), None] {
         assert_eq!(
-            status_from_evidence(&[exit_with_purpose(exit_code, CommandPurpose::Exploration)]),
+            status_from_evidence(
+                &[exit_with_purpose(exit_code, CommandPurpose::Exploration)],
+                None
+            ),
             StepStatus::Completed,
             "exploration exit {exit_code:?}"
         );
@@ -967,17 +989,84 @@ fn a_failed_exploration_does_not_block_the_step() {
 }
 
 #[test]
-fn a_failed_check_or_other_command_still_blocks() {
-    // Requirement 4: only exploration changes anything.
-    for purpose in [CommandPurpose::Check, CommandPurpose::Other] {
-        for exit_code in [Some(1), None] {
-            assert_eq!(
-                status_from_evidence(&[exit_with_purpose(exit_code, purpose)]),
-                StepStatus::Blocked,
-                "{purpose:?} exit {exit_code:?}"
-            );
-        }
+fn a_failed_check_blocks_the_step() {
+    for exit_code in [Some(1), None] {
+        assert_eq!(
+            status_from_evidence(&[exit_with_purpose(exit_code, CommandPurpose::Check)], None),
+            StepStatus::Blocked,
+            "check exit {exit_code:?}"
+        );
     }
+}
+
+/// A helper the model wrote to get its work done, such as a measuring script,
+/// is not what the step is judged by. One that failed used to keep a finished
+/// step blocked until exactly the same command succeeded.
+#[test]
+fn a_failed_helper_command_does_not_block_the_step() {
+    for exit_code in [Some(1), None] {
+        let helper = exit_with_purpose(exit_code, CommandPurpose::Other);
+        assert_eq!(
+            status_from_evidence(std::slice::from_ref(&helper), None),
+            StepStatus::Completed,
+            "helper exit {exit_code:?}"
+        );
+        let check = exit_with_purpose(Some(1), CommandPurpose::Check);
+        assert_eq!(
+            blocking_evidence(&[helper.clone(), check.clone()], None),
+            vec![&check],
+            "only the check blocks"
+        );
+        assert_eq!(
+            failed_helper_evidence(&[helper.clone(), check], None),
+            vec![&helper],
+            "the helper is still named"
+        );
+    }
+}
+
+/// What a step declares as its check decides about it, whatever the command
+/// looks like, but only in the directory it was declared for.
+#[test]
+fn a_failed_run_of_the_steps_own_check_blocks_whatever_its_purpose() {
+    let check = PlannedCheck {
+        version: PLANNED_CHECK_VERSION,
+        command: "python3 tools/measure.py".to_string(),
+        working_directory: "web".to_string(),
+        purpose: "Prove it".to_string(),
+        required: true,
+    };
+    let run = |directory: &str| Evidence::CommandExit {
+        marker_id: "action_1".to_string(),
+        exit_code: Some(1),
+        purpose: CommandPurpose::Other,
+        command_hash: Some(workspace_engine::hash::sha256("python3 tools/measure.py")),
+        working_directory: directory.to_string(),
+    };
+    assert_eq!(
+        status_from_evidence(&[run("web")], Some(&check)),
+        StepStatus::Blocked
+    );
+    assert_eq!(
+        status_from_evidence(&[run("")], Some(&check)),
+        StepStatus::Completed
+    );
+}
+
+/// The step finished, but a failed command confirms nothing about it.
+#[test]
+fn a_step_with_only_failed_helpers_behind_it_is_unverified() {
+    let mut step = completed_step();
+    step.evidence = vec![
+        exit_with_purpose(Some(1), CommandPurpose::Other),
+        findings(1),
+    ];
+    assert!(step.is_unverified());
+    assert_eq!(StepOutcome::of(&step), StepOutcome::Unverified);
+
+    step.evidence.push(command_exit(Some(0)));
+    assert!(!step.is_unverified());
+    assert_eq!(StepOutcome::of(&step), StepOutcome::Verified);
 }
 
 #[test]
@@ -985,11 +1074,11 @@ fn a_failed_check_blocks_even_beside_a_failed_exploration() {
     let exploration = exit_with_purpose(Some(1), CommandPurpose::Exploration);
     let check = exit_with_purpose(Some(1), CommandPurpose::Check);
     assert_eq!(
-        status_from_evidence(&[exploration.clone(), check.clone()]),
+        status_from_evidence(&[exploration.clone(), check.clone()], None),
         StepStatus::Blocked
     );
     assert_eq!(
-        status_from_evidence(&[check, exploration]),
+        status_from_evidence(&[check, exploration], None),
         StepStatus::Blocked
     );
 }
@@ -1001,7 +1090,10 @@ fn a_command_exit_without_a_purpose_reads_as_other() {
         serde_json::from_str(r#"{"kind":"commandExit","markerId":"action_1","exitCode":1}"#)
             .expect("a pre-spec event deserialises");
     assert_eq!(evidence, exit_with_purpose(Some(1), CommandPurpose::Other));
-    assert_eq!(status_from_evidence(&[evidence]), StepStatus::Blocked);
+    assert_eq!(
+        status_from_evidence(&[evidence], None),
+        StepStatus::Completed
+    );
 }
 
 #[test]
@@ -1016,7 +1108,7 @@ fn no_evidence_completes_the_step_but_marks_it_unverified() {
     // Requirement 6's second sentence. A step like "understand the existing
     // retry logic" genuinely has nothing observable behind it, and inventing a
     // fake observation would be worse than admitting the gap.
-    assert_eq!(status_from_evidence(&[]), StepStatus::Completed);
+    assert_eq!(status_from_evidence(&[], None), StepStatus::Completed);
     assert!(completed_step().is_unverified());
 }
 
@@ -1049,7 +1141,10 @@ fn a_patch_applied_completes_the_step() {
             applied_hash: "abc".to_string(),
         }],
     };
-    assert_eq!(status_from_evidence(&[evidence]), StepStatus::Completed);
+    assert_eq!(
+        status_from_evidence(&[evidence], None),
+        StepStatus::Completed
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1666,16 +1761,16 @@ fn accepting_a_step_settles_only_the_failures_before_it() {
     let failed = |command: &str| Evidence::CommandExit {
         marker_id: "action_1".to_string(),
         exit_code: Some(2),
-        purpose: CommandPurpose::Other,
+        purpose: CommandPurpose::Check,
         command_hash: Some(command.to_string()),
         working_directory: String::new(),
     };
     let mut evidence = vec![failed("a"), failed("b")];
-    assert_eq!(status_from_evidence(&evidence), StepStatus::Blocked);
+    assert_eq!(status_from_evidence(&evidence, None), StepStatus::Blocked);
     evidence.push(Evidence::AcceptedByUser {});
-    assert_eq!(status_from_evidence(&evidence), StepStatus::Completed);
+    assert_eq!(status_from_evidence(&evidence, None), StepStatus::Completed);
     evidence.push(failed("c"));
-    assert_eq!(status_from_evidence(&evidence), StepStatus::Blocked);
+    assert_eq!(status_from_evidence(&evidence, None), StepStatus::Blocked);
 
     let text = serde_json::to_string(&Evidence::AcceptedByUser {}).unwrap();
     assert_eq!(text, r#"{"kind":"acceptedByUser"}"#);

@@ -62,7 +62,7 @@ impl ChatOrchestrator {
             .map(|step| BlockedStepChoice {
                 step_id: step.id.clone(),
                 title: self.scanner.redact(&step.title).text,
-                failed: crate::plan::blocking_evidence(&step.evidence)
+                failed: crate::plan::blocking_evidence(&step.evidence, step.check.as_ref())
                     .into_iter()
                     .filter_map(|evidence| match evidence {
                         Evidence::CommandExit {

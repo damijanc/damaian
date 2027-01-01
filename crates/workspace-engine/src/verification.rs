@@ -3565,7 +3565,7 @@ impl VerificationReport {
         } else {
             self.unverified_steps
                 .iter()
-                .map(|step| format!("\"{step}\" — no observable evidence"))
+                .map(|step| format!("\"{step}\" — nothing observed confirms it"))
                 .collect::<Vec<_>>()
                 .join("\n                     ")
         };

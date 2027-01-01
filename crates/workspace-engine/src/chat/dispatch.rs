@@ -967,7 +967,20 @@ impl ChatOrchestrator {
                         // about it.
                         open.evidence.extend(accrued);
                         let status =
-                            crate::plan::status_from_evidence(&open.evidence);
+                            crate::plan::status_from_evidence(&open.evidence, open.check.as_ref());
+                        // Named, not only counted: "a command it ran failed"
+                        // left the model running commands again until it
+                        // hit the right one (2026-12-31).
+                        let commands =
+                            self.session_store.commands_by_hash(&cx.session.id)?;
+                        let blocking = self.failed_commands(
+                            &commands,
+                            &crate::plan::blocking_evidence(&open.evidence, open.check.as_ref()),
+                        );
+                        let helpers = self.failed_commands(
+                            &commands,
+                            &crate::plan::failed_helper_evidence(&open.evidence, open.check.as_ref()),
+                        );
                         let finished_title = open.title.clone();
                         if was_blocked && status == crate::plan::StepStatus::Blocked {
                             // Still blocked: nothing hands off, and the
@@ -982,7 +995,7 @@ impl ChatOrchestrator {
                             (
                                 "Attempted to complete a step.".to_string(),
                                 format!(
-                                    "No step is in progress. Step \"{finished_title}\" is still blocked: a command it ran failed, and that same command has not succeeded since. Fix the cause, run exactly the same command again (a different command does not clear it), then call complete_step. The remaining steps are still pending."
+                                    "No step is in progress. Step \"{finished_title}\" is still blocked: these checks failed and have not succeeded since: {blocking}. Fix the cause, run exactly the same command again (a different command does not clear it), then call complete_step. The remaining steps are still pending."
                                 ),
                                 ActionOutcome::Failed,
                             )
@@ -1022,19 +1035,28 @@ impl ChatOrchestrator {
 
                             let done = if was_blocked {
                                 format!(
-                                    "Step \"{finished_title}\" is no longer blocked: the command that failed has since succeeded."
+                                    "Step \"{finished_title}\" is no longer blocked."
                                 )
                             } else {
                                 format!("Step \"{finished_title}\" is complete.")
                             };
                             let result = match (status, &next_title) {
                                 (crate::plan::StepStatus::Blocked, _) => format!(
-                                    "Step \"{finished_title}\" is blocked: a command it ran did not succeed. Fix the cause and run that same command again; complete_step then checks the step again. The remaining steps are still pending."
+                                    "Step \"{finished_title}\" is blocked: these checks did not succeed: {blocking}. Fix the cause and run exactly the same command again; complete_step then checks the step again. The remaining steps are still pending."
                                 ),
                                 (_, Some(next)) => {
                                     format!("{done} The current step is now: {next}.")
                                 }
                                 (_, None) => format!("{done} That was the last step."),
+                            };
+                            let result = if status == crate::plan::StepStatus::Completed
+                                && !helpers.is_empty()
+                            {
+                                format!(
+                                    "{result} These commands failed and do not block the step: {helpers}. If the step's result depends on one of them, say so in your answer."
+                                )
+                            } else {
+                                result
                             };
                             (
                                 format!("Finished: {finished_title}"),
