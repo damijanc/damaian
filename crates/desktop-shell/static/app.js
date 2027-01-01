@@ -8107,6 +8107,24 @@ function providerTestLimits(profile) {
   return limits.length ? `The provider publishes: ${limits.join("; ")}.` : "";
 }
 
+// The measured cost of the test image, and what to do when the configured rule
+// estimates the test image more than a quarter away (spec 54 §5.6).
+function providerTestImageCost(profile, provider) {
+  const cost = profile?.imageTokens;
+  if (cost == null) return "";
+  const sentences = [`The test image cost ${formatTokenCount(cost)} tokens.`];
+  if (profile.imageEstimateOff) {
+    sentences.push(
+      `Your image token rule estimates ${formatTokenCount(profile.imageEstimate)} for it, ` +
+        "more than a quarter apart, so the estimate shown before you send an image will be " +
+        "wrong for this model. Set " +
+        `model_provider.${provider}.image_token_rule in your configuration to a rule that ` +
+        "matches the cost the provider reports, then test again.",
+    );
+  }
+  return sentences.join(" ");
+}
+
 // The composer finds a result by the saved base URL, so one for an address
 // that is not saved yet changes nothing there.
 function providerTestNeedsSave(target) {
@@ -8177,12 +8195,8 @@ function renderProviderTest() {
   const shown = connection?.state === "observed" ? capabilities : [connection].filter(Boolean);
   rows.replaceChildren(...shown.map(providerTestRow));
   rows.hidden = !profile;
-  const cost = profile?.imageTokens;
   $("provider-test-limits").textContent = profile
-    ? [
-        providerTestLimits(profile),
-        cost == null ? "" : `The test image cost ${formatTokenCount(cost)} tokens.`,
-      ]
+    ? [providerTestLimits(profile), providerTestImageCost(profile, target.provider)]
         .filter(Boolean)
         .join(" ")
     : "";
@@ -23502,10 +23516,7 @@ function swapComposerDraft(entering) {
 // below the conversation as ordinary text and buttons, and the server checks
 // each action again at the click. Reload draws the same offers from the
 // session payload.
-let taskOffersShown = [];
-
 function clearTaskOffers() {
-  taskOffersShown = [];
   for (const node of document.querySelectorAll(".task-offers")) node.remove();
 }
 
@@ -23646,7 +23657,6 @@ function drawTaskOffer(offer, sessionId, box) {
 function renderTaskOffers(offers, sessionId) {
   clearTaskOffers();
   if (!sessionId || isWorkerSession(sessionId) || !Array.isArray(offers) || !offers.length) return;
-  taskOffersShown = offers;
   const box = document.createElement("section");
   box.className = "task-offers";
   for (const offer of offers) drawTaskOffer(offer, sessionId, box);

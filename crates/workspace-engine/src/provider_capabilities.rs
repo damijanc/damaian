@@ -236,6 +236,14 @@ pub struct ImageCalibration {
     pub prompt_tokens_without: u64,
 }
 
+impl ImageCalibration {
+    /// The prompt tokens the image alone cost, as the provider reported them.
+    pub fn image_tokens(&self) -> u64 {
+        self.prompt_tokens_with_image
+            .saturating_sub(self.prompt_tokens_without)
+    }
+}
+
 impl ModelCapabilityProfile {
     /// What the test found for `capability`. A missing entry means the same as
     /// an explicit `NotTested`.
@@ -312,12 +320,17 @@ const TILE_SIDE: u64 = 512;
 /// How a provider counts an image's input tokens (spec 54 §5.6, O3).
 ///
 /// Written in configuration as the formula's name and figures, optionally
-/// followed by a cap: `pixels_per_token 750`, `fixed 1024`, `patches 1.2`,
-/// `tiles 85 170`, `fixed 1024 max_tokens 1024`. [`Display`] writes the same
-/// form, so the rule round-trips through the config file.
+/// followed by a lower bound and/or a cap: `pixels_per_token 750`,
+/// `fixed 1024`, `patches 1.2`, `tiles 85 170`,
+/// `pixels_per_token 1600 min_tokens 184 max_tokens 1024`. [`Display`] writes
+/// the same form, so the rule round-trips through the config file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageTokenRule {
     pub formula: ImageTokenFormula,
+    /// A lower bound on any formula's result, for a provider that charges a
+    /// minimum for even a tiny image (DeepSeek charges 184 tokens; proposal
+    /// §7).
+    pub min_tokens: Option<u32>,
     /// An upper bound on any formula's result, for a provider that documents
     /// one (DeepSeek counts at most 1024 per image).
     pub max_tokens: Option<u32>,
@@ -343,6 +356,7 @@ impl Default for ImageTokenRule {
     fn default() -> Self {
         Self {
             formula: ImageTokenFormula::PixelsPerToken(DEFAULT_IMAGE_PIXELS_PER_TOKEN),
+            min_tokens: None,
             max_tokens: None,
         }
     }
@@ -352,6 +366,7 @@ impl ImageTokenRule {
     pub fn fixed(tokens: u32) -> Self {
         Self {
             formula: ImageTokenFormula::Fixed(tokens),
+            min_tokens: None,
             max_tokens: None,
         }
     }
@@ -378,27 +393,61 @@ impl ImageTokenRule {
                 u64::from(base) + u64::from(per_tile) * tiles
             }
         };
+        let estimate = match self.min_tokens {
+            Some(floor) => estimate.max(u64::from(floor)),
+            None => estimate,
+        };
         match self.max_tokens {
             Some(cap) => estimate.min(u64::from(cap)),
             None => estimate,
         }
     }
 
+    /// Whether a measured image cost differs from this rule's estimate for the
+    /// same image by more than a quarter of the estimate (spec 54 §5.6). A
+    /// difference of exactly a quarter does not count.
+    pub fn differs_by_more_than_a_quarter(&self, width: u32, height: u32, measured: u64) -> bool {
+        let estimate = self.estimate(width, height);
+        measured.abs_diff(estimate).saturating_mul(4) > estimate
+    }
+
     /// Parses the configuration form described on [`ImageTokenRule`]. The
     /// error names the accepted forms, so a mistyped rule says how to fix it.
     pub fn parse(text: &str) -> std::result::Result<Self, String> {
         let words: Vec<&str> = text.split_whitespace().collect();
-        let (formula_words, max_tokens) = match words.iter().position(|word| *word == "max_tokens")
-        {
-            Some(index) => {
-                let cap = match &words[index + 1..] {
-                    [cap] => parse_whole(cap, "max_tokens")?,
-                    _ => return Err(rule_syntax_error(text)),
-                };
-                (&words[..index], Some(cap))
+        let options_start = words
+            .iter()
+            .position(|word| *word == "min_tokens" || *word == "max_tokens")
+            .unwrap_or(words.len());
+        let formula_words = &words[..options_start];
+        let mut min_tokens = None;
+        let mut max_tokens = None;
+        let mut options = &words[options_start..];
+        while !options.is_empty() {
+            let (name, value, rest) = match options {
+                [name, value, rest @ ..] if *name == "min_tokens" || *name == "max_tokens" => {
+                    (*name, *value, rest)
+                }
+                _ => return Err(rule_syntax_error(text)),
+            };
+            let slot = if name == "min_tokens" {
+                &mut min_tokens
+            } else {
+                &mut max_tokens
+            };
+            if slot.is_some() {
+                return Err(format!("{name} appears more than once in `{text}`"));
             }
-            None => (&words[..], None),
-        };
+            *slot = Some(parse_whole(value, name)?);
+            options = rest;
+        }
+        if let (Some(min), Some(max)) = (min_tokens, max_tokens)
+            && min > max
+        {
+            return Err(format!(
+                "min_tokens {min} must not be greater than max_tokens {max}"
+            ));
+        }
         let formula = match formula_words {
             ["pixels_per_token", pixels] => {
                 let pixels = parse_whole(pixels, "pixels_per_token")?;
@@ -423,6 +472,7 @@ impl ImageTokenRule {
         };
         Ok(Self {
             formula,
+            min_tokens,
             max_tokens,
         })
     }
@@ -452,6 +502,9 @@ impl Display for ImageTokenRule {
             ImageTokenFormula::Tiles { base, per_tile } => {
                 write!(formatter, "tiles {base} {per_tile}")?
             }
+        }
+        if let Some(floor) = self.min_tokens {
+            write!(formatter, " min_tokens {floor}")?;
         }
         if let Some(cap) = self.max_tokens {
             write!(formatter, " max_tokens {cap}")?;
@@ -511,7 +564,8 @@ fn parse_milli(text: &str) -> std::result::Result<u32, String> {
 fn rule_syntax_error(text: &str) -> String {
     format!(
         "`{text}` is not an image token rule. Use one of `pixels_per_token N`, `fixed N`, \
-         `patches MULTIPLIER` or `tiles BASE PER_TILE`, optionally followed by `max_tokens N`"
+         `patches MULTIPLIER` or `tiles BASE PER_TILE`, optionally followed by `min_tokens N` \
+         and/or `max_tokens N`"
     )
 }
 

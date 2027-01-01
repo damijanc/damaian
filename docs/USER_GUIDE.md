@@ -948,7 +948,10 @@ address.
 
 **Before you send.** Each image shows a preview, its size, who added it and about how
 many tokens it costs. Select the preview to see it at full size, or **×** to remove it.
-The number is an estimate for the model you had chosen when you added the image.
+The number is an estimate for the model you had chosen when you added the image. The
+provider test reports what its own test image cost; if that differs from the rule's
+estimate by more than a quarter, the test says so and names the `image_token_rule` line
+to change ([Configuration reference](CONFIGURATION.md#model-and-providers)).
 
 **Which models accept images.** Not all do, and Damaian does not guess. If **Add image** is
 greyed out, or **Send** stays off, the reason is shown. Select **Test this model…** beside it to

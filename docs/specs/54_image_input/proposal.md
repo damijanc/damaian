@@ -1,6 +1,6 @@
 # Feature Spec: Image Input
 
-Status: In progress (planned 2026-12-11 as a folder spec, started 2026-12-21; nine tasks in [tasks.md](tasks.md))
+Status: Done (planned 2026-12-11 as a folder spec, started 2026-12-21, finished 2027-01-01; nine tasks in [tasks.md](tasks.md))
 Order: 54 of 54
 Plan: `docs/PLAN/03_phase_3_code_understanding.md`, Phase 3, Work
 Package 9 (Should). That directory is local-only and not committed, so the
@@ -368,19 +368,24 @@ by an order of magnitude in either direction depending on the image.
 So `ModelProviderConfig` carries `image_token_rule` beside
 `supports_image_input`, and the estimate is computed from the stored width and
 height by that rule (O3). In the config file the rule is written as the
-formula's name and figures, optionally followed by a cap:
+formula's name and figures, optionally followed by a lower bound and/or a cap:
 `pixels_per_token N`, `fixed N`, `patches MULTIPLIER` (at most three
 decimals, held in thousandths so 1.2 is exact) or `tiles BASE PER_TILE`, each
-optionally followed by `max_tokens N`; for example
-`model_provider.deepseek.image_token_rule=fixed 1024`. The tile rule's two
-scaling steps only shrink an image, never enlarge it, and round a scaled side
-down, as OpenAI's guide states them (checked 2026-12-22). Unset, the rule is
-`pixels_per_token 750`. The figure is labelled estimated, like any other
+optionally followed by `min_tokens N` and/or `max_tokens N` (with `min_tokens`
+no greater than `max_tokens`); for example
+`model_provider.deepseek.image_token_rule=pixels_per_token 1600 min_tokens 184
+max_tokens 1024`. Both bounds clamp any formula's result; `min_tokens` exists
+because DeepSeek charges a minimum for even a tiny image (proposal §7). The
+tile rule's two scaling steps only shrink an image, never enlarge it, and round
+a scaled side down, as OpenAI's guide states them (checked 2026-12-22). Unset,
+the rule is `pixels_per_token 750`; the built-in `deepseek` provider sets the
+calibrated rule above. The figure is labelled estimated, like any other
 estimate, and where the provider reports usage
 ([spec 19](../19_token_and_cost_accounting/proposal.md)), the measured number
 supersedes it as it does for text. The probe's calibration (§5.2) is the check
 that the rule is right for a model: where the measured image tokens differ from
-the rule's estimate by more than a quarter, the provider editor says so.
+the rule's estimate by more than a quarter, the provider editor says so and
+names the `image_token_rule` line to change.
 
 The user-visible consequence is stated in the composer rather than discovered on
 a bill: an attached image's thumbnail shows its estimated token cost before the
@@ -502,8 +507,6 @@ never a derived description of it.
 
 ## 7. Implementation Notes
 
-To be completed during implementation. Record:
-
 - ~~Whether [spec 12](../12_web_app_troubleshooting/proposal.md) was still open enough to
   coordinate §5.5 additively, or whether this worked around a closed spec.~~
   Answered 2026-09-29: spec 12 closed first, and §5.5 now builds on its shipped
@@ -511,13 +514,63 @@ To be completed during implementation. Record:
 - ~~Whether to probe image support or only declare it.~~ Answered 2026-12-11:
   spec 117 §5.8 and D8 settled it — a synthetic-image probe step plus a
   declaration, combined by §5.2's rule.
-- The measured token cost of a representative screenshot against the provider's
-  reported usage, since §5.6's rule is a formula taken from a vendor and the
-  only way to know it is right is to compare it with a measurement (Task 9).
-- Whether any provider configured in this repository supports image input at
-  all. As planned, none of the built-ins declares it, but the built-in
-  DeepSeek default (`deepseek-v4-flash`, a legacy name for `deepseek-flash`)
-  documents vision, so the live run (O5) has a model to run on. Record here
-  what the probe observed for it and the calibration figure against
-  DeepSeek's documented rule (resize to about 1300×1300, at most 1024 tokens
-  per image).
+- **The measured token cost and the rule (2027-01-01).** The owner ran the
+  ignored live probe test and the desktop flow against the built-in `deepseek`
+  provider with `deepseek-v4-flash`.
+  - **Probe:** `probe_runs_against_a_real_provider` with the image step passed;
+    the image capability was observed. The 256×256 synthetic test image cost
+    **184 tokens**: 249 prompt tokens with the image, 65 without.
+  - **Desktop flow:** **Test model** with images said **Image input:
+    Supported** and "The test image cost 184 tokens." A pasted synthetic
+    900×560 bar chart was described correctly (its heading, tallest bar and
+    that bar's colour), and a browser diagnostic screenshot of 160×90 included
+    from its full-size view with **Include in next message** had both shapes
+    described correctly. Both images showed "~1,024 tokens, estimated" in the
+    composer, because the built-in rule was then `fixed 1024`.
+  - **Measured cost of the picture alone** (provider-reported prompt tokens
+    with the image minus without), by stored dimensions:
+
+    | Dimensions | Tokens |
+    |---|---|
+    | 64×64 | 184 |
+    | 128×128 | 184 |
+    | 256×256 | 184 |
+    | 512×512 | 184 |
+    | 640×480 | 206 |
+    | 768×768 | 382 |
+    | 1024×1024 | 652 |
+    | 1280×800 | 642 |
+    | 1568×400 | 392 |
+    | 1300×1300 | 994 |
+    | 1568×1568 | 994 |
+
+    DeepSeek's guide documents resizing to about 1300×1300 and at most 1024
+    tokens per image; the small sizes show a 184-token minimum.
+  - **The O3 rule did not match within a quarter.** `fixed 1024` is more than a
+    quarter away at every size but the two largest, and five times too high for
+    a small picture.
+    `ImageTokenRule` gained a lower bound, `min_tokens N`, beside
+    `max_tokens N`, and the built-in `deepseek` rule is now
+    `pixels_per_token 1600 min_tokens 184 max_tokens 1024`. Its estimates at
+    the sizes above are 184, 184, 184, 184, 192, 369, 656, 640, 392, 1024,
+    1024 — every one within 7% of the measurement, well inside a quarter. The
+    provider editor now says, in plain words, when the measured test-image
+    cost differs from the rule's estimate by more than a quarter, and names
+    `model_provider.<id>.image_token_rule` as the line to change.
+- **Whether any provider configured in this repository supports image input
+  at all.** None of the built-ins declares `supports_image_input`. The live
+  probe observed image support for DeepSeek `deepseek-v4-flash` on 2027-01-01,
+  and its calibration figure is recorded above; `deepseek-v4-pro` was not
+  tested, so support remains per model through the probe.
+- **Checks and CI (2027-01-01).** Scoped local checks passed:
+  `scripts/quality-gate.sh fmt node lint typos deny`; scoped clippy for
+  `workspace-engine` and `desktop-shell`; `cargo nextest run -p workspace-engine
+  --locked --test provider_capabilities --test repository_config_trust --test
+  config_reference --test provider_probe` (131 passed, 3 skipped); the engine's
+  `config::` library tests (12 passed) and the image tests `images`,
+  `image_messages` and `image_turn` (47 passed);
+  `cargo nextest run -p desktop-shell --locked -E 'test(provider_test_route)'`
+  (12 passed); `npm run specs:check -- --strict`. The web lint needed an
+  unrelated unused `taskOffersShown` variable in `app.js` removed. The
+  workspace clippy and test suite are left to CI; the Quality workflow has not
+  run on this change yet, so no CI record is claimed.

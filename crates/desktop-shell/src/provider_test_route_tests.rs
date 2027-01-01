@@ -40,12 +40,16 @@ fn config() -> Config {
     tested_config(&fields(&[])).unwrap()
 }
 
-fn sse(content: &str) -> String {
+fn sse_tokens(content: &str, prompt_tokens: u64) -> String {
     format!(
         "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
         json!({"choices":[{"delta":{"role":"assistant","content":content}}]}),
-        json!({"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":1}})
+        json!({"choices":[],"usage":{"prompt_tokens":prompt_tokens,"completion_tokens":1}})
     )
+}
+
+fn sse(content: &str) -> String {
+    sse_tokens(content, 12)
 }
 
 fn message(content: &str, calls: usize) -> String {
@@ -221,6 +225,25 @@ fn an_image_result_is_reported_and_preselects_the_step() {
 }
 
 #[test]
+fn the_editor_is_told_when_the_measured_image_cost_is_off_by_more_than_a_quarter() {
+    let mut answers = capable();
+    answers.push(sse_tokens(&PROBE_IMAGE_COLOURS.join(" "), 196));
+    answers.push(sse_tokens("I see no image.", 12));
+    let matching = run(answers, true);
+    assert_eq!(matching["profile"]["imageTokens"], 184, "{matching}");
+    assert_eq!(matching["profile"]["imageEstimate"], 184, "{matching}");
+    assert_eq!(matching["profile"]["imageEstimateOff"], false, "{matching}");
+
+    let mut answers = capable();
+    answers.push(sse_tokens(&PROBE_IMAGE_COLOURS.join(" "), 82));
+    answers.push(sse_tokens("I see no image.", 70));
+    let off = run(answers, true);
+    assert_eq!(off["profile"]["imageTokens"], 12, "{off}");
+    assert_eq!(off["profile"]["imageEstimate"], 184, "{off}");
+    assert_eq!(off["profile"]["imageEstimateOff"], true, "{off}");
+}
+
+#[test]
 fn a_key_the_provider_repeats_is_neither_answered_nor_stored() {
     let mut answers = limited();
     answers[1] = error(&format!("the key {TYPED_KEY} may not use tools"));
@@ -329,4 +352,20 @@ fn app_js_starts_a_test_only_from_its_button_and_renders_text_only() {
     for name in ["renderProviderTest", "providerTestRow"] {
         assert!(!app_js_function(name).contains("innerHTML"), "{name}");
     }
+}
+
+/// The provider editor says so in plain words when the rule's estimate and
+/// the measured test image differ by more than a quarter, and says what to do.
+#[test]
+fn app_js_warns_when_the_measured_image_cost_is_off_and_says_what_to_do() {
+    let render = app_js_function("renderProviderTest");
+    assert!(render.contains("providerTestImageCost("), "{render}");
+    let cost = app_js_function("providerTestImageCost");
+    assert!(cost.contains("profile.imageEstimateOff"), "{cost}");
+    assert!(cost.contains("more than a quarter"), "{cost}");
+    assert!(
+        cost.contains("model_provider.${provider}.image_token_rule"),
+        "{cost}"
+    );
+    assert!(cost.contains("then test again"), "{cost}");
 }

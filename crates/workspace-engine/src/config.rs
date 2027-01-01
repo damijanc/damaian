@@ -6914,14 +6914,17 @@ fn builtin_model_provider_config(id: &str) -> Option<ModelProviderConfig> {
             price_per_million_output_tokens: None,
             price_per_million_cached_input_tokens: None,
             supports_explicit_cache_breakpoints: false,
-            // Spec 54 O3: DeepSeek's documented upper bound per image. Support
-            // is deliberately not declared, because the declaration is per
-            // provider and `deepseek-v4-pro` does not accept images; the
-            // probe observes the models that do.
+            // Spec 54 O3 and the 2027-01-01 calibration (proposal §5.6, §7):
+            // DeepSeek's measured cost is about one token per 1,600 pixels,
+            // with a 184-token minimum and its documented 1,024-token cap.
+            // Support is deliberately not declared, because the declaration
+            // is per provider and `deepseek-v4-pro` does not accept images;
+            // the probe observes the models that do.
             supports_image_input: None,
             image_token_rule: Some(ImageTokenRule {
-                formula: ImageTokenFormula::Fixed(1024),
-                max_tokens: None,
+                formula: ImageTokenFormula::PixelsPerToken(1600),
+                min_tokens: Some(184),
+                max_tokens: Some(1024),
             }),
         }),
         "openrouter" => Some(ModelProviderConfig {
@@ -8486,7 +8489,11 @@ mod tests {
         for id in ["openai", "deepseek", "openrouter", "openai-compatible"] {
             let provider = builtin_model_provider_config(id).expect("a built-in provider");
             assert_eq!(provider.supports_image_input, None, "{id}");
-            let expected = (id == "deepseek").then(|| ImageTokenRule::fixed(1024));
+            let expected = (id == "deepseek").then_some(ImageTokenRule {
+                formula: ImageTokenFormula::PixelsPerToken(1600),
+                min_tokens: Some(184),
+                max_tokens: Some(1024),
+            });
             assert_eq!(provider.image_token_rule, expected, "{id}");
         }
     }
@@ -8496,15 +8503,15 @@ mod tests {
     fn the_image_keys_round_trip_through_the_user_config() {
         let text = concat!(
             "model_provider.ollama.supports_image_input=true\n",
-            "model_provider.ollama.image_token_rule=patches 1.2 max_tokens 1536\n",
+            "model_provider.ollama.image_token_rule=patches 1.2 min_tokens 100 max_tokens 1536\n",
             "model_provider.deepseek.supports_image_input=false\n",
         );
         let overlay = ConfigOverlay::parse(text).expect("the image keys parse");
         let saved = overlay.to_policy_text();
         assert!(saved.contains("model_provider.ollama.supports_image_input=true"));
-        assert!(
-            saved.contains("model_provider.ollama.image_token_rule=patches 1.2 max_tokens 1536")
-        );
+        assert!(saved.contains(
+            "model_provider.ollama.image_token_rule=patches 1.2 min_tokens 100 max_tokens 1536"
+        ));
         assert_eq!(ConfigOverlay::parse(&saved).expect("reparses"), overlay);
 
         let mut config = Config::default();
@@ -8517,13 +8524,21 @@ mod tests {
                 formula: ImageTokenFormula::Patches {
                     multiplier_milli: 1200
                 },
+                min_tokens: Some(100),
                 max_tokens: Some(1536),
             })
         );
         // A partial override of a built-in keeps the built-in's rule.
         let deepseek = config.model_provider_config("deepseek").expect("seeded");
         assert_eq!(deepseek.supports_image_input, Some(false));
-        assert_eq!(deepseek.image_token_rule, Some(ImageTokenRule::fixed(1024)));
+        assert_eq!(
+            deepseek.image_token_rule,
+            Some(ImageTokenRule {
+                formula: ImageTokenFormula::PixelsPerToken(1600),
+                min_tokens: Some(184),
+                max_tokens: Some(1024),
+            })
+        );
     }
 
     /// The overlay classification sees both image keys: they sit under
@@ -8550,6 +8565,10 @@ mod tests {
             "fixed many",
             "patches 1.2345",
             "pixels_per_token 0",
+            "fixed 10 min_tokens many",
+            "fixed 10 min_tokens 200 max_tokens 100",
+            "fixed 10 min_tokens 100 min_tokens 200",
+            "fixed 10 min_tokens",
         ] {
             let error =
                 ConfigOverlay::parse(&format!("model_provider.ollama.image_token_rule={value}\n"))

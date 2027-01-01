@@ -240,6 +240,10 @@ built-in `deepseek` provider sets `image_token_rule = fixed 1024`
 (its documented upper bound) but does **not** declare `supports_image_input`,
 because the declaration is per provider and `deepseek-v4-pro` does not accept
 images; the probe observes `deepseek-flash`. No other built-in sets either.
+**Changed 2027-01-01 by the live calibration (proposal §7):** `fixed 1024`
+missed the measurements by more than a quarter, so `min_tokens` was added in
+the style of `max_tokens` and the built-in is now `pixels_per_token 1600
+min_tokens 184 max_tokens 1024`, which matches every measured size within 7%.
 Affects Tasks 2, 3 and 5.
 
 **O4 — Do later turns resend an image?**

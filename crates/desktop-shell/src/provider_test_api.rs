@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Instant;
 use workspace_engine::{
-    Capability, ModelCapabilityProfile, ModelTransport, Observation, PROBE_VERSION, ProbeOptions,
-    ResponseMeta, model::MetadataRequest, ollama_truncation_warning, run_provider_test,
-    store_provider_test, url_host,
+    Capability, ImageTokenRule, ModelCapabilityProfile, ModelTransport, Observation, PROBE_VERSION,
+    ProbeOptions, ResponseMeta, model::MetadataRequest, ollama_truncation_warning,
+    run_provider_test, store_provider_test, url_host,
 };
 
 /// Long enough for a local runtime to load a model before its first answer.
@@ -199,13 +199,14 @@ pub(crate) fn support_json(
         .is_some_and(|stored| {
             *stored.observation(Capability::ImageInput) != Observation::NotTested
         });
+    let image_rule = config.image_token_rule();
     serde_json::json!({
         "provider": config.model_provider,
         "model": config.model_name,
         "reasoningLevels": config.offered_reasoning_levels(),
         "nativeToolsWarning": config.native_tools_warning(),
         "imageStepDefault": declared_images == Some(true) || has_image_result,
-        "profile": profile.map(|profile| profile_json(profile, declared_images)),
+        "profile": profile.map(|profile| profile_json(profile, declared_images, image_rule)),
     })
 }
 
@@ -213,6 +214,7 @@ pub(crate) fn support_json(
 fn profile_json(
     profile: &ModelCapabilityProfile,
     declared_images: Option<bool>,
+    image_rule: ImageTokenRule,
 ) -> serde_json::Value {
     let capabilities: Vec<serde_json::Value> = Capability::ALL
         .into_iter()
@@ -233,8 +235,16 @@ fn profile_json(
         "contextWindow": profile.limits.context_window,
         "maxOutputTokens": profile.limits.max_output_tokens,
         "truncationWarning": ollama_truncation_warning(profile),
-        "imageTokens": profile.image_calibration.map(|cost| {
-            cost.prompt_tokens_with_image.saturating_sub(cost.prompt_tokens_without)
+        "imageTokens": profile.image_calibration.map(|cost| cost.image_tokens()),
+        "imageEstimate": profile.image_calibration.map(|cost| {
+            image_rule.estimate(cost.width, cost.height)
+        }),
+        "imageEstimateOff": profile.image_calibration.is_some_and(|cost| {
+            image_rule.differs_by_more_than_a_quarter(
+                cost.width,
+                cost.height,
+                cost.image_tokens(),
+            )
         }),
     })
 }

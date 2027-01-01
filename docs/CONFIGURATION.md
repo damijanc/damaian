@@ -84,7 +84,7 @@ One line per field, for each provider you configure. `<id>` is lower-case letter
 | `model_provider.<id>.price_per_million_cached_input_tokens` | None | A number, 0 or more | Your price per million input tokens served from the provider's prompt cache. Without it, a cost with cached tokens is shown as an upper bound ([Prompt cache hit rate](USER_GUIDE.md#prompt-cache-hit-rate)) | No |
 | `model_provider.<id>.supports_explicit_cache_breakpoints` | `false` | `true`, `false` | Mark prompt-cache breakpoints explicitly, for a provider that needs them. No built-in provider does | No |
 | `model_provider.<id>.supports_image_input` | Not set | `true`, `false` | Declares whether this provider's models accept images. A provider test that sent an image outranks it either way. No built-in provider declares it. Without either, images are refused ([Images in a message](USER_GUIDE.md#images-in-a-message)) | No |
-| `model_provider.<id>.image_token_rule` | `pixels_per_token 750`; `fixed 1024` for `deepseek` | `pixels_per_token N`, `fixed N`, `patches MULTIPLIER` or `tiles BASE PER_TILE`, each optionally followed by `max_tokens N` | How an image's input tokens are estimated from its width and height | No |
+| `model_provider.<id>.image_token_rule` | `pixels_per_token 750`; `pixels_per_token 1600 min_tokens 184 max_tokens 1024` for `deepseek` | `pixels_per_token N`, `fixed N`, `patches MULTIPLIER` or `tiles BASE PER_TILE`, each optionally followed by `min_tokens N` and/or `max_tokens N` (`min_tokens` not above `max_tokens`) | How an image's input tokens are estimated from its width and height; the test image's measured cost in the provider editor says when the rule is more than a quarter away | No |
 
 ## Context and limits
 

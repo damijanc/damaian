@@ -409,6 +409,14 @@ O3).
 Items 1–3 exist once this spec's Tasks 1 and 2 are done; #54 does not need
 the UI, CLI, harness or live tasks. #54's `Depends on:` line names this spec.
 
+**#54 finished on 2027-01-01.** Its probe step, calibration figure and token
+rule are built. The owner's live run on DeepSeek `deepseek-v4-flash` observed
+image input and measured the 256×256 synthetic image at 184 tokens (249 with
+the image, 65 without). The calibration prompted a lower bound on
+`image_token_rule` (`min_tokens`) and the provider editor now warns when the
+measured test image differs from the rule's estimate by more than a quarter;
+#54's proposal §7 has the measurements.
+
 **#49 (prompt cache accounting and reuse)** needs nothing. It was closed as
 Done on 2026-12-04 with its reuse slice (requirement 4) withdrawn, and its
 `Depends on:` line no longer names Phase 1 WP3. The cache-split observation

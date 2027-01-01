@@ -2730,7 +2730,10 @@ PNG or JPEG.
 
 **The token number is not what the provider billed.** It is an estimate from the size of the
 image. The rule for a provider is
-[`image_token_rule`](CONFIGURATION.md#model-and-providers).
+[`image_token_rule`](CONFIGURATION.md#model-and-providers). The provider test measures
+its own test image's cost. When that differs from the rule's estimate by more than a
+quarter, the test says so, names the `model_provider.<id>.image_token_rule` line, and
+tells you to change it to a rule that matches the provider's figures and test again.
 
 **Images and secrets.** No secret scan covers images, neither when they are sent nor in the data
 directory. They are in `images/` there. The session log, the audit log and exports name an image
@@ -2754,6 +2757,7 @@ says **Supported**, you can attach images at once.
 | **Image input: Not tested** | **Also test images** was not ticked |
 | "could not connect" or "took longer than 5 minutes" | The result was not saved, and an earlier one still counts |
 | "Save the provider to use this result" | You changed the base URL in the form. The result counts for the new address once you save it |
+| The test image's measured cost and your `image_token_rule` estimate are more than a quarter apart | Set `model_provider.<id>.image_token_rule` in your configuration to a rule that matches the provider's figures, then test again |
 
 ### After a crash: what recovery decided
 

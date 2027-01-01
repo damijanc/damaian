@@ -564,7 +564,7 @@ fn the_deepseek_built_in_carries_its_rule_but_declares_nothing() {
         config.image_input("deepseek", "deepseek-v4-flash"),
         ImageInputPermission::Allowed {
             source: ImageInputSource::Observed,
-            rule: ImageTokenRule::fixed(1024),
+            rule: rule("pixels_per_token 1600 min_tokens 184 max_tokens 1024"),
         }
     );
 }
@@ -641,6 +641,59 @@ fn max_tokens_caps_any_rule() {
 }
 
 #[test]
+fn min_tokens_floors_any_rule() {
+    assert_eq!(rule("fixed 10 min_tokens 184").estimate(64, 64), 184);
+    assert_eq!(rule("fixed 300 min_tokens 184").estimate(64, 64), 300);
+    // Above the floor the formula's figure stands, still under the cap.
+    assert_eq!(
+        rule("pixels_per_token 1600 min_tokens 184 max_tokens 1024").estimate(640, 480),
+        192
+    );
+    assert_eq!(
+        rule("pixels_per_token 1600 min_tokens 184 max_tokens 1024").estimate(1568, 1568),
+        1024
+    );
+    // Bounds parse in either order and display lower bound first.
+    let ordered = rule("fixed 10 min_tokens 20 max_tokens 30");
+    assert_eq!(rule("fixed 10 max_tokens 30 min_tokens 20"), ordered);
+    assert_eq!(ordered.to_string(), "fixed 10 min_tokens 20 max_tokens 30");
+    let error = ImageTokenRule::parse("fixed 10 min_tokens 30 max_tokens 20").unwrap_err();
+    assert!(error.contains("min_tokens"), "{error}");
+}
+
+#[test]
+fn the_deepseek_rule_matches_the_live_measurements_within_a_quarter() {
+    // The config test pins the built-in DeepSeek provider to this rule.
+    let builtin = rule("pixels_per_token 1600 min_tokens 184 max_tokens 1024");
+    for (width, height, measured) in [
+        (64, 64, 184),
+        (128, 128, 184),
+        (256, 256, 184),
+        (512, 512, 184),
+        (640, 480, 206),
+        (768, 768, 382),
+        (1024, 1024, 652),
+        (1280, 800, 642),
+        (1568, 400, 392),
+        (1300, 1300, 994),
+        (1568, 1568, 994),
+    ] {
+        let estimate = builtin.estimate(width, height);
+        assert!(
+            !builtin.differs_by_more_than_a_quarter(width, height, measured),
+            "{width}×{height}: estimated {estimate}, measured {measured}"
+        );
+    }
+    // The boundary is a quarter of the estimate: exactly a quarter is not
+    // "more than a quarter".
+    let rule = rule("fixed 100");
+    assert!(!rule.differs_by_more_than_a_quarter(10, 10, 75));
+    assert!(!rule.differs_by_more_than_a_quarter(10, 10, 125));
+    assert!(rule.differs_by_more_than_a_quarter(10, 10, 74));
+    assert!(rule.differs_by_more_than_a_quarter(10, 10, 126));
+}
+
+#[test]
 fn a_rule_displays_in_the_form_it_parses_from() {
     for text in [
         "pixels_per_token 750",
@@ -650,10 +703,15 @@ fn a_rule_displays_in_the_form_it_parses_from() {
         "patches 0.125",
         "tiles 85 170",
         "fixed 1024 max_tokens 1024",
+        "pixels_per_token 1600 min_tokens 184 max_tokens 1024",
     ] {
         assert_eq!(rule(text).to_string(), text);
     }
     assert_eq!(rule("patches 1.20").to_string(), "patches 1.2");
+    assert_eq!(
+        rule("fixed 10 max_tokens 30 min_tokens 20").to_string(),
+        "fixed 10 min_tokens 20 max_tokens 30"
+    );
 }
 
 // ---- Spec 117 Task 4: using the profile ----
