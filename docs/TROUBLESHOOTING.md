@@ -1778,6 +1778,11 @@ be started, a policy refusal or unavailable test infrastructure is
 offers **Fix the environment**; no repair turn is sent. The same rule applies to
 a command that exits 127: it is recorded as `missing_executable`.
 
+**"It found no test to run."** The tests picked for the change match none that the
+command knows, so nothing was checked. It is not a failure of the change, and the
+task is not reported as complete. Run the full suite from the report, or ask Damaian
+to run the tests that fit.
+
 **The failure is `unknown_provenance`.** No usable baseline exists: you skipped
 or cancelled it, it could not run, the task-start files could not be rebuilt
 exactly, or the log predates this feature. The files cannot be rebuilt when the

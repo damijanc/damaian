@@ -4835,6 +4835,8 @@ struct StubBrowserRunner {
     is_error: bool,
     details: Option<WebDiagnosticDetails>,
     unreachable: bool,
+    /// Nothing serves the page any more.
+    stopped: bool,
 }
 
 impl StubBrowserRunner {
@@ -4844,6 +4846,7 @@ impl StubBrowserRunner {
             is_error: false,
             details: None,
             unreachable: false,
+            stopped: false,
         }
     }
 
@@ -4856,6 +4859,7 @@ impl StubBrowserRunner {
                 ..Default::default()
             }),
             unreachable: false,
+            stopped: false,
         }
     }
 
@@ -4865,6 +4869,14 @@ impl StubBrowserRunner {
             is_error: false,
             details: None,
             unreachable: true,
+            stopped: false,
+        }
+    }
+
+    fn stopped() -> Self {
+        Self {
+            stopped: true,
+            ..Self::clean()
         }
     }
 }
@@ -4886,6 +4898,10 @@ impl WebDiagnosticsRunner for StubBrowserRunner {
         call: &WebDiagnosticCall,
     ) -> workspace_engine::Result<WebDiagnosticReport> {
         self.inspect(call)
+    }
+
+    fn is_serving(&self, _url: &str) -> bool {
+        !self.stopped
     }
 }
 
@@ -5068,6 +5084,29 @@ fn a_script_change_with_no_stored_target_has_no_browser_check() {
     let report = result.verification_report.as_ref().unwrap();
     assert!(!report.skipped.iter().any(|item| item.check.is_browser()));
     assert!(report.behaviour_verified.is_empty());
+
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&data_dir);
+}
+
+/// A page the task served for its own look and stopped again is no target: a
+/// script change then has no browser check, whether or not checks are approved.
+#[test]
+fn a_page_that_is_no_longer_served_is_no_target() {
+    let root = temp_dir("browser-stopped");
+    let data_dir = temp_dir("browser-stopped-data");
+    let mut engine = verify_engine(&root, &data_dir, "/usr/bin/true", &[], &[]);
+    engine
+        .chat_orchestrator
+        .set_web_diagnostics_runner(WebDiagnosticsRunnerHandle::new(StubBrowserRunner::stopped()));
+    let session = web_change(&engine, &root);
+    seed_browser_target(&engine, &session);
+    let mut adapter = MockModelAdapter::new("");
+
+    let result = run_verification(&engine, &root, &session, &mut adapter);
+
+    let report = result.verification_report.as_ref().unwrap();
+    assert!(!report.skipped.iter().any(|item| item.check.is_browser()));
 
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&data_dir);

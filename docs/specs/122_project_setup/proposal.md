@@ -200,7 +200,10 @@ wrong, so its source and the proof that it ran matter most to them.
     - **After a change, only the related tests run:** those for the changed
       code, as the model picks them from the project, using the setup's way to
       run some of the tests. Damaian's limit for one command applies to them
-      too.
+      too. A name goes to the command that can run it (added 2027-01-01):
+      `cargo … --test` takes only the name of a file in a package's `tests`
+      folder, each behind a `--test` of its own. A name no command can run is
+      refused when the model picks it.
     - **The full suite runs by itself only when it is known to be quick:** its
       last full run here took two minutes or less. A user setting changes that
       limit.
@@ -246,6 +249,10 @@ wrong, so its source and the proof that it ran matter most to them.
     Install fails, the checks that waited for it do not run and are reported as
     "could not run": a half-installed tool can end well without checking
     anything (found on a real PHP project, 2026-12-29).
+    A run that found no test to run has not failed either (added 2027-01-01). It
+    checked nothing, so the task is not complete on its strength, and installing
+    the dependencies is not offered for it. Found when a finished task on this
+    repository ended as failed, and the report blamed the change.
 16. **Stopped containers are recognised later too.** When a check that runs in
     Docker fails because Docker or its service is not running, the report says
     so, Damaian offers the Start command, and the check runs again.

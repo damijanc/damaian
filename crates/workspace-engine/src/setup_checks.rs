@@ -11,6 +11,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::cargo_targets::names_a_target;
 use crate::error::Result;
 use crate::ignore::glob_match_with_alternatives;
 use crate::project_setup::{
@@ -216,10 +217,12 @@ fn covers(command: &SetupCommand, subproject: &str, path: &str) -> bool {
 ///   and then it stands for the related tests. Otherwise it is offered.
 /// * Any other check runs until it is known to take longer.
 /// * Related tests run when `tests` can be passed to the command.
+///   `names_a_test` says whether a command knows a test, where that is known.
 pub fn plan_setup_checks(
     setup: &ProjectSetup,
     changed: &[String],
     tests: &[String],
+    names_a_test: &dyn Fn(&SetupCommand, &str) -> Option<bool>,
     history: &dyn Fn(&CheckId) -> CommandHistory,
     quick_limit_ms: u64,
 ) -> (Vec<SetupCheck>, Vec<OfferedCheck>) {
@@ -275,7 +278,9 @@ pub fn plan_setup_checks(
                 }
                 let own: Vec<String> = tests
                     .iter()
-                    .filter(|test| command_for_test(setup, changed, test) == Some(index))
+                    .filter(|test| {
+                        command_for_test(setup, changed, test, names_a_test) == Some(index)
+                    })
                     .cloned()
                     .collect();
                 let Some(text) = fill_related(&command.command, &own) else {
@@ -301,16 +306,27 @@ pub fn plan_setup_checks(
 }
 
 /// The command that runs `test`, by its place in the setup. All commands for
-/// related tests share one list of tests: a command that names the test's kind
-/// of file comes first, then the only command there is, then the one whose
+/// related tests share one list of tests: a command that is known to have the
+/// test comes first, and one that is known not to have it never counts. Then
+/// comes a command that names the test's kind of file, then the only command there is, then the one whose
 /// changed files are of the same kind, then one that covers everything.
-fn command_for_test(setup: &ProjectSetup, changed: &[String], test: &str) -> Option<usize> {
-    let commands: Vec<(usize, &SetupCommand)> = setup
-        .commands
-        .iter()
-        .enumerate()
-        .filter(|(_, command)| command.part == SetupPart::RelatedTests)
-        .collect();
+fn command_for_test(
+    setup: &ProjectSetup,
+    changed: &[String],
+    test: &str,
+    names_a_test: &dyn Fn(&SetupCommand, &str) -> Option<bool>,
+) -> Option<usize> {
+    let mut commands: Vec<(usize, &SetupCommand)> = Vec::new();
+    for (index, command) in setup.commands.iter().enumerate() {
+        if command.part != SetupPart::RelatedTests {
+            continue;
+        }
+        match names_a_test(command, test) {
+            Some(true) => return Some(index),
+            Some(false) => {}
+            None => commands.push((index, command)),
+        }
+    }
     let path = test_file(test);
     let named = commands.iter().find(|(_, command)| {
         command
@@ -557,7 +573,14 @@ impl<'a> SetupReader<'a> {
                 }
             }
         }
-        let (checks, offered) = plan_setup_checks(&usable, &files, &tests, history, limit_ms);
+        let (checks, offered) = plan_setup_checks(
+            &usable,
+            &files,
+            &tests,
+            &|command, test| names_a_target(self.repository_root, command, test),
+            history,
+            limit_ms,
+        );
         for command in &usable.commands {
             let counts = checks.iter().any(|check| check.command == *command)
                 || (command.part == SetupPart::Check

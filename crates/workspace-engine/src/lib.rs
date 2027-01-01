@@ -2,6 +2,7 @@ pub mod audit;
 pub mod baseline;
 pub mod branch;
 pub mod cancel;
+mod cargo_targets;
 pub mod chat;
 pub mod chat_commands;
 pub mod check_failure;

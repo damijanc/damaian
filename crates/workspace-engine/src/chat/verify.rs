@@ -710,6 +710,12 @@ impl ChatOrchestrator {
             .into_values()
             .flatten()
             .max_by_key(|record| record.recorded_at_ms)
+            // A page the task served for a look of its own and stopped again.
+            .filter(|record| {
+                self.web_diagnostics_runner
+                    .as_ref()
+                    .is_none_or(|runner| runner.is_serving(&record.url))
+            })
         else {
             return Ok(page_changed.then(|| BrowserCheck::Skipped {
                 check: CheckId::browser("the changed page"),

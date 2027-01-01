@@ -585,6 +585,12 @@ fn redact_option(scanner: &SecretScanner, text: &Option<String>) -> Option<Strin
 pub trait WebDiagnosticsRunner: Send + Sync {
     fn inspect(&self, call: &WebDiagnosticCall) -> Result<WebDiagnosticReport>;
     fn run_scenario(&self, call: &WebDiagnosticCall) -> Result<WebDiagnosticReport>;
+
+    /// Whether anything still answers at `url`, a page opened before. Only a
+    /// page on this Mac is asked; any other counts as served.
+    fn is_serving(&self, url: &str) -> bool {
+        local_address_answers(url)
+    }
 }
 
 #[derive(Clone)]
@@ -601,6 +607,10 @@ impl WebDiagnosticsRunnerHandle {
 
     pub fn run_scenario(&self, call: &WebDiagnosticCall) -> Result<WebDiagnosticReport> {
         self.0.run_scenario(call)
+    }
+
+    pub(crate) fn is_serving(&self, url: &str) -> bool {
+        self.0.is_serving(url)
     }
 }
 
@@ -688,6 +698,40 @@ pub(crate) fn is_loopback_url(url: &str) -> bool {
     let host = without_port(host_port);
     matches!(host, "localhost" | "127.0.0.1" | "::1")
 }
+
+/// Whether something listens where a loopback `url` points. `true` for any
+/// other URL.
+fn local_address_answers(url: &str) -> bool {
+    if !is_loopback_url(url) {
+        return true;
+    }
+    let lower = url.trim().to_ascii_lowercase();
+    let Some((scheme, host_port)) = scheme_and_host(&lower) else {
+        return true;
+    };
+    let host = without_port(host_port);
+    let after_host = host_port
+        .trim_start_matches('[')
+        .strip_prefix(host)
+        .unwrap_or_default()
+        .trim_start_matches(']');
+    let port = match after_host.strip_prefix(':') {
+        Some(port) => port.parse().ok(),
+        None => Some(if scheme == "https" { 443 } else { 80 }),
+    };
+    let Some(port) = port else {
+        return true;
+    };
+    let Ok(addresses) = std::net::ToSocketAddrs::to_socket_addrs(&(host, port)) else {
+        return true;
+    };
+    addresses
+        .into_iter()
+        .any(|address| std::net::TcpStream::connect_timeout(&address, LOCAL_ANSWER).is_ok())
+}
+
+/// A page on this Mac accepts a connection at once.
+const LOCAL_ANSWER: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// `artifact_metadata` carries kind and dimensions; `artifacts` is bare
 /// paths. Metadata wins, and any path only in `artifacts` is kept too.

@@ -1443,6 +1443,10 @@ fn several_for_an_option(before: &str, tests: &[String]) -> Option<String> {
     if matches!(*option, "-run" | "-run=") && runs(&["go"]) {
         return Some(shell_word(&tests.join("|")));
     }
+    if matches!(*option, "--test" | "--test=") && runs(&["cargo"]) {
+        let next = format!(" {option}{}", if option.ends_with('=') { "" } else { " " });
+        return Some(quoted().collect::<Vec<_>>().join(&next));
+    }
     // `cargo test` takes one name itself and hands on the rest after `--`.
     let is_cargo_test = runs(&["cargo"]) && words.contains(&"test") && !words.contains(&"nextest");
     (is_cargo_test && !words.contains(&"--") && before.ends_with(char::is_whitespace))

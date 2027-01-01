@@ -361,6 +361,15 @@ impl ChatOrchestrator {
                     visible_line(&test)
                 )));
             }
+            if commands.iter().all(|command| {
+                crate::cargo_targets::names_a_target(repository_root, command, &test) == Some(false)
+            }) {
+                return Ok(Err(format!(
+                    "`{}` is no file in a `tests` folder that `cargo --test` can run. Name such \
+                     a file without its folder and `.rs`, or go on without the call.",
+                    visible_line(&test)
+                )));
+            }
             if !tests.contains(&test) {
                 tests.push(test);
             }

@@ -74,6 +74,7 @@ fn plan(
         setup,
         &strings(changed),
         &strings(tests),
+        &|_, _| None,
         &|check| CommandHistory {
             passed_once: true,
             last_full_ms: known
@@ -1362,5 +1363,69 @@ fn the_offered_full_suite_is_a_command_block_with_its_last_run() {
     assert!(
         text.contains("```run-command\nphpunit --testsuite all\n```"),
         "{text}"
+    );
+}
+
+/// Found on Damaian's own repository (2027-01-01): a finished task ended as
+/// failed, because names of two packages went to the first command, and behind
+/// one `--test`.
+#[test]
+fn each_cargo_command_gets_the_tests_it_can_run() {
+    let project = Project::repository(
+        "cargo-targets",
+        &[
+            ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
+            ("crates/engine/Cargo.toml", "[package]\nname = \"engine\"\n"),
+            ("crates/engine/src/lib.rs", "// 1\n"),
+            ("crates/engine/tests/page.rs", "// 1\n"),
+            ("crates/engine/tests/view/main.rs", "// 1\n"),
+            (
+                "crates/shell/Cargo.toml",
+                "[package]\nname = \"shell\"\n\n[[test]]\nname = \"odd\"\npath = \"odd.rs\"\n",
+            ),
+            ("crates/shell/src/lib.rs", "// 1\n"),
+        ],
+    );
+    project.save(&setup(
+        "",
+        vec![
+            related("cargo nextest run -p engine --test <tests>", &[]),
+            related("cargo nextest run -p shell --test <tests>", &[]),
+            related("cargo nextest run -p shell <tests>", &[]),
+        ],
+    ));
+    let session = project.edit(&[("crates/engine/src/lib.rs", "// 2")]);
+    let task = project
+        .engine
+        .session_store
+        .read_tasks(&session)
+        .unwrap()
+        .pop()
+        .unwrap();
+    project
+        .engine
+        .session_store
+        .append_tests_selected(
+            &session,
+            &task.id,
+            "",
+            &strings(&["page", "view", "route_tests", "odd"]),
+        )
+        .unwrap();
+    project.verify(&session);
+
+    let ran: Vec<String> = project
+        .ran()
+        .into_iter()
+        .filter(|command| command.contains("nextest"))
+        .map(|command| command.split_once(": ").unwrap().1.to_string())
+        .collect();
+    assert_eq!(
+        ran,
+        [
+            "cargo nextest run -p engine --test page --test view",
+            "cargo nextest run -p shell --test odd",
+            "cargo nextest run -p shell route_tests",
+        ]
     );
 }

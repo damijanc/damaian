@@ -1786,8 +1786,8 @@ search only, because its index does not know C# classes and methods.
 **Browser checks.** When a changed path is a web asset and the session already
 has a diagnostic target, the loop reruns an inspection at that page under the
 same session allowance. If the page is not reachable, the check is skipped with
-`no running target`; it is never inferred as verified. With no target, a changed
-HTML or CSS file is reported the same way. A changed JavaScript or TypeScript
+`no running target`; it is never inferred as verified. With no target, or when
+nothing serves that page on your Mac any more, a changed HTML or CSS file is reported the same way. A changed JavaScript or TypeScript
 file is not, because it may belong to a library or a server that has no page:
 open the page once in the conversation when you want it checked.
 

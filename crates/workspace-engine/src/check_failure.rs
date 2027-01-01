@@ -61,6 +61,8 @@ pub enum CheckTrouble {
     InstallFailed {
         command: String,
     },
+    /// The tests it was given matched none, so it checked nothing.
+    NoTests,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +95,7 @@ impl CheckTrouble {
                 "`{}`, which installs what it needs, failed",
                 visible_line(command)
             ),
+            Self::NoTests => "it found no test to run".to_string(),
         }
     }
 
@@ -102,7 +105,8 @@ impl CheckTrouble {
             Self::MissingTool(_) => CheckTermination::MissingExecutable,
             Self::DockerNotRunning
             | Self::ServiceNotRunning { .. }
-            | Self::InstallFailed { .. } => CheckTermination::UnavailableInfrastructure,
+            | Self::InstallFailed { .. }
+            | Self::NoTests => CheckTermination::UnavailableInfrastructure,
         }
     }
 }
@@ -186,6 +190,7 @@ fn may_help(command: &SetupCommand, trouble: Option<&CheckTrouble>, passed_once:
                 && !is_docker(&tool.program)
                 && command.command.split_whitespace().next() != Some(tool.program.as_str())
         }
+        Some(CheckTrouble::NoTests) => false,
         Some(CheckTrouble::InstallFailed { .. }) | None => !passed_once,
     }
 }
@@ -392,6 +397,9 @@ fn trouble_in(runs_in: &RunsIn, exit_code: Option<i32>, output: &str) -> Option<
             other => other,
         });
     }
+    if output.lines().any(says_no_tests) {
+        return Some(CheckTrouble::NoTests);
+    }
     let through_make = output
         .lines()
         .any(|line| line.contains("make") && line.trim_end().ends_with("Error 127"));
@@ -407,6 +415,18 @@ fn trouble_in(runs_in: &RunsIn, exit_code: Option<i32>, output: &str) -> Option<
             .filter(|_| !in_container)
             .map(str::to_string),
     }))
+}
+
+/// The line a test runner ends with when nothing matched: nextest, Cargo's
+/// `--test`, pytest, Jest, Vitest and PHPUnit.
+fn says_no_tests(line: &str) -> bool {
+    let line = line.trim().trim_matches('=').trim();
+    line == "error: no tests to run"
+        || line.starts_with("error: no test target named `")
+        || line.starts_with("no tests ran in ")
+        || line.starts_with("No tests found, exiting with code ")
+        || line.starts_with("No test files found, exiting with code ")
+        || line == "No tests executed!"
 }
 
 fn is_docker(program: &str) -> bool {

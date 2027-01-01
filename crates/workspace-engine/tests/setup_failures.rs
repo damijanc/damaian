@@ -815,6 +815,36 @@ fn a_missing_tool_is_named_and_the_check_could_not_run() {
     );
 }
 
+/// A test run that found no test has checked nothing, and installing the
+/// dependencies again finds none either.
+#[test]
+fn a_run_that_found_no_test_has_not_failed_and_offers_no_install() {
+    for body in [
+        "echo 'No tests executed!'; exit 1",
+        "echo 'error: no tests to run' >&2; exit 4",
+        "echo 'no tests ran in 0.01s'; exit 5",
+    ] {
+        let project = Project::repository("no-test", &PHP);
+        project.program("phpunit", body);
+        project.save(
+            "",
+            vec![install("composer install"), related("phpunit <tests>")],
+        );
+        let session = project.edit("tests/InvoiceTest.php", "<?php 2;");
+        let result = project.approve_all(project.verify(&session));
+
+        let ran = project.ran();
+        assert_eq!(ran, ["phpunit tests/InvoiceTest.php"], "{body}");
+        says_no_failure(&result);
+        assert!(
+            result.response.contains("it found no test to run"),
+            "{}",
+            result.response
+        );
+        assert_eq!(result.task.status, TaskStatus::Incomplete);
+    }
+}
+
 #[test]
 fn a_docker_check_that_is_stopped_says_that_its_tests_may_go_on() {
     let mut project = Project::repository("timeout", &PHP);

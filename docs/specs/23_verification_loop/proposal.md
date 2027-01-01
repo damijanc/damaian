@@ -322,6 +322,10 @@ session has a target page. A script can belong to a library or a server without
 any page, and there the skip made every task end as "Not verified". Changed HTML
 and CSS still select it, and a missing target is still a named skip.
 
+**Amended 2027-01-01.** A page on this Mac that nothing serves any more is no
+target. A task that serves a page for a look of its own, and stops it again, ended
+with a skipped check of that page, reported as an environment failure.
+
 ### 5.5 Repair, bounded
 
 On a failing check, its findings ([spec 22](../22_findings_model_and_panel/proposal.md)) are

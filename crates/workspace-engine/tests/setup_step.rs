@@ -194,6 +194,14 @@ fn fill_related_names_several_tests_the_way_the_tool_takes_them() {
         ),
         ("cargo test -- <tests>", "cargo test -- ATest BTest"),
         ("cargo nextest run <tests>", "cargo nextest run ATest BTest"),
+        (
+            "cargo nextest run -p api --locked --test <tests>",
+            "cargo nextest run -p api --locked --test ATest --test BTest",
+        ),
+        (
+            "cargo test --test=<tests> -- --nocapture",
+            "cargo test --test=ATest --test=BTest -- --nocapture",
+        ),
         ("pytest -q <tests>", "pytest -q ATest BTest"),
     ] {
         assert_eq!(
@@ -1267,6 +1275,44 @@ fn a_selection_that_cannot_be_used_is_refused() {
         assert!(!answer.contains("Selected"), "{answer}");
     }
     assert!(project.selected(&session, "").is_empty());
+}
+
+/// `cargo --test` takes the name of a file in `tests/`. Another name ends with
+/// an error before any test runs.
+#[test]
+fn a_name_that_is_no_test_file_of_cargo_is_refused() {
+    let project = Project::shop("cargo-target");
+    fs::write(
+        project.root.join("Cargo.toml"),
+        "[package]\nname = \"shop\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(project.root.join("tests")).unwrap();
+    fs::write(project.root.join("tests/prices.rs"), "").unwrap();
+    project.save(&setup(
+        "",
+        vec![related("cargo nextest run -p shop --test <tests>", "", &[])],
+    ));
+    let session = project.patch(None, &[("src/price.js", "let price = 2;\n")]);
+    let turn = project.verify(
+        &session,
+        vec![
+            vec![
+                select("", &["price_route_tests"]),
+                select("", &["tests/prices.rs"]),
+            ],
+            vec![select("", &["prices"])],
+        ],
+    );
+    let answers = turn.answers();
+    assert_eq!(answers.len(), 2);
+    assert!(
+        answers[0].contains("`price_route_tests` is no file in a `tests` folder"),
+        "{}",
+        answers[0]
+    );
+    assert!(!answers[1].contains("Selected"), "{}", answers[1]);
+    assert_eq!(project.selected(&session, ""), ["prices"]);
 }
 
 #[test]
