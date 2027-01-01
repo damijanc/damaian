@@ -122,7 +122,7 @@ Each share is the part of the context budget one category may use, as a decimal.
 | `context_budget.findings` | `0.02` | A share | [Findings](USER_GUIDE.md#findings) | Lower only |
 | `context_budget.conversation_summary` | `0.05` | A share | The summary of older conversation | Lower only |
 | `context_budget.external_reference` | `0.05` | A share | Pages fetched in earlier turns ([Reading an external page](USER_GUIDE.md#reading-an-external-page)) | Lower only |
-| `context_budget.memory` | `0.03` | A share | The list of notes about your code, and remembered facts ([Memory](USER_GUIDE.md#memory)) | Lower only |
+| `context_budget.memory` | `0.03` | A share | The lists of what you decided and of notes about your code, and confirmed sentences ([Memory](USER_GUIDE.md#memory)) | Lower only |
 | `context_budget.safety_margin` | `0.10` | A share | Part of a measured provider window held back for estimate error | Raise only |
 
 ## Agent rounds and budgets
@@ -216,9 +216,9 @@ See [Memory](USER_GUIDE.md#memory) and [How memory reaches the model](USER_GUIDE
 | Key | Default | Values | What it does | Repository may change it? |
 |---|---|---|---|---|
 | `code_memory_enabled` | `true` | `true`, `false` | Whether Damaian saves notes about how your code works and uses them later. The switch is in **Settings › Memory** ([Memory](USER_GUIDE.md#notes-about-how-your-code-works)) | Turn off only |
-| `working_memory_enabled` | `true` | `true`, `false` | Whether Damaian saves what you decide, correct or explain and uses it later | Turn off only |
-| `working_memory_all_projects_enabled` | `true` | `true`, `false` | Whether a saved memory may be for all projects | Turn off only |
-| `memory_user_scope_enabled` | `false` | `true`, `false` | Let memory hold facts that apply across projects | No |
+| `working_memory_enabled` | `true` | `true`, `false` | Whether Damaian saves what you decide, correct or explain and uses it later. The switch is in **Settings › Memory** ([Memory](USER_GUIDE.md#what-you-decide-and-how-you-work)) | Turn off only |
+| `working_memory_all_projects_enabled` | `true` | `true`, `false` | Whether such a memory may apply to all projects. The switch is in **Settings › Memory** | Turn off only |
+| `memory_user_scope_enabled` | `false` | `true`, `false` | Let [confirmed sentences](USER_GUIDE.md#things-you-confirmed) apply to all projects. It does not affect what Damaian saves from your own words | No |
 | `memory_max_entries` | `5` | 0 or more; `0` recalls nothing | Most remembered entries recalled into one turn | Lower only |
 | `memory_retention_days` | `0` (no expiry) | Days | Days after which a remembered entry expires | No |
 

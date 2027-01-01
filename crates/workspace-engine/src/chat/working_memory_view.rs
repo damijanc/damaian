@@ -61,6 +61,10 @@ pub enum WorkingMemoryMove {
 pub struct WorkingMemoryView {
     pub memory: WorkingMemoryContent,
     pub quote: Option<String>,
+    /// Damaian's newer version, beside one that the user edited. Filled for
+    /// Settings, where the user picks between them; a conversation line has
+    /// no such choice here.
+    pub held: Option<WorkingMemoryContent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -68,6 +72,9 @@ pub struct WorkingMemoryView {
 pub struct WorkingMemoryContent {
     pub id: String,
     pub version: u32,
+    /// The body hash the user saw, so a later edit or deletion names this
+    /// content and nothing else.
+    pub texts_hash: String,
     pub title: String,
     pub text: String,
     pub reason: Option<String>,
@@ -79,10 +86,12 @@ pub struct WorkingMemoryContent {
     pub edited_by_user: bool,
 }
 
-fn content_of(memory: &WorkingMemory) -> WorkingMemoryContent {
+pub(super) fn content_of(memory: &WorkingMemory) -> WorkingMemoryContent {
+    let seen = memory.seen();
     WorkingMemoryContent {
         id: memory.id.clone(),
         version: memory.version,
+        texts_hash: seen.texts_hash,
         title: memory.title.clone(),
         text: memory.text.clone(),
         reason: memory.reason.clone(),
@@ -231,6 +240,7 @@ impl ChatOrchestrator {
         Ok(Some(WorkingMemoryView {
             memory: content_of(&memory),
             quote: self.quote_of(session_id, memory_id, memory.version)?,
+            held: None,
         }))
     }
 

@@ -29,6 +29,10 @@ section numbers are unchanged so every existing `§5.x` cross-reference in specs
 29 and 30 keeps resolving. Task order and verification are in
 [`tasks.md`](tasks.md).
 
+> **Later change (2027-01-01):** [#125](../125_working_memory/proposal.md) adds memories that
+> Damaian saves from the user's own words, in a store of their own, with memory for all projects
+> on by default. This spec still holds for confirmed sentences: their user scope stays off.
+
 ## 1. Motivation
 
 Damaian forgets everything between sessions. A user who explained last week that

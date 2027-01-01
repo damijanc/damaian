@@ -9,7 +9,8 @@ use super::*;
 use workspace_engine::config::ConfigScope;
 use workspace_engine::{
     CodeMemoryPage, CodeNoteChange, MemoryEntry, MemoryProvenance, MemoryState, MemoryTarget,
-    NoteRefusal, NoteTexts, SeenNote, Verification, WorkingMemoryLine, WorkingMemoryMove,
+    NoteRefusal, NoteTexts, SeenNote, SeenWorkingMemory, Verification, WorkingMemoryChange,
+    WorkingMemoryLine, WorkingMemoryMove, WorkingMemoryRefusal, WorkingMemoryTexts,
     WorkingMemoryUndo,
 };
 
@@ -286,21 +287,30 @@ const WORKING_MEMORY_NOT_AVAILABLE: &str = "This memory is not available. It may
      deleted, or it belongs to another project.";
 
 /// `GET /api/working-memories?repo=&session_id=&id=`: one memory with the words
-/// of the user it rests on, read from this session. The engine is built for the
-/// repository, so its restrictions and project identity decide what is shown.
+/// of the user it rests on, read from this session. Settings names no session
+/// and reads the project alone, with both versions when one is held. The engine
+/// is built for the repository, so its restrictions and project identity decide
+/// what is shown.
 pub(crate) fn handle_working_memory(
     stream: &mut dyn Write,
     request: &Request,
 ) -> Result<(), String> {
     let repo = required_param(request, "repo")?;
-    let session_id = required_param(request, "session_id")?;
     let memory_id = required_param(request, "id")?;
     let engine = engine_for_repo(&repo)?;
-    require_session_in_repository(&engine, &session_id, &repo)?;
-    let view = engine
-        .chat_orchestrator
-        .view_working_memory(Path::new(&repo), &session_id, &memory_id)
-        .map_err(|error| error.to_string())?;
+    let view = match request.param("session_id").filter(|id| !id.is_empty()) {
+        Some(session_id) => {
+            require_session_in_repository(&engine, &session_id, &repo)?;
+            engine
+                .chat_orchestrator
+                .view_working_memory(Path::new(&repo), &session_id, &memory_id)
+                .map_err(|error| error.to_string())?
+        }
+        None => engine
+            .chat_orchestrator
+            .view_project_working_memory(Path::new(&repo), &memory_id)
+            .map_err(|error| error.to_string())?,
+    };
     let Some(view) = view else {
         return write_response(
             stream,
@@ -349,14 +359,12 @@ pub(crate) fn handle_working_memory_undo(
 
 /// `POST /api/working-memories/move`: moves the memory that a line of this
 /// session shows to the other scope. Only a version this session's log shows
-/// may move.
+/// may move. Settings names no session and moves the version it showed.
 pub(crate) fn handle_working_memory_move(
     stream: &mut dyn Write,
     request: &Request,
 ) -> Result<(), String> {
     let form = parse_form(&request.body);
-    let repo = required_form(&form, "repo")?;
-    let session_id = required_form(&form, "session_id")?;
     let memory_id = required_form(&form, "memory_id")?;
     let version = required_form(&form, "version")?
         .parse::<u32>()
@@ -364,6 +372,16 @@ pub(crate) fn handle_working_memory_move(
     let to_all_projects = required_form(&form, "to_all_projects")?
         .parse::<bool>()
         .map_err(|_| "to_all_projects must be true or false".to_string())?;
+    if !form.contains_key("session_id") {
+        let repo = required_form(&form, "repo")?;
+        let change = engine_for_repo(&repo)?
+            .chat_orchestrator
+            .move_working_memory_on_page(Path::new(&repo), &memory_id, version, to_all_projects)
+            .map_err(|error| error.to_string())?;
+        return write_working_memory_change(stream, request, change, "moved");
+    }
+    let repo = required_form(&form, "repo")?;
+    let session_id = required_form(&form, "session_id")?;
     let engine = engine_for_repo(&repo)?;
     require_session_in_repository(&engine, &session_id, &repo)?;
     let moved = engine
@@ -388,6 +406,173 @@ pub(crate) fn handle_working_memory_move(
         WorkingMemoryMove::Off => ("off", None),
     };
     write_working_memory_outcome(stream, request, outcome, line)
+}
+
+/// What the page showed when the user decided.
+fn seen_working_memory(form: &HashMap<String, String>) -> Result<SeenWorkingMemory, String> {
+    Ok(SeenWorkingMemory {
+        version: required_form(form, "version")?
+            .parse()
+            .map_err(|_| "version must be a number".to_string())?,
+        texts_hash: required_form(form, "texts_hash")?,
+    })
+}
+
+/// A refusal in the words of the form the user filled in, and the field it is
+/// about when there is one.
+fn working_refusal_for_user(refusal: &WorkingMemoryRefusal) -> (String, Option<String>) {
+    let name = |field: &str| match field {
+        "how_to_apply" => "how to apply it".to_string(),
+        other => other.to_string(),
+    };
+    match refusal {
+        WorkingMemoryRefusal::Empty { field } => (
+            format!("The {} is empty.", name(field)),
+            Some(field.clone()),
+        ),
+        WorkingMemoryRefusal::TooLong { fields } => {
+            let sentences: Vec<String> = fields
+                .iter()
+                .map(|limit| {
+                    format!(
+                        "The {} is too long. It can have at most {} characters.",
+                        name(&limit.field),
+                        limit.limit
+                    )
+                })
+                .collect();
+            let field = if fields.len() == 1 {
+                Some(fields[0].field.clone())
+            } else {
+                None
+            };
+            (sentences.join(" "), field)
+        }
+        WorkingMemoryRefusal::Permission { field } => (
+            format!(
+                "The {} gives Damaian a permission or skips a question. Change that in Settings.",
+                name(field)
+            ),
+            Some(field.clone()),
+        ),
+        WorkingMemoryRefusal::Secret => (
+            "One of the texts holds a credential. Damaian does not store credentials.".into(),
+            None,
+        ),
+        WorkingMemoryRefusal::Full { .. } => {
+            ("Memory is full. Delete something first.".into(), None)
+        }
+    }
+}
+
+fn write_working_memory_change(
+    stream: &mut dyn Write,
+    request: &Request,
+    change: WorkingMemoryChange,
+    done_outcome: &str,
+) -> Result<(), String> {
+    let body = match &change {
+        WorkingMemoryChange::Done => serde_json::json!({ "outcome": done_outcome }),
+        WorkingMemoryChange::ChangedSince => serde_json::json!({ "outcome": "changed_since" }),
+        WorkingMemoryChange::Gone => serde_json::json!({
+            "outcome": "gone",
+            "message": WORKING_MEMORY_NOT_AVAILABLE
+        }),
+        WorkingMemoryChange::Full => serde_json::json!({
+            "outcome": "full",
+            "message": "Memory is full there. Delete something in Settings first."
+        }),
+        WorkingMemoryChange::Off => serde_json::json!({
+            "outcome": "off",
+            "message": "Memory for all projects is turned off in Settings."
+        }),
+        WorkingMemoryChange::Refused(refusal) => {
+            let (message, field) = working_refusal_for_user(refusal);
+            serde_json::json!({ "outcome": "refused", "message": message, "field": field })
+        }
+    };
+    write_response(stream, request, 200, "application/json", &body.to_string())
+}
+
+/// `POST /api/working-memories/edit`: the user's texts for one memory, as JSON
+/// in `texts`. The form has no field for a kind, a scope or a date.
+pub(crate) fn handle_working_memory_edit(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let repo = required_form(&form, "repo")?;
+    let memory_id = required_form(&form, "memory_id")?;
+    let seen = seen_working_memory(&form)?;
+    let texts: WorkingMemoryTexts = serde_json::from_str(&required_form(&form, "texts")?)
+        .map_err(|_| "texts must hold the texts of a memory".to_string())?;
+    let change = engine_for_repo(&repo)?
+        .chat_orchestrator
+        .edit_working_memory(Path::new(&repo), &memory_id, &seen, texts)
+        .map_err(|error| error.to_string())?;
+    write_working_memory_change(stream, request, change, "done")
+}
+
+/// `POST /api/working-memories/delete`: one memory, as the page showed it.
+pub(crate) fn handle_working_memory_delete(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let repo = required_form(&form, "repo")?;
+    let memory_id = required_form(&form, "memory_id")?;
+    let seen = seen_working_memory(&form)?;
+    let change = engine_for_repo(&repo)?
+        .chat_orchestrator
+        .delete_working_memory(Path::new(&repo), &memory_id, &seen)
+        .map_err(|error| error.to_string())?;
+    write_working_memory_change(stream, request, change, "done")
+}
+
+/// `POST /api/working-memories/resolve`: the user's choice between their
+/// version and the one Damaian kept beside it, as the page showed it.
+pub(crate) fn handle_working_memory_resolve(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let repo = required_form(&form, "repo")?;
+    let memory_id = required_form(&form, "memory_id")?;
+    let seen_held = seen_working_memory(&form)?;
+    let use_new = required_form(&form, "use_new")?
+        .parse::<bool>()
+        .map_err(|_| "use_new must be true or false".to_string())?;
+    let change = engine_for_repo(&repo)?
+        .chat_orchestrator
+        .resolve_working_memory(Path::new(&repo), &memory_id, &seen_held, use_new)
+        .map_err(|error| error.to_string())?;
+    write_working_memory_change(stream, request, change, "done")
+}
+
+/// `POST /api/working-memories/delete-all`: the memories of one scope that the
+/// question counted. The token comes with the page, so another set is never
+/// deleted.
+pub(crate) fn handle_working_memory_delete_all(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let repo = required_form(&form, "repo")?;
+    let all_projects = match required_form(&form, "scope")?.as_str() {
+        "project" => false,
+        "all_projects" => true,
+        other => return Err(format!("unknown memory scope: {other}")),
+    };
+    let token = required_form(&form, "token")?;
+    let deleted = engine_for_repo(&repo)?
+        .chat_orchestrator
+        .delete_all_working_memories(Path::new(&repo), all_projects, &token)
+        .map_err(|error| error.to_string())?;
+    let body = match deleted {
+        Some(deleted) => serde_json::json!({ "outcome": "done", "deleted": deleted }),
+        None => serde_json::json!({ "outcome": "changed_since" }),
+    };
+    write_response(stream, request, 200, "application/json", &body.to_string())
 }
 
 /// What an action came to, and the line to draw for it when there is one.
@@ -575,21 +760,30 @@ pub(crate) fn handle_code_note_reveal(
     write_response(stream, request, 200, "application/json", "{\"ok\":true}")
 }
 
-/// The switch as it counts for this project, and which configuration decides it
-/// when that is not the user's own.
-fn code_memory_switch(repo: &str) -> Result<serde_json::Value, String> {
+/// The three switches as they count for this project, and which configuration
+/// decides each when that is not the user's own.
+fn memory_switches(
+    repo: &str,
+) -> Result<(serde_json::Value, serde_json::Value, serde_json::Value), String> {
     let (config, report) = config_and_report_for_repo(repo)?;
-    let decided = report
-        .applied
-        .iter()
-        .rfind(|applied| applied.key == "code_memory_enabled");
-    let set_by = decided.and_then(|applied| match applied.scope {
-        ConfigScope::User => None,
-        ConfigScope::Repository => Some("repository"),
-        ConfigScope::Admin => Some("admin"),
-        ConfigScope::Profile => Some("profile"),
-    });
-    Ok(serde_json::json!({ "on": config.code_memory_enabled, "setBy": set_by }))
+    let switch = |key: &str, on: bool| {
+        let decided = report.applied.iter().rfind(|applied| applied.key == key);
+        let set_by = decided.and_then(|applied| match applied.scope {
+            ConfigScope::User => None,
+            ConfigScope::Repository => Some("repository"),
+            ConfigScope::Admin => Some("admin"),
+            ConfigScope::Profile => Some("profile"),
+        });
+        serde_json::json!({ "on": on, "setBy": set_by })
+    };
+    Ok((
+        switch("code_memory_enabled", config.code_memory_enabled),
+        switch("working_memory_enabled", config.working_memory_enabled),
+        switch(
+            "working_memory_all_projects_enabled",
+            config.working_memory_all_projects_enabled,
+        ),
+    ))
 }
 
 fn entry_source(entry: &MemoryEntry) -> String {
@@ -647,7 +841,12 @@ fn memory_entries(
 /// be read says why and does not take the other with it.
 pub(crate) fn handle_memory_page(stream: &mut dyn Write, request: &Request) -> Result<(), String> {
     let repo = request.param("repo").unwrap_or_default();
-    let mut body = serde_json::json!({ "switch": code_memory_switch(&repo)? });
+    let (code_switch, working_switch, all_projects_switch) = memory_switches(&repo)?;
+    let mut body = serde_json::json!({
+        "switch": code_switch,
+        "workingSwitch": working_switch,
+        "allProjectsSwitch": all_projects_switch,
+    });
     if !repo.is_empty() {
         let engine = engine_for_repo(&repo)?;
         let session_id = request
@@ -661,6 +860,14 @@ pub(crate) fn handle_memory_page(stream: &mut dyn Write, request: &Request) -> R
         match code {
             Ok(page) => body["code"] = serde_json::json!(page),
             Err(error) => body["codeError"] = error.into(),
+        }
+        match engine
+            .chat_orchestrator
+            .working_memory_page(Path::new(&repo))
+            .map_err(|error| error.to_string())
+        {
+            Ok(page) => body["working"] = serde_json::json!(page),
+            Err(error) => body["workingError"] = error.into(),
         }
         match memory_entries(&engine, &repo, session_id.as_deref()) {
             Ok(entries) => body["entries"] = entries.into(),

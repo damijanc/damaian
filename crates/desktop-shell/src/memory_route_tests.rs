@@ -1,7 +1,11 @@
 use super::*;
 use std::process::Command;
 use std::sync::OnceLock;
-use workspace_engine::{MemoryCategory, MemoryProposal, MemoryScope, ProposalOrigin, SessionStore};
+use workspace_engine::{
+    AuditLog, MemoryCategory, MemoryProposal, MemoryScope, NewWorkingMemory, ProjectIdentity,
+    ProposalOrigin, SecretScanner, SessionStore, StoredWorkingMemory, WorkingMemoryKind,
+    WorkingMemoryScope, WorkingMemoryStore, WorkingMemoryTexts,
+};
 
 pub(super) fn isolated_data_dir() -> &'static Path {
     static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -865,6 +869,16 @@ fn a_code_note_is_drawn_as_text_and_never_as_markup() {
         "deleteMemoryNote",
         "deleteMemoryEntry",
         "deleteAllMemoryNotes",
+        "applyMemorySwitch",
+        "drawWorkingMemories",
+        "memoryWorkingRow",
+        "workingMemoryContent",
+        "viewSavedWorkingMemory",
+        "editWorkingMemory",
+        "deleteWorkingMemory",
+        "moveWorkingMemoryOnPage",
+        "deleteAllWorkingMemories",
+        "changeWorkingMemory",
     ] {
         let function = crate::tests::app_js_function(name);
         for markup in [
@@ -1300,7 +1314,7 @@ fn a_withheld_note_is_counted_on_the_memory_page_and_nothing_else() {
     }
 }
 
-/// Requirement 25, word for word, and no label about where the notes live.
+/// Requirement 19, word for word, and no label about where the notes live.
 #[test]
 fn the_memory_switch_says_what_is_saved_and_what_is_sent() {
     let html = include_str!("../static/index.html");
@@ -1311,18 +1325,638 @@ fn the_memory_switch_says_what_is_saved_and_what_is_sent() {
                 .find("id=\"settings-page-providers\"")
                 .unwrap()];
     let words = page.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(
-        words.contains(
-            "Damaian saves notes about how your code works and uses them later. The notes stay on \
-             this computer; the ones it uses are sent to your model provider with your request."
-        ),
-        "{words}"
-    );
+    for text in [
+        "What you decide and how you work",
+        "Memory for all projects",
+        "How the code works",
+        "Damaian remembers decisions, corrections and instructions you give it, and uses them \
+         later. It tells you each time it saves something.",
+        "Damaian keeps notes about how your code works, so it does not have to work it out \
+         again.",
+        "Memory stays on this computer. What Damaian uses is sent to your model provider with \
+         your request.",
+    ] {
+        assert!(
+            words.contains(&text.split_whitespace().collect::<Vec<_>>().join(" ")),
+            "{text}"
+        );
+    }
     for word in ["local only", "finding", "code note"] {
         assert!(!words.to_lowercase().contains(word), "{word}");
     }
-    let switch = page.find("id=\"code-memory-input\"").unwrap();
-    assert!(switch < page.find("id=\"memory-note-list\"").unwrap());
+    let working = page.find("id=\"working-memory-input\"").unwrap();
+    let all = page
+        .find("id=\"working-memory-all-projects-input\"")
+        .unwrap();
+    let code = page.find("id=\"code-memory-input\"").unwrap();
+    let working_list = page.find("id=\"memory-working-list\"").unwrap();
+    let note_list = page.find("id=\"memory-note-list\"").unwrap();
+    let entry_list = page.find("id=\"memory-entry-list\"").unwrap();
+    assert!(working < all && all < code);
+    assert!(code < working_list);
+    assert!(working_list < note_list && note_list < entry_list);
+    assert!(page.contains("id=\"memory-working-filter\""));
+}
+
+// Working memories in Settings › Memory (spec 125, Task 6)
+
+fn working_store() -> WorkingMemoryStore {
+    let scanner = SecretScanner::new(Vec::new());
+    let audit = AuditLog::new(isolated_data_dir(), true, scanner.clone());
+    WorkingMemoryStore::new(isolated_data_dir(), scanner, audit)
+}
+
+/// Memories for the manual look at Settings › Memory (spec 125 Task 6): two
+/// for this project, one with a newer version waiting, one for all projects,
+/// and a file Damaian cannot read.
+pub(super) fn seed_inspection_working_memories(
+    engine: &WorkspaceEngine,
+    repo: &Path,
+    data_dir: &Path,
+) {
+    let scanner = SecretScanner::new(Vec::new());
+    let audit = AuditLog::new(data_dir, true, scanner.clone());
+    let store = WorkingMemoryStore::new(data_dir, scanner, audit);
+    let key = ProjectIdentity::resolve_for_root(repo, &engine.git)
+        .unwrap()
+        .key;
+    let project = WorkingMemoryScope::Project(key.clone());
+    let add = |scope: WorkingMemoryScope,
+               title: &str,
+               text: &str,
+               reason: Option<&str>,
+               how_to_apply: Option<&str>,
+               kind: WorkingMemoryKind| {
+        store
+            .create(NewWorkingMemory {
+                title: title.to_string(),
+                text: text.to_string(),
+                reason: reason.map(str::to_string),
+                how_to_apply: how_to_apply.map(str::to_string),
+                kind,
+                scope,
+            })
+            .unwrap()
+            .id
+    };
+    add(
+        project.clone(),
+        "The user pushes commits themselves",
+        "The user handles git push. Do not push commits or branches; leave them local for the user.",
+        Some("The user told Damaian so."),
+        Some("Prepare commits locally and stop there."),
+        WorkingMemoryKind::HowToWork,
+    );
+    let edited = add(
+        project.clone(),
+        "Use tabs, never spaces",
+        "Indent with tabs.",
+        None,
+        Some("Apply it to every new file."),
+        WorkingMemoryKind::Decision,
+    );
+    if let Some(StoredWorkingMemory::Readable { memory, .. }) = store.get(&edited).unwrap() {
+        store
+            .edit(
+                &edited,
+                &memory.seen(),
+                WorkingMemoryTexts {
+                    title: "Use tabs, never spaces".into(),
+                    text: "Indent every new file with tabs, not spaces.".into(),
+                    reason: None,
+                    how_to_apply: None,
+                },
+            )
+            .unwrap();
+    }
+    store
+        .hold(
+            &edited,
+            NewWorkingMemory {
+                title: "Use tabs, never spaces".into(),
+                text: "Indent with tabs in code and two spaces in Markdown.".into(),
+                reason: None,
+                how_to_apply: None,
+                kind: WorkingMemoryKind::Decision,
+                scope: project,
+            },
+        )
+        .unwrap();
+    add(
+        WorkingMemoryScope::AllProjects,
+        "Hand off tasks with a note",
+        "Write the task into handoffs/ first, then run tools/handoff.sh with that file.",
+        None,
+        Some("Check the working tree is clean before running it."),
+        WorkingMemoryKind::HowToDo,
+    );
+    let folder = data_dir.join("memory/working/project").join(&key);
+    let _ = fs::create_dir_all(&folder);
+    let _ = fs::write(folder.join("w_0000000b.md"), "not a memory");
+}
+
+fn add_working_memory(scope: WorkingMemoryScope, title: &str, text: &str) -> String {
+    working_store()
+        .create(NewWorkingMemory {
+            title: title.to_string(),
+            text: text.to_string(),
+            reason: Some("Because you said so.".to_string()),
+            how_to_apply: Some("Keep it in mind.".to_string()),
+            kind: WorkingMemoryKind::HowToWork,
+            scope,
+        })
+        .unwrap()
+        .id
+}
+
+fn project_key_for(repo: &Path) -> String {
+    let engine = engine_for_repo(&repo.to_string_lossy()).unwrap();
+    ProjectIdentity::resolve_for_root(repo, &engine.git)
+        .unwrap()
+        .key
+}
+
+fn shown_working_memory(repo: &Path, id: &str) -> serde_json::Value {
+    let (port, token) = serve();
+    let response = get(
+        port,
+        &token,
+        &format!(
+            "/api/working-memories?repo={}&id={id}",
+            encode(&repo.to_string_lossy())
+        ),
+    );
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    body_json(&response)
+}
+
+fn change_working_memory(
+    action: &str,
+    repo: &Path,
+    id: &str,
+    seen: &serde_json::Value,
+    more: &[(&str, &str)],
+) -> serde_json::Value {
+    let (port, token) = serve();
+    let repo = repo.to_string_lossy();
+    let version = seen["version"].to_string();
+    let mut fields = vec![
+        ("repo", repo.as_ref()),
+        ("memory_id", id),
+        ("version", &version),
+        ("texts_hash", seen["textsHash"].as_str().unwrap()),
+    ];
+    fields.extend(more);
+    let response = post(
+        port,
+        &token,
+        &format!("/api/working-memories/{action}"),
+        &fields,
+    );
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    body_json(&response)
+}
+
+#[test]
+fn the_memory_page_lists_and_changes_working_memories_in_each_scope() {
+    let repo = repo_fixture("working-page");
+    let other = repo_fixture("working-page-other");
+    let here = WorkingMemoryScope::Project(project_key_for(&repo));
+    let elsewhere = WorkingMemoryScope::Project(project_key_for(&other));
+    let project = add_working_memory(here.clone(), "Project rule", "Never push.");
+    let shared = add_working_memory(WorkingMemoryScope::AllProjects, "Shared rule", "Use tabs.");
+    let foreign = add_working_memory(elsewhere, "Other rule", "Use make.");
+
+    let page = memory_page(&repo, "");
+    assert_eq!(
+        page["workingSwitch"],
+        serde_json::json!({"on": true, "setBy": null})
+    );
+    assert_eq!(
+        page["allProjectsSwitch"],
+        serde_json::json!({"on": true, "setBy": null})
+    );
+    assert_eq!(page["working"]["project"][0]["id"], project.as_str());
+    assert_eq!(page["working"]["project"][0]["title"], "Project rule");
+    assert_eq!(page["working"]["project"][0]["scope"], "project");
+    assert_eq!(
+        page["working"]["project"][0]["canMove"],
+        serde_json::json!(true)
+    );
+    assert_eq!(page["working"]["allProjects"][0]["id"], shared.as_str());
+    assert_eq!(page["working"]["deletable"]["project"]["count"], 1);
+    assert_eq!(page["working"]["deletable"]["allProjects"]["count"], 1);
+    assert!(!page.to_string().contains("Other rule"), "{page}");
+    assert!(!page.to_string().contains(&foreign), "{page}");
+
+    // Settings reads one memory without a session and without its sentence.
+    let shown = shown_working_memory(&repo, &project);
+    assert_eq!(shown["memory"]["title"], "Project rule");
+    assert!(shown["memory"]["textsHash"].as_str().is_some());
+    assert_eq!(shown["quote"], serde_json::Value::Null);
+    assert_eq!(shown["held"], serde_json::Value::Null);
+
+    // Editing names the texts, and every refusal speaks of a field.
+    let texts = serde_json::json!({
+        "title": "Edited rule",
+        "text": "The user pushes.",
+        "reason": null,
+        "howToApply": "Keep it in mind.",
+    })
+    .to_string();
+    assert_eq!(
+        change_working_memory(
+            "edit",
+            &repo,
+            &project,
+            &shown["memory"],
+            &[("texts", texts.as_str())],
+        ),
+        serde_json::json!({"outcome": "done"})
+    );
+    let page = memory_page(&repo, "");
+    assert_eq!(page["working"]["project"][0]["title"], "Edited rule");
+    let edited = shown_working_memory(&repo, &project);
+    assert_eq!(edited["memory"]["version"], 2);
+    assert_eq!(edited["memory"]["editedByUser"], serde_json::json!(true));
+    let empty = serde_json::json!({
+        "title": "",
+        "text": "Fine.",
+        "reason": null,
+        "howToApply": null,
+    });
+    assert_eq!(
+        change_working_memory(
+            "edit",
+            &repo,
+            &project,
+            &edited["memory"],
+            &[("texts", &empty.to_string())],
+        ),
+        serde_json::json!({
+            "outcome": "refused",
+            "message": "The title is empty.",
+            "field": "title",
+        })
+    );
+    let key = format!("AKIA{}", "A1B2C3D4E5F6G7H8");
+    let secret = serde_json::json!({
+        "title": "Fine",
+        "text": format!("The key is {key}."),
+        "reason": null,
+        "howToApply": null,
+    });
+    let refused = change_working_memory(
+        "edit",
+        &repo,
+        &project,
+        &edited["memory"],
+        &[("texts", &secret.to_string())],
+    );
+    assert_eq!(refused["outcome"], "refused");
+    assert!(!refused.to_string().contains("AKIA"), "{refused}");
+
+    // Moving to all projects and back is a row action without a session.
+    let moved = change_working_memory(
+        "move",
+        &repo,
+        &project,
+        &edited["memory"],
+        &[("to_all_projects", "true")],
+    );
+    assert_eq!(moved["outcome"], "moved", "{moved}");
+    let page = memory_page(&repo, "");
+    assert!(page["working"]["project"].as_array().unwrap().is_empty());
+    assert_eq!(page["working"]["allProjects"].as_array().unwrap().len(), 2);
+    let moved_view = shown_working_memory(&repo, &project);
+    assert_eq!(moved_view["memory"]["scope"], "all_projects");
+    let back = change_working_memory(
+        "move",
+        &repo,
+        &project,
+        &moved_view["memory"],
+        &[("to_all_projects", "false")],
+    );
+    assert_eq!(back["outcome"], "moved", "{back}");
+    assert_eq!(
+        shown_working_memory(&repo, &project)["memory"]["scope"],
+        "project"
+    );
+
+    // Another project can neither see nor change this one's memory.
+    let other_page = memory_page(&other, "");
+    assert_eq!(other_page["working"]["project"][0]["id"], foreign.as_str());
+    assert_eq!(
+        other_page["working"]["project"].as_array().unwrap().len(),
+        1
+    );
+    assert!(
+        !other_page.to_string().contains("Edited rule"),
+        "{other_page}"
+    );
+    assert!(!other_page.to_string().contains(&project), "{other_page}");
+    let (port, token) = serve();
+    let read = get(
+        port,
+        &token,
+        &format!(
+            "/api/working-memories?repo={}&id={project}",
+            encode(&other.to_string_lossy())
+        ),
+    );
+    assert!(read.starts_with("HTTP/1.1 404"), "{read}");
+    let current = shown_working_memory(&repo, &project);
+    let texts = serde_json::json!({
+        "title": "Taken over",
+        "text": "Mine.",
+        "reason": null,
+        "howToApply": null,
+    })
+    .to_string();
+    for (action, more) in [
+        ("edit", vec![("texts", texts.as_str())]),
+        ("delete", vec![]),
+        ("move", vec![("to_all_projects", "true")]),
+        ("resolve", vec![("use_new", "true")]),
+    ] {
+        assert_eq!(
+            change_working_memory(action, &other, &project, &current["memory"], &more)["outcome"],
+            "gone",
+            "{action}"
+        );
+    }
+    assert_eq!(
+        shown_working_memory(&repo, &project)["memory"]["title"],
+        "Edited rule"
+    );
+
+    // Delete all is for the counted scope only, and one memory deletes alone.
+    let delete_all = |scope: &str, counted: &str| {
+        body_json(&post(
+            port,
+            &token,
+            "/api/working-memories/delete-all",
+            &[
+                ("repo", &repo.to_string_lossy()),
+                ("scope", scope),
+                ("token", counted),
+            ],
+        ))
+    };
+    assert_eq!(delete_all("project", "wrong")["outcome"], "changed_since");
+    let token = memory_page(&repo, "")["working"]["deletable"]["project"]["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        delete_all("project", &token),
+        serde_json::json!({"outcome": "done", "deleted": 1})
+    );
+    let page = memory_page(&repo, "");
+    assert!(page["working"]["project"].as_array().unwrap().is_empty());
+    assert_eq!(page["working"]["allProjects"].as_array().unwrap().len(), 1);
+    let current = shown_working_memory(&repo, &shared);
+    assert_eq!(
+        change_working_memory("delete", &repo, &shared, &current["memory"], &[])["outcome"],
+        "done"
+    );
+    assert_eq!(
+        change_working_memory("delete", &repo, &shared, &current["memory"], &[])["outcome"],
+        "gone"
+    );
+}
+
+#[test]
+fn a_repository_that_turned_working_memory_off_locks_the_switches() {
+    let repo = repo_fixture("working-page-switch");
+    let here = WorkingMemoryScope::Project(project_key_for(&repo));
+    let project = add_working_memory(here, "Project rule", "Never push.");
+    let shared = add_working_memory(WorkingMemoryScope::AllProjects, "Shared rule", "Use tabs.");
+    fs::create_dir_all(repo.join(".damaian")).unwrap();
+    let configure = |lines: &str| {
+        fs::write(repo.join(".damaian/config.conf"), lines).unwrap();
+        memory_page(&repo, "")
+    };
+    let off =
+        configure("working_memory_enabled=false\nworking_memory_all_projects_enabled=false\n");
+    assert_eq!(
+        off["workingSwitch"],
+        serde_json::json!({"on": false, "setBy": "repository"})
+    );
+    assert_eq!(
+        off["allProjectsSwitch"],
+        serde_json::json!({"on": false, "setBy": "repository"})
+    );
+    assert_eq!(off["switch"]["on"], true);
+    // The memories stay and are still the user's to see and change.
+    assert_eq!(off["working"]["project"].as_array().unwrap().len(), 1);
+    assert_eq!(off["working"]["allProjects"].as_array().unwrap().len(), 1);
+    let current = shown_working_memory(&repo, &project);
+    let refused = change_working_memory(
+        "move",
+        &repo,
+        &project,
+        &current["memory"],
+        &[("to_all_projects", "true")],
+    );
+    assert_eq!(refused["outcome"], "off", "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("all projects")
+    );
+    // A memory that is already for all projects can still come home.
+    let current = shown_working_memory(&repo, &shared);
+    assert_eq!(
+        change_working_memory(
+            "move",
+            &repo,
+            &shared,
+            &current["memory"],
+            &[("to_all_projects", "false")],
+        )["outcome"],
+        "moved"
+    );
+    // A repository cannot turn a switch on by naming it.
+    let on = configure("working_memory_enabled=true\nworking_memory_all_projects_enabled=true\n");
+    assert_eq!(on["workingSwitch"]["setBy"], serde_json::Value::Null);
+    assert_eq!(on["allProjectsSwitch"]["setBy"], serde_json::Value::Null);
+}
+
+#[test]
+fn the_memory_page_offers_both_working_memory_versions() {
+    let repo = repo_fixture("working-page-held");
+    let here = WorkingMemoryScope::Project(project_key_for(&repo));
+    let id = add_working_memory(here.clone(), "Mine", "Use tabs.");
+    let store = working_store();
+    let Some(StoredWorkingMemory::Readable { memory, .. }) = store.get(&id).unwrap() else {
+        panic!("the memory is readable");
+    };
+    store
+        .edit(
+            &id,
+            &memory.seen(),
+            WorkingMemoryTexts {
+                title: "My edit".into(),
+                text: "Use tabs everywhere.".into(),
+                reason: None,
+                how_to_apply: None,
+            },
+        )
+        .unwrap();
+    store
+        .hold(
+            &id,
+            NewWorkingMemory {
+                title: "Damaian newer".into(),
+                text: "Use spaces.".into(),
+                reason: None,
+                how_to_apply: None,
+                kind: WorkingMemoryKind::HowToWork,
+                scope: here,
+            },
+        )
+        .unwrap();
+    let page = memory_page(&repo, "");
+    assert_eq!(
+        page["working"]["project"][0]["hasNewer"],
+        serde_json::json!(true)
+    );
+    let shown = shown_working_memory(&repo, &id);
+    assert_eq!(shown["memory"]["title"], "My edit");
+    assert_eq!(shown["held"]["title"], "Damaian newer");
+    // A wrong hash is not the version the page showed.
+    let wrong = serde_json::json!({
+        "version": shown["held"]["version"],
+        "textsHash": "not the hash",
+    });
+    assert_eq!(
+        change_working_memory("resolve", &repo, &id, &wrong, &[("use_new", "true")],)["outcome"],
+        "changed_since"
+    );
+    assert_eq!(
+        change_working_memory(
+            "resolve",
+            &repo,
+            &id,
+            &shown["held"],
+            &[("use_new", "true")],
+        )["outcome"],
+        "done"
+    );
+    let shown = shown_working_memory(&repo, &id);
+    assert_eq!(shown["memory"]["title"], "Damaian newer");
+    assert_eq!(shown["held"], serde_json::Value::Null);
+    assert_eq!(
+        change_working_memory(
+            "resolve",
+            &repo,
+            &id,
+            &shown["memory"],
+            &[("use_new", "false")],
+        )["outcome"],
+        "changed_since"
+    );
+}
+
+#[test]
+fn the_routes_of_the_working_memory_page_need_the_token() {
+    let repo = repo_fixture("working-page-token");
+    let here = WorkingMemoryScope::Project(project_key_for(&repo));
+    let project = add_working_memory(here, "Project rule", "Never push.");
+    let current = shown_working_memory(&repo, &project);
+    let (port, _) = serve();
+    let read = get(
+        port,
+        "wrong",
+        &format!(
+            "/api/working-memories?repo={}&id={project}",
+            encode(&repo.to_string_lossy())
+        ),
+    );
+    assert!(read.starts_with("HTTP/1.1 401"), "{read}");
+    let repo_text = repo.to_string_lossy().into_owned();
+    for (action, more) in [
+        ("edit", vec![("texts", "{}")]),
+        ("delete", vec![]),
+        ("delete-all", vec![("scope", "project"), ("token", "x")]),
+        ("resolve", vec![("use_new", "true")]),
+        ("move", vec![("to_all_projects", "true")]),
+    ] {
+        let version = current["memory"]["version"].to_string();
+        let mut fields = vec![
+            ("repo", repo_text.as_str()),
+            ("memory_id", project.as_str()),
+            ("version", version.as_str()),
+            (
+                "texts_hash",
+                current["memory"]["textsHash"].as_str().unwrap(),
+            ),
+        ];
+        fields.extend(more);
+        let refused = post(
+            port,
+            "wrong",
+            &format!("/api/working-memories/{action}"),
+            &fields,
+        );
+        assert!(refused.starts_with("HTTP/1.1 401"), "{action}: {refused}");
+    }
+    assert_eq!(
+        shown_working_memory(&repo, &project)["memory"]["title"],
+        "Project rule"
+    );
+}
+
+#[test]
+fn app_js_settings_memory_draws_the_working_list_and_its_choices() {
+    let row = crate::tests::app_js_function("memoryWorkingRow");
+    for action in [
+        "View",
+        "Edit",
+        "Delete",
+        "Use in all projects",
+        "Only this project",
+    ] {
+        assert!(row.contains(action), "the row offers {action}: {row}");
+    }
+    let draw = crate::tests::app_js_function("drawWorkingMemories");
+    assert!(draw.contains("memoryWorkingFilter"), "{draw}");
+    assert!(draw.contains("deletable"), "{draw}");
+    assert!(draw.contains("unreadable"), "{draw}");
+    let delete_all = crate::tests::app_js_function("deleteAllWorkingMemories");
+    assert!(delete_all.contains("confirmDialog"), "{delete_all}");
+    assert!(delete_all.contains("count"), "{delete_all}");
+    assert!(
+        delete_all.contains("/api/working-memories/delete-all"),
+        "{delete_all}"
+    );
+    assert!(
+        delete_all.contains("Things you confirmed stay"),
+        "{delete_all}"
+    );
+    let edit = crate::tests::app_js_function("editWorkingMemory");
+    assert!(edit.contains("changeWorkingMemory(\"edit\""), "{edit}");
+    assert!(edit.contains("howToApply"), "{edit}");
+    let view = crate::tests::app_js_function("viewSavedWorkingMemory");
+    assert!(view.contains("changeWorkingMemory(\"resolve\""), "{view}");
+    assert!(view.contains("Use new version"), "{view}");
+    assert!(view.contains("Keep mine"), "{view}");
+    let switch_fn = crate::tests::app_js_function("applyMemorySwitch");
+    assert!(switch_fn.contains("MEMORY_LOCKED_BY"), "{switch_fn}");
+    assert!(switch_fn.contains("disabled"), "{switch_fn}");
+    let app = crate::APP_JS;
+    for key in [
+        "working_memory_enabled",
+        "working_memory_all_projects_enabled",
+        "code_memory_enabled",
+    ] {
+        assert!(app.contains(key), "app.js sets {key}");
+    }
+    let shown = crate::tests::app_js_function("showWorkingMemory");
+    assert!(shown.contains("workingMemoryContent(held"), "{shown}");
+    assert!(shown.contains("choices"), "{shown}");
 }
 
 // Working memories in the conversation (spec 125, Task 4)
@@ -1846,6 +2480,10 @@ fn a_working_memory_is_drawn_as_text_and_never_as_markup() {
         "moveWorkingMemory",
         "viewWorkingMemory",
         "showWorkingMemory",
+        "workingMemoryContent",
+        "drawWorkingMemories",
+        "memoryWorkingRow",
+        "editWorkingMemory",
         "insertLiveMemoryLine",
         "renderMemoryLines",
     ] {
@@ -1869,7 +2507,11 @@ fn a_working_memory_is_drawn_as_text_and_never_as_markup() {
         assert!(drawn.contains(action), "the line offers {action}: {drawn}");
     }
     assert!(drawn.contains("textContent"), "{drawn}");
-    let shown = crate::tests::app_js_function("showWorkingMemory");
+    let shown = [
+        crate::tests::app_js_function("showWorkingMemory"),
+        crate::tests::app_js_function("workingMemoryContent"),
+    ]
+    .concat();
     for part in [
         "memory.title",
         "memory.text",

@@ -5550,6 +5550,7 @@ fn serves_the_ui_for_manual_inspection() {
         .indexer
         .repository_id_for_path(&repo_arg)
         .expect("repository id");
+    super::memory_route_tests::seed_inspection_working_memories(&engine, &repo, &data_dir);
     let session = engine
         .session_store
         .create_session(&repository_id, "Add retry to the upload client")

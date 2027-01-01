@@ -139,6 +139,11 @@ pub use working_memory_view::{
     WorkingMemoryContent, WorkingMemoryLine, WorkingMemoryMove, WorkingMemoryUndo,
     WorkingMemoryView,
 };
+mod working_memory_page;
+pub use working_memory_page::{
+    DeletableWorkingMemories, DeletableWorkingMemoryScope, UnreadableWorkingMemory,
+    WorkingMemoryChange, WorkingMemoryPage, WorkingMemoryRow,
+};
 mod code_memory_page;
 pub use code_memory_page::{
     CodeMemoryPage, CodeNoteChange, CodeNoteRow, DeletableCodeNotes, UnreadableCodeNote,

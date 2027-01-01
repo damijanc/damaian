@@ -33,8 +33,8 @@ keeps the last commands in the app's memory, and gives the model a tool to read 
 
 1 → 2, and 3 → 4 → 5. The two parts do not need each other, but 5 closes both.
 
-- Tasks 1 and 4 edit `chat/`, and 2 and 5 edit `app.js`. They wait for #125's Task 2, and none
-  runs beside #125's Tasks 3, 4 and 6 or beside #119.
+- Tasks 1 and 4 edit `chat/`, and 2 and 5 edit `app.js`. #125 is built. None runs
+  beside #119.
 - Task 3 edits only the terminal's files and can run beside any of these.
 - After Task 2 the first part is complete and can be released alone.
 

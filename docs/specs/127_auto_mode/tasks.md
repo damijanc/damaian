@@ -36,7 +36,7 @@ opinion on the card, and only Task 7 lets it start anything.
 
 4 → 5 → 6 → the owner's decision → 1 → 3 → 7 → 8. Task 2 is gone; the numbers stay.
 
-- All but Task 4 wait for #125's Task 2; #128 is built. Tasks 1 and 7 edit `chat/`, and 3, 5 and 8
+- #125 and #128 are built. Tasks 1 and 7 edit `chat/`, and 3, 5 and 8
   edit `app.js`. They run beside no other task that edits these.
 - Task 4 adds new files and can run beside anything.
 - After Task 6 the trial can be released. Auto appears in the menu with Task 7, not before.

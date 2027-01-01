@@ -93,6 +93,10 @@ pub(crate) enum Route {
     WorkingMemory,
     WorkingMemoryUndo,
     WorkingMemoryMove,
+    WorkingMemoryEdit,
+    WorkingMemoryDelete,
+    WorkingMemoryDeleteAll,
+    WorkingMemoryResolve,
     MemoryPage,
     MemoryEntryEdit,
     MemoryEntryDelete,
@@ -341,6 +345,26 @@ pub(crate) const ROUTES: &[(&str, &str, Route)] = &[
         "POST",
         "/api/working-memories/move",
         Route::WorkingMemoryMove,
+    ),
+    (
+        "POST",
+        "/api/working-memories/edit",
+        Route::WorkingMemoryEdit,
+    ),
+    (
+        "POST",
+        "/api/working-memories/delete",
+        Route::WorkingMemoryDelete,
+    ),
+    (
+        "POST",
+        "/api/working-memories/delete-all",
+        Route::WorkingMemoryDeleteAll,
+    ),
+    (
+        "POST",
+        "/api/working-memories/resolve",
+        Route::WorkingMemoryResolve,
     ),
     ("GET", "/api/memory", Route::MemoryPage),
     ("POST", "/api/memory/edit", Route::MemoryEntryEdit),
@@ -681,6 +705,10 @@ impl Route {
             | Route::WorkingMemory
             | Route::WorkingMemoryUndo
             | Route::WorkingMemoryMove
+            | Route::WorkingMemoryEdit
+            | Route::WorkingMemoryDelete
+            | Route::WorkingMemoryDeleteAll
+            | Route::WorkingMemoryResolve
             | Route::MemoryPage
             | Route::MemoryEntryEdit
             | Route::MemoryEntryDelete

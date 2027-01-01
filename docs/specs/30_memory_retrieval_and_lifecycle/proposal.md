@@ -25,6 +25,10 @@ and removable), [`28_memory_model_and_storage/proposal.md`](28_memory_model_and_
 [`29_memory_creation_and_consent/proposal.md`](29_memory_creation_and_consent/proposal.md).
 See also [`SECURITY.md`](../../SECURITY.md).
 
+> **Later change (2027-01-01):** the memories of [#125](../125_working_memory/proposal.md) reach
+> the model in another way: a list in every request, and a tool that opens one. Retrieval as
+> described here still holds for confirmed sentences.
+
 ## 1. Motivation
 
 This is the work package where memory either becomes safe or becomes the hidden

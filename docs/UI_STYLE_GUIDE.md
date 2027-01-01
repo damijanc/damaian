@@ -580,17 +580,26 @@ answer, every other line after it. **View** opens `.memory-note-dialog`, a nativ
 `<dialog>` with `showModal()`: the browser holds the focus, closes it with Escape and
 gives the focus back. A toast would be hidden behind it, so an error is written inside.
 
-**Settings › Memory** (spec 124) lists notes and confirmed sentences as
-`.settings-row.memory-entry`. Titles wrap. The first 20 notes are drawn, and a button
-shows the rest, so the second list stays within reach. After an action the focus returns
-to the same button, or to the row that took its place.
+**Settings › Memory** (spec 124, extended by spec 125) lists three kinds as
+`.settings-row.memory-entry`: what the user decided and how they work, how the code
+works, and the sentences they confirmed. Titles wrap. The first 20 rows of a list are
+drawn, and a button shows the rest. The first list has a `.mode-select` filter for this
+project or all projects, and **Delete all** is for the scope the filter shows. The three
+switches are `.memory-switch-item`; a locked one names the repository, profile or
+administrator in `.skills-off-note`. After an action the focus returns to the same
+button, or to the row that took its place.
 
 - **Editing** happens in `.memory-editor`, a form in the same native `<dialog>`. Only its
   fields scroll. A refusal names the field, marks it with `aria-invalid` and moves the
   focus to it. What the user typed stays. The first **Cancel** or Escape with unsaved
   changes says so, and the second one leaves.
 - **Deleting for good** uses `confirmDialog` with `cautious: true`, which puts the focus on
-  **Cancel**. The question gives the number and says what else is affected.
+  **Cancel**. The question gives the number and says what else is affected. A movement
+  between the project and all projects is a row action, beside **View**, **Edit** and
+  **Delete**.
+- **View** of a memory opens the same native `<dialog>` the conversation uses. When a
+  newer version waits beside the user's, both are shown and the dialog offers the choice,
+  with a refusal inside the dialog rather than in a toast behind it.
 - **Escape** in a dialog closes the dialog only, never Settings behind it.
 
 ### Hook review

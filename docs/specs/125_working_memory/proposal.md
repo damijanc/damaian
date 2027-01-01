@@ -1,6 +1,6 @@
 # Feature Spec: Remember How the User Works
 
-Status: In progress (specified and approved by the owner 2026-12-30, started 2026-12-30; Tasks 1 to 4 of seven done; seven tasks in [tasks.md](tasks.md))
+Status: Done 2027-01-01 (specified and approved by the owner 2026-12-30, started 2026-12-30; all seven tasks in [tasks.md](tasks.md) are done, with the evidence for each acceptance criterion under Task 7; the full seven-check gate passed on 2027-01-01; the owner's week of real use, acceptance 9, is still to come)
 Order: 125 of 125
 Plan: none. It came from the owner's reading of **Settings › Memory** on 2026-12-30.
 Depends on: [#28](../28_memory_model_and_storage/proposal.md),

@@ -279,7 +279,7 @@ are fixed:
 | # | Decision | By | Why |
 |---|---|---|---|
 | D1 | Notes are saved without asking | Owner, 2026-12-27 | Asking each time gets tiring. A note describes code, is checked before use and can be undone |
-| D2 | Sentences about the user and decisions still need a confirmation | Owner, with the approval | The code cannot show whether they are true |
+| D2 | Sentences about the user and decisions still need a confirmation | Owner, with the approval. **Replaced** on 2026-12-30 by D1 of [#125](../125_working_memory/proposal.md) for what the user typed themselves | The code cannot show whether they are true |
 | D3 | An index in the context, details on demand | Owner's pointer to Claude Code | A long note costs nothing until it is needed |
 | D4 | A step is checked by its lines, not its whole file | Builder's call | Files change often. Most changes do not touch the step |
 | D5 | A note belongs to the repositories in it, not to the opened folder | Builder's call | The parent folder is not in Git, so today's memory there depends on its path |

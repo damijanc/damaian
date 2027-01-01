@@ -5005,6 +5005,11 @@ body.review-panel-resizing {
 }
 
 .memory-switch {
+  gap: 14px;
+}
+
+.memory-switch-item {
+  display: grid;
   gap: 6px;
 }
 
@@ -5015,6 +5020,14 @@ body.review-panel-resizing {
 
 .memory-switch .settings-page-hint {
   margin: 0;
+}
+
+.memory-privacy-hint {
+  margin: 0;
+}
+
+.memory-list-controls {
+  justify-content: flex-start;
 }
 
 /* A cut title or sentence would hide what is remembered. */
@@ -5037,7 +5050,8 @@ body.review-panel-resizing {
   width: 96px;
 }
 
-#memory-show-all-btn {
+#memory-show-all-btn,
+#memory-working-show-all-btn {
   justify-self: start;
 }
 

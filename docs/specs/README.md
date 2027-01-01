@@ -305,21 +305,21 @@ gate that proves the sequence works as one system (Done, 2026-11-09).
   and on a small workspace of three repositories. The owner waived the trial in
   their own workspace. The full gate passed in CI on 2026-12-29. Only #124's `Depends on:`
   names it, and #124 is Done, so it promotes nothing. It holds no shared file.
-- **Ready:** [#125](125_working_memory/proposal.md) (remember how the user works),
-  approved on 2026-12-30. Everything it depends on is built. Seven tasks. Task 1 can run
-  beside anything. Tasks 4 and 6 edit `app.js`, so not beside #119.
+- **Done:** [#125](125_working_memory/proposal.md) (remember how the user works), approved
+  and started on 2026-12-30, finished on 2027-01-01 after a trial with a real model. The
+  full gate passed on 2027-01-01. It no longer holds `chat/` or `app.js`. #126 and #127 name
+  it in `Depends on:`; both are ready now. The owner's week of real use is still to come.
 - **Done:** [#128](128_review_at_the_end/proposal.md) (changes are written at once and
   reviewed at the end of the task), approved, started and finished on 2026-12-31, after a
   real task with twelve changed files. The full gate passed on 2026-12-31. It no longer
   holds `chat/` or `app.js`. Only #127's `Depends on:` names it.
-- **Ready in part:** [#127](127_auto_mode/proposal.md) (a mode in which, after a trial, a second
+- **Ready:** [#127](127_auto_mode/proposal.md) (a mode in which, after a trial, a second
   model call checks commands), approved on 2026-12-30; its file changes moved to #128 on
-  2026-12-31. Seven tasks. Task 4 can run beside anything. The others wait for
-  #125's Task 2, and edit `chat/` or `app.js`. Task 7 waits for the owner's decision on the trial.
-- **Ready in part:** [#126](126_command_results_without_asking/proposal.md) (Damaian goes on
+  2026-12-31. Seven tasks. Task 4 can run beside anything. The others edit
+  `chat/` or `app.js`. Task 7 waits for the owner's decision on the trial.
+- **Ready:** [#126](126_command_results_without_asking/proposal.md) (Damaian goes on
   after a command that passed, and reads a pasted one when asked), approved on 2026-12-30.
-  Five tasks. Task 3 can run beside anything. The others wait for #125's Task 2 and edit
-  `chat/` or `app.js`.
+  Five tasks. Task 3 can run beside anything. The others edit `chat/` or `app.js`.
 - **Done:** [#124](124_code_memory/proposal.md) (a memory for how the code works),
   approved on 2026-12-27 and started on 2026-12-28 as an eight-task folder spec,
   finished on 2026-12-29 after a trial on a real workspace met its target. The full
@@ -1131,7 +1131,7 @@ is ready.
 | 122 | [122_project_setup/](122_project_setup/proposal.md) | **Done 2026-12-29** (specified, approved by the owner and started 2026-12-27; all eleven tasks in [tasks.md](122_project_setup/tasks.md); the full seven-check gate passed in CI on 2026-12-29; what was measured and the decisions are in [context.md](122_project_setup/context.md)). First of six parts that make Damaian usable on other people's projects, newcomers first. Damaian collects what a project declares about how it is installed, started and checked, the model combines it, and each command shows its source. Covers mixed languages, checks that run in Docker, and a folder holding several repositories as one project. |
 | 123 | [123_run_commands_from_chat/](123_run_commands_from_chat/proposal.md) | **Done 2026-12-28** (specified, approved by the owner and started 2026-12-27; all five tasks in [tasks.md](123_run_commands_from_chat/tasks.md); the full seven-check gate passed in CI on 2026-12-28). A play button on the commands Damaian hands to the user, such as a push or a full test suite, which the model marks. It runs in the open terminal with no time limit, its output appears under the command, and a button opens the terminal there. Built before #122, which uses it for full test suites. |
 | 124 | [124_code_memory/](124_code_memory/proposal.md) | **Done 2026-12-29** (specified and approved 2026-12-27, started 2026-12-28; all eight tasks in [tasks.md](124_code_memory/tasks.md); the full seven-check gate passed in CI on 2026-12-29). Damaian remembers how something works, also across several repositories: ordered steps, each with its place in the code. It saves these notes without asking, shows a line with **Undo**, and checks each place before relying on it. **Settings › Memory** lists, edits and deletes them. Needs #122 Task 1, which finds the repositories in an opened folder. |
-| 125 | [125_working_memory/](125_working_memory/proposal.md) | **Not started** (specified and approved 2026-12-30; seven tasks in [tasks.md](125_working_memory/tasks.md)). Damaian remembers what the user decides, corrects or explains, such as how to hand a task to another agent, and uses it in later sessions, in one project or in all. It saves by itself, says so, and offers **Undo**. Only what the user typed can start a memory, and none is ever a permission. Builds on #124's store, index and page; #28, #29, #30 and #124 are built. |
+| 125 | [125_working_memory/](125_working_memory/proposal.md) | **Done 2027-01-01** (specified and approved 2026-12-30, started the same day; all seven tasks in [tasks.md](125_working_memory/tasks.md); the full seven-check gate passed on 2027-01-01). Damaian remembers what the user decides, corrects or explains, such as how to hand a task to another agent, and uses it in later sessions, in one project or in all. It saves by itself, says so, and offers **Undo**. Only what the user typed can start a memory, and none is ever a permission. Builds on #124's store, index and page; #28, #29, #30 and #124 are built. |
 | 126 | [126_command_results_without_asking/](126_command_results_without_asking/proposal.md) | **Not started** (specified and approved 2026-12-30; five tasks in [tasks.md](126_command_results_without_asking/tasks.md)). After a command that the user started with **Play** and that passed, Damaian goes on by itself. When the user asks, it also reads the last commands typed or pasted into its terminal. |
 | 127 | [127_auto_mode/](127_auto_mode/proposal.md) | **Not started** (specified and approved 2026-12-30, file changes moved to #128 on 2026-12-31; seven tasks in [tasks.md](127_auto_mode/tasks.md)). A working mode in which, after a counted trial, a second model call decides for commands that the fixed rules do not know. |
 | 128 | [128_review_at_the_end/](128_review_at_the_end/proposal.md) | **Done 2026-12-31** (specified, approved and started the same day; all five tasks in [tasks.md](128_review_at_the_end/tasks.md); the full seven-check gate passed on 2026-12-31). Damaian writes its changes at once, checks them when the task is done, and shows one line with **Review** and **Undo**. Review after each patch becomes a setting. |

@@ -1239,20 +1239,75 @@
         <section id="settings-page-memory" class="settings-page" data-page="memory">
           <h2 id="memory-page-title" class="settings-page-title" tabindex="-1">Memory</h2>
           <section class="settings-section memory-switch">
-            <label class="field-checkbox">
-              <input
-                id="code-memory-input"
-                type="checkbox"
-                aria-describedby="code-memory-hint code-memory-locked"
-                disabled
-              />
-              <span>Memory</span>
-            </label>
-            <p id="code-memory-hint" class="settings-page-hint">
-              Damaian saves notes about how your code works and uses them later. The notes stay on
-              this computer; the ones it uses are sent to your model provider with your request.
+            <div class="memory-switch-item">
+              <label class="field-checkbox">
+                <input
+                  id="working-memory-input"
+                  type="checkbox"
+                  aria-describedby="working-memory-hint working-memory-locked"
+                  disabled
+                />
+                <span>What you decide and how you work</span>
+              </label>
+              <p id="working-memory-hint" class="settings-page-hint">
+                Damaian remembers decisions, corrections and instructions you give it, and uses
+                them later. It tells you each time it saves something.
+              </p>
+              <p id="working-memory-locked" class="skills-off-note" hidden></p>
+            </div>
+            <div class="memory-switch-item">
+              <label class="field-checkbox">
+                <input
+                  id="working-memory-all-projects-input"
+                  type="checkbox"
+                  aria-describedby="working-memory-all-projects-hint working-memory-all-projects-locked"
+                  disabled
+                />
+                <span>Memory for all projects</span>
+              </label>
+              <p id="working-memory-all-projects-hint" class="settings-page-hint">
+                Let memories apply in every project, not only this one. A memory you keep for one
+                project stays in it.
+              </p>
+              <p id="working-memory-all-projects-locked" class="skills-off-note" hidden></p>
+            </div>
+            <div class="memory-switch-item">
+              <label class="field-checkbox">
+                <input
+                  id="code-memory-input"
+                  type="checkbox"
+                  aria-describedby="code-memory-hint code-memory-locked"
+                  disabled
+                />
+                <span>How the code works</span>
+              </label>
+              <p id="code-memory-hint" class="settings-page-hint">
+                Damaian keeps notes about how your code works, so it does not have to work it out
+                again.
+              </p>
+              <p id="code-memory-locked" class="skills-off-note" hidden></p>
+            </div>
+            <p id="memory-privacy-hint" class="settings-page-hint memory-privacy-hint">
+              Memory stays on this computer. What Damaian uses is sent to your model provider with
+              your request.
             </p>
-            <p id="code-memory-locked" class="skills-off-note" hidden></p>
+          </section>
+          <section class="settings-section">
+            <h3>What you decide and how you work</h3>
+            <div class="inline-actions memory-list-controls">
+              <select id="memory-working-filter" class="mode-select" aria-label="Memories to show">
+                <option value="project" selected>This project</option>
+                <option value="all_projects">All projects</option>
+              </select>
+              <button id="memory-working-delete-all-btn" class="btn-danger" type="button" hidden>
+                Delete all for this project…
+              </button>
+            </div>
+            <div id="memory-working-list" class="settings-list-card">
+              <div class="provider-empty-row">Loading…</div>
+            </div>
+            <button id="memory-working-show-all-btn" class="btn-quiet" type="button" hidden></button>
+            <p id="memory-working-unreadable-note" class="settings-page-hint" hidden></p>
           </section>
           <section class="settings-section">
             <div class="section-heading">

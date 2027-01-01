@@ -5,7 +5,7 @@ Order: 127 of 127
 Plan: none. The owner proposed it on 2026-12-30 while using v0.90.0.
 Depends on: [#16](../16_session_checkpoints_and_rewind.md) (rewind) and
 [#111](../111_command_rules_under_user_authority/proposal.md) (command rules) — built;
-[#125](../125_working_memory/proposal.md) (memory) — not built. Only its Task 2 is needed,
+[#125](../125_working_memory/proposal.md) (memory) — built (Done 2027-01-01). Only its Task 2 is needed,
 which records whether the user typed a message.
 [#128](../128_review_at_the_end/proposal.md) (review at the end of the task) — built.
 

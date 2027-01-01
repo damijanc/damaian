@@ -6247,6 +6247,7 @@ function setSettingsPage(page) {
   if (target === "skills") void renderSettingsSkills();
   if (target === "memory") {
     allMemoryNotesShown = false;
+    allMemoryWorkingShown = false;
     void renderSettingsMemory();
   }
   if (target === "commands") void refreshCommandRules();
@@ -21336,7 +21337,7 @@ const WORKING_MEMORY_KIND_LABELS = {
 // One memory in a dialog of the browser's own, like a note about the code: it
 // holds the focus, closes with Escape and gives the focus back. The sentence it
 // rests on comes from the session; the memory itself does not hold it.
-function showWorkingMemory(memory, quote) {
+function showWorkingMemory(memory, quote, { held = null, choices = [] } = {}) {
   const dialog = document.createElement("dialog");
   dialog.className = "app-dialog memory-note-dialog";
   dialog.setAttribute("aria-labelledby", "working-memory-title");
@@ -21350,6 +21351,62 @@ function showWorkingMemory(memory, quote) {
   body.tabIndex = 0;
   body.setAttribute("role", "region");
   body.setAttribute("aria-labelledby", "working-memory-title");
+  const section = workingMemoryContent(memory, held ? "Your version" : "");
+  if (quote) {
+    const heading = document.createElement("h2");
+    heading.className = "memory-note-heading";
+    heading.textContent = "From your message";
+    const words = document.createElement("blockquote");
+    words.className = "memory-note-quote";
+    words.textContent = quote;
+    section.append(heading, words);
+  }
+  body.append(section);
+  if (held) {
+    // The dialog's title is the user's. Taking the new version changes it too.
+    const heading =
+      held.title === memory.title ? "My new version" : `My new version: ${held.title}`;
+    body.append(workingMemoryContent(held, heading));
+  }
+  const status = document.createElement("p");
+  status.className = "memory-note-status";
+  status.setAttribute("role", "status");
+  const actions = document.createElement("div");
+  actions.className = "app-dialog-actions";
+  let busy = false;
+  for (const { label, run } of choices) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "app-dialog-btn";
+    button.textContent = label;
+    button.addEventListener("click", async () => {
+      if (busy) return;
+      busy = true;
+      status.textContent = "";
+      try {
+        const problem = await run();
+        if (problem) status.textContent = problem;
+        else dialog.close();
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        busy = false;
+      }
+    });
+    actions.append(button);
+  }
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "app-dialog-btn";
+  close.autofocus = true;
+  close.textContent = "Close";
+  close.addEventListener("click", () => dialog.close());
+  actions.append(close);
+  dialog.append(title, body, status, actions);
+  openMemoryDialog(dialog);
+}
+
+function workingMemoryContent(memory, heading) {
   const section = document.createElement("section");
   section.className = "memory-note-version";
   const addText = (tag, className, text) => {
@@ -21357,8 +21414,8 @@ function showWorkingMemory(memory, quote) {
     element.className = className;
     element.textContent = text;
     section.append(element);
-    return element;
   };
+  if (heading) addText("h2", "memory-note-heading", heading);
   addText("p", "memory-note-summary", memory.text);
   if (memory.reason) {
     addText("h2", "memory-note-heading", "Why");
@@ -21378,22 +21435,7 @@ function showWorkingMemory(memory, quote) {
   if (memory.editedByUser) {
     addText("p", "memory-note-date", "You edited this memory by hand.");
   }
-  if (quote) {
-    addText("h2", "memory-note-heading", "From your message");
-    addText("blockquote", "memory-note-quote", quote);
-  }
-  body.append(section);
-  const actions = document.createElement("div");
-  actions.className = "app-dialog-actions";
-  const close = document.createElement("button");
-  close.type = "button";
-  close.className = "app-dialog-btn";
-  close.autofocus = true;
-  close.textContent = "Close";
-  close.addEventListener("click", () => dialog.close());
-  actions.append(close);
-  dialog.append(title, body, actions);
-  openMemoryDialog(dialog);
+  return section;
 }
 
 // One note in a dialog of the browser's own: it holds the focus, closes with
@@ -21543,6 +21585,9 @@ function memoryNoteStep(step, openPlace) {
 // ones are drawn and the second list stays within reach.
 const MEMORY_NOTES_FIRST = 20;
 let allMemoryNotesShown = false;
+let allMemoryWorkingShown = false;
+// Which of the two lists the filter shows: "project" or "all_projects".
+let memoryWorkingFilter = "project";
 let memoryPageLoad = 0;
 // What the page shows: `repoPath`, `sessionId` and the answer of `/api/memory`.
 let memoryPage = null;
@@ -21574,10 +21619,37 @@ async function renderSettingsMemory() {
     if (load !== memoryPageLoad) return;
     memoryPage = null;
     // Nothing of an earlier project may stay on the page.
-    for (const id of ["memory-delete-all-btn", "memory-show-all-btn"]) $(id).hidden = true;
-    for (const id of ["memory-withheld-note", "memory-unreadable"]) $(id).hidden = true;
-    $("code-memory-input").disabled = true;
+    for (const id of [
+      "memory-delete-all-btn",
+      "memory-show-all-btn",
+      "memory-working-delete-all-btn",
+      "memory-working-show-all-btn",
+    ]) {
+      $(id).hidden = true;
+    }
+    for (const id of [
+      "memory-withheld-note",
+      "memory-unreadable",
+      "memory-working-unreadable-note",
+    ]) {
+      $(id).hidden = true;
+    }
+    for (const id of [
+      "code-memory-input",
+      "working-memory-input",
+      "working-memory-all-projects-input",
+    ]) {
+      $(id).disabled = true;
+    }
+    for (const id of [
+      "code-memory-locked",
+      "working-memory-locked",
+      "working-memory-all-projects-locked",
+    ]) {
+      $(id).hidden = true;
+    }
     const problem = `Memory could not be loaded: ${error.message}`;
+    drawMemoryList($("memory-working-list"), [], problem);
     drawMemoryList($("memory-note-list"), [], problem);
     drawMemoryList($("memory-entry-list"), [], problem);
     return;
@@ -21585,11 +21657,14 @@ async function renderSettingsMemory() {
   // Another project or another load took its place.
   if (load !== memoryPageLoad || repo() !== repoPath) return;
   memoryPage = { repoPath, sessionId, ...payload };
-  const { on, setBy } = payload.switch;
-  $("code-memory-input").checked = on;
-  $("code-memory-input").disabled = Boolean(setBy);
-  $("code-memory-locked").hidden = !setBy;
-  $("code-memory-locked").textContent = MEMORY_LOCKED_BY[setBy] || "";
+  applyMemorySwitch("code-memory-input", "code-memory-locked", payload.switch);
+  applyMemorySwitch("working-memory-input", "working-memory-locked", payload.workingSwitch);
+  applyMemorySwitch(
+    "working-memory-all-projects-input",
+    "working-memory-all-projects-locked",
+    payload.allProjectsSwitch,
+  );
+  drawWorkingMemories();
   drawMemoryNotes();
   drawMemoryList(
     $("memory-entry-list"),
@@ -21611,6 +21686,48 @@ function drawMemoryList(list, rows, emptyText) {
   row.className = "provider-empty-row";
   row.textContent = emptyText;
   list.replaceChildren(row);
+}
+
+function applyMemorySwitch(inputId, lockedId, state) {
+  const setBy = state?.setBy || null;
+  $(inputId).checked = Boolean(state?.on);
+  $(inputId).disabled = Boolean(setBy);
+  $(lockedId).hidden = !setBy;
+  $(lockedId).textContent = MEMORY_LOCKED_BY[setBy] || "";
+}
+
+function drawWorkingMemories() {
+  const { repoPath, working, workingError } = memoryPage;
+  const allProjects = memoryWorkingFilter === "all_projects";
+  const memories = (allProjects ? working?.allProjects : working?.project) || [];
+  const shown = allMemoryWorkingShown ? memories : memories.slice(0, MEMORY_NOTES_FIRST);
+  $("memory-working-filter").value = allProjects ? "all_projects" : "project";
+  drawMemoryList(
+    $("memory-working-list"),
+    shown.map(memoryWorkingRow),
+    workingError
+      ? `This list could not be loaded: ${workingError}`
+      : repoPath
+        ? allProjects
+          ? "Nothing yet. Memories you use in all projects appear here."
+          : "Nothing yet. When you tell Damaian how you work or decide something, it appears here."
+        : "Open a folder to see what Damaian remembers about how you work.",
+  );
+  $("memory-working-show-all-btn").hidden = shown.length === memories.length;
+  $("memory-working-show-all-btn").textContent = `Show all ${memories.length}`;
+  const deletable = allProjects ? working?.deletable?.allProjects : working?.deletable?.project;
+  const count = deletable?.count || 0;
+  const deleteAll = $("memory-working-delete-all-btn");
+  deleteAll.hidden = !count;
+  deleteAll.textContent = allProjects
+    ? "Delete all for all projects…"
+    : "Delete all for this project…";
+  const unreadable = working?.unreadable || [];
+  const note = $("memory-working-unreadable-note");
+  note.hidden = !unreadable.length;
+  note.textContent = unreadable.length
+    ? `${unreadable.length === 1 ? "1 file for these memories cannot be read and is not shown" : `${unreadable.length} files for these memories cannot be read and are not shown`}: ${unreadable.map(({ file, reason }) => `${file} (${reason})`).join(", ")}.`
+    : "";
 }
 
 function drawMemoryNotes() {
@@ -21732,6 +21849,193 @@ function memoryNoteRow(note) {
       { label: "Delete", danger: true, run: (button) => deleteMemoryNote(note, button) },
     ],
   );
+}
+
+function memoryWorkingRow(row) {
+  const kind = WORKING_MEMORY_KIND_LABELS[row.kind] || row.kind;
+  const scope = workingMemoryScopeLabel(row);
+  const actions = [
+    { label: "View", run: () => viewSavedWorkingMemory(row) },
+    { label: "Edit", run: () => editWorkingMemory(row) },
+    { label: "Delete", danger: true, run: (button) => deleteWorkingMemory(row, button) },
+  ];
+  if (row.canMove) {
+    actions.push({
+      label: row.scope === "all_projects" ? "Only this project" : "Use in all projects",
+      run: () => moveWorkingMemoryOnPage(row),
+    });
+  }
+  return memorySettingsRow(
+    row.id,
+    row.title,
+    [
+      [kind, scope, row.age].filter(Boolean).join(" · "),
+      row.hasNewer
+        ? "You edited it. My new version waits beside yours. Press View to choose."
+        : row.editedByUser && "You edited it.",
+    ],
+    actions,
+  );
+}
+
+// Reads the memory anew, so what is shown, edited or deleted is what is there now.
+function readWorkingMemory(repoPath, id) {
+  return api(`/api/working-memories?${new URLSearchParams({ repo: repoPath, id })}`);
+}
+
+function changeWorkingMemory(action, id, seen, more = {}) {
+  const { repoPath } = memoryPage;
+  return api(
+    `/api/working-memories/${action}`,
+    form({
+      repo: repoPath,
+      memory_id: id,
+      version: seen.version,
+      texts_hash: seen.textsHash,
+      ...more,
+    }),
+  );
+}
+
+async function viewSavedWorkingMemory({ id }) {
+  const { repoPath } = memoryPage;
+  const view = await readWorkingMemory(repoPath, id);
+  const choose = (useNew) => async () => {
+    const answer = await changeWorkingMemory("resolve", id, view.held, { use_new: useNew });
+    if (answer.outcome !== "done") return answer.message || MEMORY_EDITED_ELSEWHERE;
+    toast(useNew ? "The new version is in memory" : "Your version stays");
+    // After the dialog closed, which gives the focus back to a row that goes.
+    setTimeout(() => void refreshMemoryPage("memory-working-list", id));
+    return "";
+  };
+  showWorkingMemory(view.memory, view.quote, {
+    held: view.held,
+    choices: view.held
+      ? [
+          { label: "Use new version", run: choose(true) },
+          { label: "Keep mine", run: choose(false) },
+        ]
+      : [],
+  });
+}
+
+async function editWorkingMemory({ id }) {
+  const { repoPath } = memoryPage;
+  const view = await readWorkingMemory(repoPath, id);
+  const { memory, held } = view;
+  openMemoryEditor({
+    title: "Edit this memory",
+    intro: held
+      ? "You edit your version. My new version stays beside it."
+      : "The kind and where it applies stay as they are.",
+    fields: [
+      { name: "title", label: "Title", value: memory.title },
+      { name: "text", label: "What to remember", value: memory.text, rows: 6 },
+      { name: "reason", label: "Why (can be empty)", value: memory.reason || "", rows: 3 },
+      {
+        name: "how_to_apply",
+        label: "How to apply it (can be empty)",
+        value: memory.howToApply || "",
+        rows: 3,
+      },
+    ],
+    save: async (values) => {
+      const texts = {
+        title: values.title,
+        text: values.text,
+        reason: values.reason.trim() ? values.reason : null,
+        howToApply: values.how_to_apply.trim() ? values.how_to_apply : null,
+      };
+      const answer = await changeWorkingMemory("edit", id, memory, {
+        texts: JSON.stringify(texts),
+      });
+      if (answer.outcome === "done") return null;
+      return { field: answer.field, message: answer.message || MEMORY_EDITED_ELSEWHERE };
+    },
+    saved: () => refreshMemoryPage("memory-working-list", id),
+  });
+}
+
+async function deleteWorkingMemory({ id, title }, button) {
+  const { repoPath } = memoryPage;
+  const view = await readWorkingMemory(repoPath, id);
+  const confirmed = await confirmDialog(
+    "Delete this memory?",
+    `“${title}” is removed from memory. This cannot be undone.`,
+    { danger: true, cautious: true },
+  );
+  if (!confirmed) {
+    button.focus();
+    return;
+  }
+  const { outcome } = await changeWorkingMemory("delete", id, view.memory);
+  toast(
+    outcome === "done"
+      ? "Deleted from memory"
+      : outcome === "gone"
+        ? "It was not in memory any more"
+        : "It has just changed, so it was not deleted. Look at it again.",
+  );
+  await refreshMemoryPage("memory-working-list", id);
+}
+
+async function moveWorkingMemoryOnPage({ id, scope, version }) {
+  const { repoPath } = memoryPage;
+  const toAllProjects = scope !== "all_projects";
+  const { outcome, message } = await api(
+    "/api/working-memories/move",
+    form({
+      repo: repoPath,
+      memory_id: id,
+      version,
+      to_all_projects: toAllProjects,
+    }),
+  );
+  toast(
+    outcome === "moved"
+      ? toAllProjects
+        ? "It now applies in all projects"
+        : "It now applies in this project only"
+      : outcome === "full"
+        ? message || "Memory is full there. Delete something in Settings first."
+        : outcome === "off"
+          ? message || "Memory for all projects is turned off in Settings."
+          : outcome === "gone"
+            ? "It is not in memory any more."
+            : "It has just changed, so it was not moved. Look at it again.",
+  );
+  await refreshMemoryPage("memory-working-list", id);
+}
+
+async function deleteAllWorkingMemories(button) {
+  const { repoPath, working } = memoryPage;
+  const allProjects = memoryWorkingFilter === "all_projects";
+  const counted = allProjects ? working?.deletable?.allProjects : working?.deletable?.project;
+  if (!counted?.count) return;
+  const { count, token } = counted;
+  // Not "in all projects", which reads as if every project's own went too.
+  const where = allProjects ? "that apply in all projects" : "for this project";
+  const memories = count === 1 ? "1 memory" : `${count} memories`;
+  const confirmed = await confirmDialog(
+    `Delete ${memories} ${where}?`,
+    `Damaian forgets ${count === 1 ? "it" : "them"}. This cannot be undone. Things you confirmed stay.`,
+    { danger: true, cautious: true, confirmLabel: `Delete ${memories}` },
+  );
+  if (!confirmed) {
+    button.focus();
+    return;
+  }
+  const { outcome, deleted } = await api(
+    "/api/working-memories/delete-all",
+    form({ repo: repoPath, scope: allProjects ? "all_projects" : "project", token }),
+  );
+  toast(
+    outcome === "done"
+      ? `Deleted ${deleted === 1 ? "1 memory" : `${deleted} memories`}`
+      : "The memories have just changed, so nothing was deleted. Look at the list again.",
+  );
+  await renderSettingsMemory();
+  $("memory-page-title").focus();
 }
 
 // Reads the note anew, so what is shown, edited or deleted is what is there now.
@@ -24563,6 +24867,55 @@ $("code-memory-input").addEventListener("change", async (event) => {
   }
   // What counts now, also when it could not be saved.
   await renderSettingsMemory();
+});
+
+$("working-memory-input").addEventListener("change", async (event) => {
+  const enabled = event.target.checked;
+  try {
+    await api("/api/config-set", form({ key: "working_memory_enabled", value: String(enabled) }));
+    toast(enabled ? "Memory is on" : "Memory is off. What is saved stays.");
+    await loadConfigFile();
+  } catch (error) {
+    toast(error.message);
+  }
+  await renderSettingsMemory();
+});
+
+$("working-memory-all-projects-input").addEventListener("change", async (event) => {
+  const enabled = event.target.checked;
+  try {
+    await api(
+      "/api/config-set",
+      form({ key: "working_memory_all_projects_enabled", value: String(enabled) }),
+    );
+    toast(
+      enabled
+        ? "Memory for all projects is on"
+        : "Memory for all projects is off. What is saved stays.",
+    );
+    await loadConfigFile();
+  } catch (error) {
+    toast(error.message);
+  }
+  await renderSettingsMemory();
+});
+
+$("memory-working-filter").addEventListener("change", (event) => {
+  memoryWorkingFilter = event.target.value === "all_projects" ? "all_projects" : "project";
+  allMemoryWorkingShown = false;
+  drawWorkingMemories();
+});
+
+$("memory-working-delete-all-btn").addEventListener("click", (event) => {
+  const button = event.currentTarget;
+  void runMemoryAction(button, () => deleteAllWorkingMemories(button));
+});
+
+$("memory-working-show-all-btn").addEventListener("click", () => {
+  allMemoryWorkingShown = true;
+  drawWorkingMemories();
+  // The button is gone, so the focus goes to the first row it added.
+  $("memory-working-list").children[MEMORY_NOTES_FIRST]?.querySelector("button").focus();
 });
 
 $("memory-delete-all-btn").addEventListener("click", (event) => {

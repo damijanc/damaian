@@ -4,7 +4,7 @@ Status: Not started (specified and approved by the owner 2026-12-30; five tasks 
 Order: 126 of 126
 Plan: none. It came from the owner's use of v0.90.0 on 2026-12-30.
 Depends on: [#123](../123_run_commands_from_chat/proposal.md) (the play button) — built;
-[#125](../125_working_memory/proposal.md) (memory) — not built. Only its Task 2 is needed,
+[#125](../125_working_memory/proposal.md) (memory) — built (Done 2027-01-01). Only its Task 2 is needed,
 which records whether the user typed a message.
 
 ## 1. Intent

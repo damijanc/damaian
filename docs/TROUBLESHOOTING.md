@@ -68,6 +68,7 @@ coding agents are in [AGENTS.md](../AGENTS.md).
 | A setting will not stick, or a repository config key has no effect | [Configuration layers](#configuration-layers), [Why a rule is in force](#why-a-rule-is-in-force) |
 | Memory will not save, a project's memory is missing (including a shallow clone), or the store was refused | [Memory](#memory) |
 | A memory was or was not recalled, is marked "may be out of date", or disappeared from recall | [Memory](#memory) |
+| Damaian did not remember what you decided, or remembers something wrong | [What you decide and how you work](#what-you-decide-and-how-you-work) |
 | Damaian did not remember how the code works, a note is not shown, or a note file cannot be read | [Notes about how the code works](#notes-about-how-the-code-works) |
 | A sentence I deleted or edited in Settings is still in a file | [The old text of a sentence is still on disk](#the-old-text-of-a-sentence-is-still-on-disk) |
 | A permission profile key has no effect | [A permission profile key had no effect](#a-permission-profile-key-had-no-effect) |
@@ -209,6 +210,7 @@ isolated tree — that is the intended way to test without touching real data.
 | `memory/schema.conf` | The memory store's own schema version (`schema_version=1`), separate from the data-directory marker | `MemoryStore` ([memory.rs](../crates/workspace-engine/src/memory.rs)) |
 | `memory/project/<project-key>.jsonl` | Append-only project memory, one record per line. **Not safe to share** | `MemoryStore` ([memory.rs](../crates/workspace-engine/src/memory.rs)) |
 | `memory/user.jsonl` | User-scope memory, present only after the scope is enabled. **Not safe to share** | `MemoryStore` ([memory.rs](../crates/workspace-engine/src/memory.rs)) |
+| `memory/working/project/<project-key>/<id>.md`, `memory/working/user/<id>.md` | What you decided or explained, for one project or for all. `versions/` and `held/` beside them are as for notes. **Not safe to share** | `WorkingMemoryStore` ([working_memory.rs](../crates/workspace-engine/src/working_memory.rs)) |
 | `memory/notes/<note-id>.md` | A note about how the code works. **Not safe to share** | `CodeNoteStore` ([code_notes.rs](../crates/workspace-engine/src/code_notes.rs)) |
 | `memory/notes/versions/<note-id>/<n>.md` | Up to five earlier versions of a note, for **Undo** | `CodeNoteStore` ([code_notes.rs](../crates/workspace-engine/src/code_notes.rs)) |
 | `memory/notes/held/<note-id>.md` | Damaian's newer version of a note you edited, until you choose | `CodeNoteStore` ([code_notes.rs](../crates/workspace-engine/src/code_notes.rs)) |
@@ -306,7 +308,7 @@ remove one
 | `restricted_patterns`, `ignore_patterns`, `command_blocklist` | Added to the user's list, never replacing it |
 | `require_approval_for_*` | May be set `true`, never `false` |
 | `allow_file_edits`, `allow_browser_diagnostics`, `allow_mutating_mcp_tools`, `command_access` | May be turned down, never up |
-| `mcp_enabled`, `mcp_server.<id>.enabled`, `code_memory_enabled` | May be turned off, never on |
+| `mcp_enabled`, `mcp_server.<id>.enabled`, `code_memory_enabled`, `working_memory_enabled`, `working_memory_all_projects_enabled` | May be turned off, never on |
 | `mcp_server_allowlist` | May be narrowed, never widened |
 | `mcp_server.<id>.*` for a server the user already configured | Ignored: it would redirect a process the user trusts |
 | `command_timeout_secs`, `max_read_lines`, `max_list_entries`, `max_search_matches`, `max_match_line_chars`, `repository_map_max_tokens`, `agent_max_task_tokens`, `agent_max_turn_messages`, `agent_max_exploration_rounds`, `worker_preplan_exploration_rounds`, `agent_max_turn_notes_chars`, `worker_task_budget_action_rounds`, `worker_task_budget_exploration_rounds`, `worker_task_budget_input_tokens`, `worker_task_budget_output_tokens`, `worker_task_budget_max_action_rounds`, `worker_task_budget_max_exploration_rounds`, `worker_task_budget_max_input_tokens`, `worker_task_budget_max_output_tokens` | May be lowered, never raised |
@@ -402,8 +404,9 @@ Either way the repository's own file is left exactly as it is.
 
 ### Memory
 
-This section is about the sentences you confirmed. The notes that Damaian saves by
-itself have [their own section](#notes-about-how-the-code-works).
+This section is about the sentences you confirmed. What Damaian saves by itself has its own
+sections: [what you decide and how you work](#what-you-decide-and-how-you-work) and
+[notes about how the code works](#notes-about-how-the-code-works).
 
 Memory is a small, local, append-only store of confirmed one-sentence facts. It
 lives under `<data dir>/memory/`, and the directory and its `project/`
@@ -611,6 +614,70 @@ To remove it:
 7. For the audit log, delete the lines that hold the old text in a text editor.
 
 Then start Damaian again.
+
+### What you decide and how you work
+
+These are the memories that Damaian saves from your own words
+([User Guide](USER_GUIDE.md#what-you-decide-and-how-you-work)).
+
+**Where they are.** Each memory is one text file in the data directory:
+
+```text
+memory/working/project/<project-key>/w_7e07b656.md   for one project
+memory/working/user/w_2b6d01fa.md                    for all projects
+memory/working/…/versions/w_7e07b656/1.md            up to five earlier versions, for Undo
+memory/working/…/held/w_7e07b656.md                  Damaian's newer version beside one you edited
+```
+
+The part between the two `---` lines belongs to Damaian. Below it is the text, which you can
+edit by hand. Do not share these files. The sentence of yours that a memory rests on is not
+in them: it is in the log of the conversation that saved it.
+
+**A memory is wrong.** Say so in the conversation, and Damaian corrects it. You can also press
+**Undo** on its line, or use **Edit** or **Delete** in **Settings › Memory**. **Delete** also
+removes the earlier versions.
+
+**Why was something not saved?**
+
+| Check | What it means |
+|---|---|
+| **Settings › Memory**, the first switch | Off means that nothing is saved or used. The page says when the opened folder, a profile or an administrator turned it off. |
+| *Memory is full* in the conversation | There are 200 memories for this project, or for all projects. Delete some. |
+| The rule was in a file, on a page or in a command's output | Only what you typed is saved. Say the rule in your own words. |
+| It sounded like a request for this task only | Begin the message with "Remember that …". |
+| You pressed **Undo** | Damaian does not save the same again in that session. A new session can. |
+| Damaian saved three already | That is the most for one task. |
+| You work in a worker | A worker uses memories and saves none. |
+| The model has no tool support | Only "Remember that …" saves something with such a model. |
+
+The audit log has the reason for a refusal, never the text:
+
+```bash
+jq -c 'select(.eventType=="working_memory_refused")' "$DATA_DIR/audit/events.jsonl"
+```
+
+| `reason` | Why |
+|---|---|
+| `secret` | A text holds a detected credential. |
+| `permission` | A text gives Damaian a permission or skips a question. |
+| `quote_not_found`, `quote_length` | The quoted sentence is not in a message you typed in this session, or is shorter than 8 or longer than 300 characters. |
+| `same_subject` | There is a memory about this already. Damaian usually updates that one. |
+| `too_long`, `empty` | The memory does not fit the limits. Damaian usually tries again. |
+| `full`, `task_limit`, `taken_back`, `off`, `worker` | As in the table above. |
+| `all_projects_off` | **Memory for all projects** is off. |
+
+The other events are `working_memory_created`, `working_memory_updated`,
+`working_memory_edited`, `working_memory_moved`, `working_memory_undone`,
+`working_memory_deleted` and `working_memory_held`. They carry ids and counts.
+
+**It was saved, but Damaian did not follow it.** Look at its project: a memory for one project
+is not used in another. In **Settings › Memory** choose **All projects** to see those that
+apply everywhere. With many memories the list that Damaian sees is cut at about 1,000 tokens.
+Name the subject in your message, so that Damaian looks it up.
+
+**A file cannot be read.** The page names such a file below the list, with the reason. Damaian
+does not use it and does not change it. Usually it was edited by hand. The reasons are the
+same as for [notes](#files-damaian-cannot-read).
 
 ### Notes about how the code works
 

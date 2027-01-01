@@ -19,6 +19,11 @@ capability boundary memory cannot widen),
 this spec creates), [`30_memory_retrieval_and_lifecycle/proposal.md`](../30_memory_retrieval_and_lifecycle/proposal.md).
 See also [`SECURITY.md`](../../../SECURITY.md).
 
+> **Later change (2027-01-01):** [#125](../125_working_memory/proposal.md) saves what the user
+> typed themselves without a confirmation, "Remember that …" included, and offers **Undo**. The
+> confirmation described here still holds for every suggestion, and for "Remember that …" when
+> `working_memory_enabled` is off.
+
 ## 1. Motivation
 
 A memory store's danger is not what it holds; it is how things get into it.

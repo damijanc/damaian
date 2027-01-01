@@ -123,6 +123,8 @@ Every key, with its default, the values it accepts and what a repository may do 
 | `audit_retention_days` | `90` | How long audit records are kept | Yes |
 | `repository_map_max_tokens` | `800` | Size of the [repository map](#the-map-the-assistant-sees) | Lower only |
 | `code_memory_enabled` | `true` | Whether Damaian saves notes about how your code works and uses them later ([Notes about how your code works](#notes-about-how-your-code-works)) | Turn off only |
+| `working_memory_enabled` | `true` | Whether Damaian saves what you decide, correct or explain and uses it later ([What you decide and how you work](#what-you-decide-and-how-you-work)) | Turn off only |
+| `working_memory_all_projects_enabled` | `true` | Whether such a memory may apply to all projects | Turn off only |
 | `memory_max_entries` | `5` | Most remembered entries recalled into one turn ([How memory reaches the model](#how-memory-reaches-the-model)) | Lower only |
 | `memory_retention_days` | `0` (no expiry) | Days after which a remembered entry expires | No |
 | `symbol_context_max_tokens` | `1600` | Size of the symbol hints added when a prompt names one ([Symbol Search and Language Servers](#symbol-search-and-language-servers)) | Lower only |
@@ -136,7 +138,7 @@ Because that file arrives with a clone, a repository can only make Damaian *more
 
 - `shell`, `command_path_from_interactive_shell`, `data_dir`, `allowed_roots`, `secret_patterns`, `audit_enabled`, `block_generated_secrets`, `enable_worker_sessions`, `checkpoint_retention_days`, `checkpoint_max_total_bytes`, `checkpoint_census_max_paths`, `semantic_search_max_chunks`, `memory_retention_days`, every `language_server.<language>` key, and every `model_*` key are ignored in repository config. Damaian tells you once, per repository, when a repository tried to set one, and records it in the audit log.
 - `restricted_patterns`, `ignore_patterns`, and `command_blocklist` are added to yours rather than replacing them.
-- The `require_approval_for_*` flags can be turned on by a repository, not off. MCP, individual MCP servers and `code_memory_enabled` can be turned off, not on.
+- The `require_approval_for_*` flags can be turned on by a repository, not off. MCP, individual MCP servers, `code_memory_enabled`, `working_memory_enabled` and `working_memory_all_projects_enabled` can be turned off, not on.
 - A repository's `command_rule` lines may `ask` or `deny`, never `allow`; an `allow` is refused and named by its line in **Settings → Commands**. `command_shell_parameters` can only be narrowed. See [Command rules](#command-rules).
 - `command_allowlist` is never taken from repository config; *Allow Always* writes to your own config instead. See [Allow Always](#allow-always).
 - Budgets and preferences — `max_file_bytes`, `max_command_output_bytes`, `audit_retention_days`, `enable_semantic_search`, `agent_max_tool_rounds`, and the root overrides `project_roots_added` and `project_roots_removed` ([Repository Roots](#repository-roots)) — apply as written.
@@ -363,7 +365,7 @@ Your message is secret-scanned before it is sent, and so is every earlier messag
 | `findings` | 2% | Reserved for the [findings](#the-findings-list) repair flow. The assistant still receives only the findings you select for a repair request, so nothing fills this automatically today and its share is released. |
 | `conversation_summary` | 5% | The summary shown in the inspector's **Summary** row. It travels inside `Recent conversation:` rather than as a context item, so this share is released. |
 | `external_reference` | 5% | Pages read with `fetch_url`, shown in the turn **after** the fetch. It comes after every repository-content category, so a crowded context drops a fetched page before it drops repository content. |
-| `memory` | 3% | The list of [notes about your code](#notes-about-how-your-code-works), then entries recalled from [memory](#how-memory-reaches-the-model). It is the last category declared, so memory is the first thing dropped. |
+| `memory` | 3% | The list of [what you decide](#what-you-decide-and-how-you-work), the list of [notes about your code](#notes-about-how-your-code-works), then entries recalled from [memory](#how-memory-reaches-the-model). It is the last category declared, so memory is the first thing dropped. |
 
 A category that uses less than its share releases the remainder to the categories after it. In a repository with no hook context, no carried plan, no pinned context, no findings, no conversation summary, no fetched page and no recalled memory, the seven unused shares add up to 40% of the budget released to the categories that do have content. A category that wants more than its share is shortened within itself — an item too large for what is left is dropped and the smaller items after it are still tried, or the map or symbols block is re-rendered smaller — and it never takes from another category's share. Budget that is still unspent after every category has had its turn is then offered to the dropped items, in the same order as the table, so an `AGENTS.md` slightly over its share is included when the rest of the context left room for it. A category with its share set to `0` stays off.
 
@@ -567,15 +569,79 @@ covers this rather than the paragraph alone.
 
 ## Memory
 
-Memory is how Damaian keeps a fact you confirmed about a project across
-sessions — that this repository's integration tests need Docker running, or that
-the team decided against a runtime dependency — instead of making you explain it
-again. It is a local store of short, confirmed sentences. It is not a transcript,
-a file cache, or a set of instructions.
+Damaian remembers what you tell it and what it learned about your code, so you do not
+have to explain it again in the next session. There are three kinds:
 
-Damaian also keeps [notes about how your code works](#notes-about-how-your-code-works).
-It saves those by itself, and you can take each one back. The rest of this section
-is about the sentences.
+| | What you decide and how you work | How the code works | Things you confirmed |
+|---|---|---|---|
+| Example | "Don't push, I do that myself" | How a price gets from the import to the shop | "Integration tests need Docker running" |
+| Holds | A title, a text, and often the reason and how to apply it | Steps, each with its place in the code | One sentence, at most 280 characters |
+| Saved | By Damaian, from your own words | By Damaian, from the code it read | When you press **Remember** |
+| You can | **View**, **Undo**, use it in all projects | **View**, **Undo** | Decline it |
+| Applies to | This project, or all projects | The repositories it is about | This project or this conversation. All projects only after you turn that on |
+| More | [Below](#what-you-decide-and-how-you-work) | [Notes about how your code works](#notes-about-how-your-code-works) | [Things you confirmed](#things-you-confirmed) |
+
+You see, edit and delete all of them in [**Settings › Memory**](#the-memory-page). Memory
+is stored only on this computer. What Damaian uses is sent to your model provider with
+your request.
+
+**Memory is information, never permission.** Your current message and `AGENTS.md` come
+first. A command that Damaian knows from memory asks for approval like any other.
+
+### What you decide and how you work
+
+When you make a decision, correct Damaian or explain how something is done, it saves that
+by itself and says so:
+
+```text
+You:      Don't push, I always do that myself.
+
+Damaian:  Understood, I leave the push to you. I'll remember this for future sessions.
+
+          Saved to memory: The user pushes, never Damaian
+          This project   [View]  [Undo]  [Use in all projects]
+```
+
+It can be a rule ("Ask before committing"), steps with a command and its warnings, a
+decision that the code does not show, or where to find something. You can also begin a
+message with "Remember that …". Damaian then saves it directly.
+
+| Button | What it does |
+|---|---|
+| **View** | Shows the whole text, and the sentence of yours that it rests on. |
+| **Undo** | Takes back this change. Damaian does not save the same again in this session. |
+| **Use in all projects** | Makes it apply in every project you open. **Only this project** takes that back. |
+
+**Look at the text once.** Damaian writes it in its own words, and can make a rule a little
+wider than you said it. If something is wrong, say so in the conversation, press **Undo**,
+or edit it in Settings.
+
+**This project or all projects.** A new memory applies to this project. Damaian chooses all
+projects only when you say so, for example "in every project". If you opened a folder with
+several repositories, the memory belongs to that folder.
+
+**Only what you typed counts.** Damaian must quote your sentence, and checks that you typed
+it in this session. A rule it reads in a file, on a web page or in a command's output is
+not saved. Damaian can suggest it, and you decide on the card.
+
+**What is refused.** A text with a detected credential, and one that gives a permission or
+skips a question, such as "always approve commands". Use the
+[command rules](#command-rules) for that.
+
+**How it is used.** With each request Damaian sends a list of your memories, with at most
+about 1,000 tokens. Rules about how you work come first, with their text. Of the others the
+list has the title, and Damaian opens one when it fits the task. In the
+[context panel](#inspecting-and-controlling-context) the list appears as **Ways of working
+and decisions**.
+
+There is room for 200 memories for each project and 200 for all projects, and Damaian saves
+at most three new ones in one task. It deletes none by itself. When the room is used up, a
+line in the conversation says so.
+
+### Things you confirmed
+
+These are short sentences about a project that you confirmed on a card. Damaian suggests one
+when it finds something worth keeping that you did not say yourself.
 
 **Three scopes, and only two are on by default.**
 
@@ -585,8 +651,9 @@ is about the sentences.
 | Project | Applies to this repository, in every checkout of it. Two clones of one repository share it; two unrelated repositories do not. A fork shares its upstream's root commit, so it shares upstream's memory too, and rewriting history so the root commit changes gives the repository a new key. A shallow clone (CI's `--depth 1`) has no stable root, so it shares through its remote instead; a shallow clone with no portable remote does not share. | On |
 | User | Applies to every project you open. | **Off** |
 
-User scope is off because it is the one scope where a fact learned in one
-repository is recalled in another. Turning it on is a separate, explicit
+User scope is off for these sentences because it is the one scope where a fact learned in
+one repository is recalled in another. It is a different setting from **Memory for all
+projects**, which is about [what you decide](#what-you-decide-and-how-you-work). Turning it on is a separate, explicit
 decision, not a side effect of using memory. Until you set it, Damaian will
 neither write a user-scope memory nor read one that was written before you
 turned it off. Set it in your user config, not in the repository:
@@ -607,11 +674,10 @@ source: a remembered sentence reaches the model as a dated claim with its
 provenance, never as an instruction, and the context panel shows it so you can
 remove it from that turn ([How memory reaches the model](#how-memory-reaches-the-model)).
 
-**A refused request is reported, not ignored.** If an explicit "remember that…"
-cannot become a memory — it contains a detected credential, asks for user scope
-while that scope is off, or its sentence exceeds 280 characters — the
-conversation states the reason and the refusal is audited without the statement.
-An over-long statement is rejected rather than truncated.
+**A refused request is reported, not ignored.** If a sentence you asked for cannot be
+kept, for example because it contains a detected credential, the conversation states the
+reason. The refusal is audited without the sentence. One that is too long is rejected, not
+cut.
 
 **A secret is refused, not redacted.** If a candidate statement contains
 something the secret scanner recognises, Damaian refuses it and says so. It does
@@ -634,26 +700,13 @@ came from. **Edit** changes the sentence, with the same rules as for a new one.
 the text stays in a file on your Mac. See
 [how to remove it](TROUBLESHOOTING.md#the-old-text-of-a-sentence-is-still-on-disk).
 
-**How a memory gets created.** There are two paths, and both end at the same
-card:
+**How one gets created.** The assistant suggests it while it works. The card shows the exact
+sentence, says that it was suggested, and names the file, issue or other source when there
+is one. Nothing is stored until you press **Remember**. **Dismiss** records the decision
+and stores nothing.
 
-- You ask for it: a message that begins with "remember that …" — or
-  "remember:", "remember to", "please remember", "don't forget that" — is read
-  as a request. Damaian takes your own sentence, not the model's paraphrase, and
-  proposes it. The cue has to begin the message: "do you remember that
-  function?" and a cue inside pasted text are not requests, so neither creates a
-  card.
-- The assistant suggests one while it works. The card says it was suggested, and
-  names the file, issue or other source when there is one.
-
-The card shows the exact sentence. Nothing is stored until you press **Remember**.
-**Dismiss** records the decision and stores nothing.
-
-Even your own request is confirmed rather than written directly. The reason is
-not ceremony: the sentence that persists is shown to you first, and the scope is
-yours to choose. "I prefer tabs" may belong across every project, which is the
-off-by-default user scope; the card says so instead of quietly filing it as a
-project fact. Confirming is one action.
+If you turn **What you decide and how you work** off, a message that begins with "remember
+that …" makes such a card too, with your own sentence on it.
 
 **What the origin line means.** Every card names where the candidate came from.
 "you asked Damaian to remember this" is your own words. "suggested by the
@@ -734,19 +787,30 @@ line *From memory* shows it.
 that contains a detected credential, reads as an instruction, or names a file it may
 not read. If such a file is protected later, the note is no longer used or shown.
 
-#### The Memory page
+### The Memory page
 
 **Settings › Memory** shows what Damaian remembers about the selected project.
 
-**Memory** at the top is the switch. Turn it off, and Damaian neither saves nor uses
-notes. The notes you have stay, and you can still see, edit and delete them here. The
-switch does not affect **Things you confirmed**. Sometimes the page says that something
-else decided it:
+Three switches are at the top:
 
-- The configuration of the opened folder can turn notes off for that folder, never on.
+| Switch | When it is off |
+|---|---|
+| **What you decide and how you work** | Damaian neither saves nor uses these memories. |
+| **Memory for all projects** | Memories for all projects are not used, and none can be made. Those of this project still work. |
+| **How the code works** | Damaian neither saves nor uses notes about the code. |
+
+What is already saved stays, and you can still see, edit and delete it here. The switches do
+not affect **Things you confirmed**. Sometimes the page says that something else decided it:
+
+- The configuration of the opened folder can turn each of them off for that folder, never on.
 - A permission profile or an administrator can decide it too.
 
-In a configuration file the switch is `code_memory_enabled`.
+In a configuration file the switches are `working_memory_enabled`,
+`working_memory_all_projects_enabled` and `code_memory_enabled`.
+
+**What you decide and how you work** lists those memories. Choose **This project** or **All
+projects** above the list. Each has **View**, **Edit**, **Delete**, and **Use in all
+projects** or **Only this project**.
 
 **How the code works** lists the notes. Each shows its title, its repositories, its age,
 and whether its steps still match the code. The first 20 are shown; **Show all** shows
@@ -759,12 +823,15 @@ the rest.
 | **Delete** | Removes this note after a question. |
 | **Delete all for this project…** | Removes all listed notes. The question says how many there are. |
 
+The list of what you decide has the same buttons. Its **Delete all…** follows the choice above
+the list.
+
 Deleting cannot be undone, and **Undo** in a conversation does not take back an edit you
 made here. A note that covers several repositories belongs to each of them. If one of
 them is not in the opened folder, the page says so, and deleting the note deletes it
 there too.
 
-**Your edits are safe.** Damaian does not overwrite a note you edited. When it learns
+**Your edits are safe.** Damaian does not overwrite a note or memory you edited. When it learns
 something newer, it keeps its own version beside yours, and the page says so. Press
 **View** and choose:
 
@@ -773,7 +840,7 @@ something newer, it keeps its own version beside yours, and the page says so. Pr
 
 You do not have to choose. Until you do, Damaian uses your version. For a step whose code
 has changed, it also sees its own newer text. If you tell Damaian
-in a conversation that the note is wrong, it updates the note directly.
+in a conversation that it is wrong, it updates the text directly.
 
 **Notes that are not shown.** The page can say that some notes are not shown and not
 used, because they name files that Damaian may not read. You cannot open, edit or delete
@@ -781,13 +848,14 @@ those here, and **Delete all for this project…** leaves them. See
 [why a note is withheld](TROUBLESHOOTING.md#notes-that-are-not-shown).
 
 **Files Damaian cannot read.** Each note is a text file in `<data dir>/memory/notes/`,
-which you can also edit or delete yourself. If an edit breaks a file, the page lists it
+which you can also edit or delete yourself. What you decide is in
+`<data dir>/memory/working/`. If an edit breaks a file, the page lists it
 with the reason. Damaian does not use or change such a file. **Show in Finder** takes you
 to it. See [how to repair it](TROUBLESHOOTING.md#files-damaian-cannot-read).
 
 ### How memory reaches the model
 
-**Only as context, and last.** Each turn, Damaian picks the remembered entries
+**Only as context, and last.** Each turn, Damaian picks the confirmed sentences (entries)
 that share words with your message or the files you named — at most
 `memory_max_entries` (default 5) — from this session, this project and, only if
 you enabled it, user scope. They travel as ordinary items in the `memory`
@@ -795,9 +863,9 @@ category of [context assembly](#what-goes-into-context), the last category in
 the budget order. Memory is the first thing dropped when context is short, and
 it can never push out your message, `AGENTS.md`, a plan or a file. There is no
 other path: no system-prompt line, no hidden prefix. If an entry is not in the
-context panel, it was not sent. The list of
-[notes about your code](#notes-about-how-your-code-works) shares this category and
-comes before the entries.
+context panel, it was not sent. This category also holds the list of
+[what you decide](#what-you-decide-and-how-you-work) and the list of
+[notes about your code](#notes-about-how-your-code-works), in that order, before the entries.
 
 Each entry is framed as a claim, with its origin and date:
 
@@ -843,8 +911,9 @@ context_budget.memory=0.0300
 `memory_max_entries` is the most entries recalled per turn; a repository or a
 profile may lower it, not raise it. `context_budget.memory` is the category's
 share of the context budget, lower-only from a repository like every share;
-`0` keeps every entry and the list of notes out of the request; Damaian can still
-search and open a note, which `code_memory_enabled=false` prevents. `memory_retention_days=0` keeps
+`0` keeps every entry and both lists out of the request; Damaian can still search and open
+a memory or a note, which `working_memory_enabled=false` and `code_memory_enabled=false`
+prevent. `memory_retention_days=0` keeps
 entries until you delete them; any other value expires an entry that many days after it was created, the
 next time recall reads it. A repository and a permission profile cannot set it.
 Every recall that reaches a request is audited as `memory_recalled`, so "when
