@@ -271,6 +271,45 @@ fn one_tool_call_when_two_were_asked_for_is_inconclusive() {
     }
 }
 
+/// A model that thinks first can spend its whole allowance before the tool call
+/// is complete, or before it starts one. That says nothing about tools, and
+/// "not supported" would show a warning above every prompt.
+#[test]
+fn a_tool_answer_cut_off_by_its_ceiling_is_inconclusive_and_says_so() {
+    let cut_off = |tool_calls: Option<Value>| {
+        let mut message = json!({"role": "assistant", "content": "", "reasoning_content": "Hm"});
+        if let Some(tool_calls) = tool_calls {
+            message["tool_calls"] = tool_calls;
+        }
+        json!({"choices": [{"message": message, "finish_reason": "length"}]}).to_string()
+    };
+    let half_a_call = json!([{
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "probe_echo", "arguments": "{\"value\": \"damaian-probe"},
+    }]);
+    for first in [cut_off(Some(half_a_call)), cut_off(None)] {
+        let mut transport = MockModelTransport::sequence(vec![
+            sse("READY", Some((12, 1))),
+            first,
+            cut_off(Some(json!([tool_call("call_a", "one")]))),
+            message("READY", None, None),
+        ]);
+        let profile = probe(PROVIDER, MODEL, BASE_URL, &mut transport, &config());
+        for capability in [Capability::NativeToolCall, Capability::ParallelToolCalls] {
+            let Observation::Inconclusive { reason } = &profile.results[&capability] else {
+                panic!("{capability:?}: {:?}", profile.results[&capability]);
+            };
+            assert!(format!("{reason:?}").contains("cut off"), "{reason:?}");
+        }
+        assert_eq!(
+            profile.results[&Capability::ToolResultReplay],
+            Observation::NotTested,
+            "half a call is not replayed"
+        );
+    }
+}
+
 #[test]
 fn a_rejected_reasoning_effort_is_unsupported() {
     let mut responses: Vec<(String, Option<u16>, Option<u64>)> = full_sequence()
@@ -1182,13 +1221,14 @@ fn a_provider_test_writes_one_audit_event_with_states_and_no_text() {
     let events = audit_events(&config);
     assert_eq!(events.len(), 1, "{events:?}");
     let event = events[0].as_object().expect("an object");
+    let probe_version = PROBE_VERSION.to_string();
     let expected = [
         ("eventType", "provider_probe_run"),
         ("actor", "user"),
         ("provider", PROVIDER),
         ("model", MODEL),
         ("baseUrlHost", "api.example.test"),
-        ("probeVersion", "1"),
+        ("probeVersion", probe_version.as_str()),
         ("connect", "observed"),
         ("streaming", "observed"),
         ("usageReporting", "observed"),

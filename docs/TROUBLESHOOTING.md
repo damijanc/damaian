@@ -2821,6 +2821,7 @@ says **Supported**, you can attach images at once.
 |---|---|
 | **Image input: Not supported** | The provider refused the picture or the model could not describe it. Choose another model |
 | **Image input: Unclear** | The answer settles nothing, for example after a rate limit. Test again |
+| "the answer was cut off before it was complete" | The model used all its output tokens, mostly for thinking. This says nothing about what it supports. Test again |
 | **Image input: Not tested** | **Also test images** was not ticked |
 | "could not connect" or "took longer than 5 minutes" | The result was not saved, and an earlier one still counts |
 | "Save the provider to use this result" | You changed the base URL in the form. The result counts for the new address once you save it |

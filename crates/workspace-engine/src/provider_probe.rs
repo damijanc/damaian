@@ -21,7 +21,7 @@ use crate::images::{ImageError, ImageProvenance, ImageRef, ImageSource};
 use crate::model::{
     MetadataRequest, ModelAdapter, ModelMessage, ModelRequest, ModelRun, ModelTransport,
     OpenAICompatibleAdapter, ResponseMeta, ToolCall, ToolDefinition, UsageSource,
-    extract_error_message, extract_usage, supported_reasoning_levels,
+    extract_error_message, extract_usage, response_was_truncated, supported_reasoning_levels,
 };
 use crate::provider_capabilities::{
     Capability, CapabilityStore, ImageCalibration, ModelCapabilityProfile, Observation,
@@ -37,7 +37,7 @@ use std::rc::Rc;
 
 /// Changes whenever a probe step's request or meaning changes, so an older
 /// profile is shown as stale (O4).
-pub const PROBE_VERSION: u32 = 1;
+pub const PROBE_VERSION: u32 = 2;
 
 /// The value the model is asked to echo. Fixed so a reply that carries it
 /// proves the model read the probe's own prompt; it carries nothing else.
@@ -55,11 +55,14 @@ fn tool_prompt() -> String {
     format!("Call the probe_echo tool once with value \"{PROBE_TOKEN}\", then stop.")
 }
 
-/// Every step is small: a one-word answer or one or two tool calls.
-const MAX_TOKENS: u32 = 64;
-/// The image step's ceiling. Vision models that think first spend it on
-/// thinking; the answer itself is two words.
-const IMAGE_MAX_TOKENS: u32 = 1024;
+/// Every answer is small: one word, or one or two tool calls. A model that
+/// thinks first spends the same ceiling on thinking, so it is far above the
+/// answer: with 64, `deepseek-v4-pro` never finished a tool call. Only what is
+/// written is billed.
+const MAX_TOKENS: u32 = 1024;
+/// The image question without its image: only its prompt tokens are read.
+const CALIBRATION_MAX_TOKENS: u32 = 64;
+const CUT_OFF_REASON: &str = "the answer was cut off before it was complete";
 
 /// The image the image step sends: two solid halves, made for this purpose.
 /// It is the only image the probe can send, so the step carries nothing of
@@ -72,8 +75,11 @@ pub const PROBE_IMAGE_HEIGHT: u32 = 256;
 /// Left half, then right half. Not red and blue, which is what a model that
 /// was never shown the image would most likely guess.
 pub const PROBE_IMAGE_COLOURS: [&str; 2] = ["yellow", "green"];
+/// It says what to answer without a picture: `deepseek-v4-pro`, whose provider
+/// drops the picture, otherwise thinks past any ceiling about what it is shown.
 const IMAGE_PROMPT: &str = "This image has two halves, each one solid colour. Name the colour of \
-     the left half, then the colour of the right half. Reply with only the two colour words.";
+     the left half, then the colour of the right half. Reply with only the two colour words, or \
+     with only the word NONE if you see no image.";
 const IMAGE_NOT_SEEN_REASON: &str = "the image was not seen";
 /// The colour words an answer is searched for, so a list of guesses that
 /// happens to contain the right two is not taken for an answer.
@@ -289,6 +295,7 @@ pub fn probe_with_options<T: ModelTransport>(
         Some(vec![probe_tool()]),
         false,
     );
+    captured.clear();
     let native_observation = match run_step(&mut adapter, &tool_request) {
         Ok(run) => {
             let call = if run.tool_call_markup_recovered {
@@ -306,6 +313,8 @@ pub fn probe_with_options<T: ModelTransport>(
                 .is_some_and(|call| call.arguments_json.contains(PROBE_TOKEN))
             {
                 Observation::Observed
+            } else if run.truncated {
+                Observation::inconclusive(CUT_OFF_REASON, &scanner)
             } else if call.is_some() {
                 Observation::inconclusive("the tool call did not carry the probe token", &scanner)
             } else if run.tool_calls.is_empty() {
@@ -313,12 +322,15 @@ pub fn probe_with_options<T: ModelTransport>(
             } else {
                 Observation::inconclusive("the tool call did not name probe_echo", &scanner)
             };
-            if let Some(call) = call {
+            // Half a call cannot be replayed: its arguments are not JSON.
+            if let Some(call) = call
+                && !run.truncated
+            {
                 native = Some((run, call));
             }
             observation
         }
-        Err(error) => Observation::unsupported(error.to_string(), &scanner),
+        Err(error) => step_failure(&error, &captured, &scanner),
     };
     results.insert(Capability::NativeToolCall, native_observation);
 
@@ -340,13 +352,17 @@ pub fn probe_with_options<T: ModelTransport>(
             None,
             false,
         );
+        captured.clear();
         let replay = run_step(&mut adapter, &replay_request);
+        let replay_cut_off = response_was_truncated(&captured.text());
         match &replay {
             Ok(replay) => {
                 results.insert(
                     Capability::ToolResultReplay,
                     if replay.content.contains(PROBE_TOKEN) {
                         Observation::Observed
+                    } else if replay_cut_off {
+                        Observation::inconclusive(CUT_OFF_REASON, &scanner)
                     } else {
                         Observation::unsupported(
                             "the provider accepted the replay but did not repeat the probe token",
@@ -358,7 +374,7 @@ pub fn probe_with_options<T: ModelTransport>(
             Err(error) => {
                 results.insert(
                     Capability::ToolResultReplay,
-                    Observation::unsupported(error.to_string(), &scanner),
+                    step_failure(error, &captured, &scanner),
                 );
             }
         }
@@ -372,6 +388,8 @@ pub fn probe_with_options<T: ModelTransport>(
                     Observation::inconclusive("the response carried no reasoning content", &scanner)
                 }
                 (Some(_), Ok(_)) => Observation::Observed,
+                // Cut off means it answered, so it accepted the reasoning.
+                (Some(_), Err(_)) if replay_cut_off => Observation::Observed,
                 (Some(_), Err(error)) => Observation::unsupported(
                     format!("the replay carrying reasoning was rejected: {error}"),
                     &scanner,
@@ -389,6 +407,7 @@ pub fn probe_with_options<T: ModelTransport>(
         Some(vec![probe_tool()]),
         false,
     );
+    captured.clear();
     let parallel_observation = match run_step(&mut adapter, &parallel_request) {
         Ok(run) if run.tool_call_markup_recovered => {
             Observation::unsupported(TEXTUAL_TOOL_CALL_REASON, &scanner)
@@ -400,6 +419,7 @@ pub fn probe_with_options<T: ModelTransport>(
                 .filter(|call| call.name == PROBE_TOOL_NAME)
                 .count();
             match calls {
+                0 | 1 if run.truncated => Observation::inconclusive(CUT_OFF_REASON, &scanner),
                 0 if run.tool_calls.is_empty() => {
                     Observation::unsupported("the provider did not make a tool call", &scanner)
                 }
@@ -411,7 +431,7 @@ pub fn probe_with_options<T: ModelTransport>(
                 _ => Observation::Observed,
             }
         }
-        Err(error) => Observation::unsupported(error.to_string(), &scanner),
+        Err(error) => step_failure(&error, &captured, &scanner),
     };
     results.insert(Capability::ParallelToolCalls, parallel_observation);
 
@@ -574,11 +594,7 @@ fn check_image_input<T: ModelTransport>(
         bytes: PROBE_IMAGE.len() as u64,
         provenance: ImageProvenance::AgentCaptured,
     };
-    let ask = |message| {
-        let mut request = request(provider, model, vec![message], None, true);
-        request.max_tokens = Some(IMAGE_MAX_TOKENS);
-        request
-    };
+    let ask = |message| request(provider, model, vec![message], None, true);
 
     // Cleared so that a request failing before it is sent cannot be judged by
     // the previous step's response.
@@ -597,7 +613,11 @@ fn check_image_input<T: ModelTransport>(
                 // An error body on a response whose status said nothing.
                 _ => extract_error_message(&captured.text()).is_some(),
             };
-            let reason = error.to_string();
+            let reason = if response_was_truncated(&captured.text()) {
+                CUT_OFF_REASON.to_string()
+            } else {
+                error.to_string()
+            };
             let observation = if rejected {
                 Observation::unsupported(reason, scanner)
             } else {
@@ -608,7 +628,7 @@ fn check_image_input<T: ModelTransport>(
     };
     if !names_the_probe_colours(&run.content) {
         let observation = if run.truncated {
-            Observation::inconclusive("the answer was cut off before it named a colour", scanner)
+            Observation::inconclusive(CUT_OFF_REASON, scanner)
         } else {
             Observation::unsupported(IMAGE_NOT_SEEN_REASON, scanner)
         };
@@ -618,12 +638,12 @@ fn check_image_input<T: ModelTransport>(
     let with_image_tokens =
         (run.usage.source == UsageSource::Measured).then_some(run.usage.input_tokens);
     let calibration = with_image_tokens.and_then(|prompt_tokens_with_image| {
-        // Only the reported prompt tokens matter, so the usual small ceiling
-        // does, and the figure is read from the response itself: a model that
-        // spends the ceiling on thinking answers nothing, which the adapter
-        // reports as an error although the usage arrived.
+        // Only the reported prompt tokens matter, so a small ceiling does, and
+        // the figure is read from the response itself: a model that spends the
+        // ceiling on thinking answers nothing, which the adapter reports as an
+        // error although the usage arrived.
         let mut without_image = ask(ModelMessage::user(IMAGE_PROMPT));
-        without_image.max_tokens = Some(MAX_TOKENS);
+        without_image.max_tokens = Some(CALIBRATION_MAX_TOKENS);
         captured.clear();
         let _ = run_step(adapter, &without_image);
         let without = extract_usage(&captured.text())?;
@@ -635,6 +655,21 @@ fn check_image_input<T: ModelTransport>(
         })
     });
     (Observation::Observed, calibration)
+}
+
+/// What a failed step says about its capability. An answer that spent its
+/// whole ceiling on thinking has no content, which the adapter reports as an
+/// error; it says nothing about what the model can do.
+fn step_failure(
+    error: &ClientError,
+    captured: &CapturedResponse,
+    scanner: &SecretScanner,
+) -> Observation {
+    if response_was_truncated(&captured.text()) {
+        Observation::inconclusive(CUT_OFF_REASON, scanner)
+    } else {
+        Observation::unsupported(error.to_string(), scanner)
+    }
 }
 
 /// Whether the colour words in `answer` are exactly the image's two, in order.

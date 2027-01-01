@@ -2465,7 +2465,7 @@ fn extract_upstream_provider(raw: &str) -> Option<String> {
 /// both a non-streaming object and an SSE stream, mirroring
 /// `extract_tool_calls`; in a stream only the final chunk carries a non-null
 /// `finish_reason`, so every chunk is checked and any `"length"` counts.
-fn response_was_truncated(raw: &str) -> bool {
+pub(crate) fn response_was_truncated(raw: &str) -> bool {
     fn any_length_finish(value: &serde_json::Value) -> bool {
         value
             .get("choices")

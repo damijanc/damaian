@@ -273,7 +273,11 @@ its fixed prompt:
 | Reasoning content | the tool-call step's response | `reasoning_content` (or OpenRouter's reasoning fields) arrived **and** the replay that carried it back was accepted |
 
 The steps need at most seven requests, each with a prompt under a hundred
-tokens and a small `max_tokens`. The editor states this before the first run.
+tokens and a `max_tokens` of 1,024: a model that
+thinks first spends it on thinking too, and 64 cut `deepseek-v4-pro` off before
+its tool call (changed 2027-01-01). An answer cut off by that ceiling is
+`Inconclusive` with that reason, never `Unsupported`. The editor states the
+number of requests before the first run.
 A failed step never aborts the rest, except Connect.
 
 ### 5.3 What uses the profile
