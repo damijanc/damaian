@@ -43,7 +43,10 @@ check in the same task; and a result for an unchanged tree is already known.
    pre-apply baseline. Only when a check run after it fails is a baseline taken,
    on the pre-patch tree, and only for that check. Provenance classification
    (spec 102) is unchanged in meaning: the same `CheckBaseline` values feed the
-   same `classify`.
+   same `classify`. Both runs count as a check, whatever the command is
+   (corrected 2027-01-01): a `grep` counted as exploration in the baseline only,
+   which left no finding there, so an unchanged failure looked `worsened` and
+   the finished task failed.
 2. **Rerun only what failed.** Where the check's findings name individual tests
    (Rust test and nextest output today), the failure-time baseline reruns just
    those tests on the pre-patch tree. Other checks rerun whole.

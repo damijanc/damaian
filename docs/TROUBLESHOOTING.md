@@ -1879,6 +1879,10 @@ patch, and the patch added findings to it. Only the new findings are eligible fo
 repair, so the older failure is not re-sent as a target. An unchanged failure
 with no new evidence starts no repair.
 
+**A search as a check fails although it found nothing.** A check passes with exit
+code 0, and `grep` ends with 1 when it finds nothing. Write `! grep …` for a
+search that must find nothing.
+
 Choosing **Continue repair** at the limit starts one new task that carries the
 plan, and writes the audit event `verification_repair_continued` with the
 session, the limited task and the new task's id. The new task's plan holds the

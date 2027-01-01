@@ -804,6 +804,30 @@ fn a_docker_check_that_is_stopped_says_that_its_tests_may_go_on() {
     says_no_failure(&result);
 }
 
+/// A search ends with exit code 1 when it finds nothing. Run on the old state,
+/// where nothing marked it as a check, it left no finding, so the same result
+/// after the change looked worse and the finished task failed.
+#[test]
+fn a_search_that_finds_nothing_before_and_after_is_no_failure_of_the_task() {
+    let search = "grep -nEv '^(#|new_)' limits.conf";
+    let project = Project::repository(
+        "search-check",
+        &[("compose.yaml", ""), ("limits.conf", "# limits\nnew_a=1\n")],
+    );
+    project.save("", vec![lint(search)]);
+    let session = project.edit("limits.conf", "# limits\nnew_a=2");
+
+    let result = project.approve_all(project.verify(&session));
+
+    assert_eq!(*project.asked.borrow(), 0, "no repair: {}", result.response);
+    assert!(!result.response.contains("break"), "{}", result.response);
+    assert!(
+        result.response.contains("before this task"),
+        "{}",
+        result.response
+    );
+}
+
 /// Requirement 20.
 #[test]
 fn a_change_that_no_test_covers_says_so() {

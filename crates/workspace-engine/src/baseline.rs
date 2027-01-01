@@ -302,7 +302,7 @@ impl BaselineCoordinator {
                 repository_root.join(&check.working_directory)
             };
             let (command, tests) = self.baseline_command(repository_root, &directory, check, tests);
-            let proposal = self.validation.propose_command_at(
+            let proposal = self.validation.propose_check_at(
                 repository_root,
                 &directory,
                 &command,
@@ -512,7 +512,7 @@ impl BaselineCoordinator {
         cancel: &CancelToken,
         on_progress: &mut dyn FnMut(BaselineProgress),
     ) -> Result<(IsolatedRerunOutcome, Vec<String>)> {
-        let proposal = self.validation.propose_command_at(
+        let proposal = self.validation.propose_check_at(
             repository_root,
             directory,
             command,

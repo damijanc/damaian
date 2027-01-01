@@ -149,6 +149,10 @@ wrong, so its source and the proof that it ran matter most to them.
    `composer.json` and `package.json` in the same directory. So **Where**
    belongs to each command, not to the setup, and each check says which files
    it covers. A check that does not say covers its whole directory.
+
+   **A check passes with exit code 0,** and nothing else says how to read it. The
+   model is told (added 2027-01-01) to write a search that must find nothing as
+   `! grep …`, here and in a plan. `grep` alone ends with 1 when all is well.
 7. **Damaian collects the facts.** With no model call, it reads what the
    project declares: scripts in `package.json` and `composer.json`; which
    package manager's lock file is present; `Makefile` and `justfile` targets

@@ -328,6 +328,27 @@ impl ValidationOrchestrator {
         )
     }
 
+    /// [`Self::propose_command_at`] for a check that runs again, on the old
+    /// state or alone. Its purpose is `Check` whatever its text, as in the run
+    /// it is compared with. A `grep` would be exploration otherwise, which
+    /// leaves no findings, and the same failure would then look like a new one.
+    pub fn propose_check_at(
+        &self,
+        repository_root: impl AsRef<Path>,
+        working_directory: impl AsRef<Path>,
+        command: &str,
+        reason: &str,
+    ) -> Result<CommandProposal> {
+        self.store_proposal(
+            repository_root,
+            working_directory,
+            command,
+            reason,
+            true,
+            Vec::new(),
+        )
+    }
+
     /// [`Self::propose_command_at`] with a cause from outside the classifier:
     /// a `before_tool` hook that asked for approval (spec 32 `context.md` §4).
     /// The cause is stored with the proposal and written to the same
