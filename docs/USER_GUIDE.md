@@ -3491,6 +3491,28 @@ fill a field, click a button, wait, take a screenshot. This is how it finds
 problems that `curl` cannot see, such as a script that throws on load and
 leaves a button with nothing attached to it.
 
+### Setting it up
+
+Damaian works with the official
+[Playwright MCP server](https://github.com/microsoft/playwright-mcp). It needs Node.js and
+Google Chrome on your Mac. Add a **Local (stdio)** server with an **ID** of `playwright`, the
+**Command** `npx`, and these **Arguments**, one per line:
+
+```text
+-y
+@playwright/mcp@latest
+--headless
+--isolated
+```
+
+`--headless` keeps a browser window from opening for each check. `--isolated` uses an empty,
+temporary browser profile, so a check never sees your own sign-ins. Press **Test Connection**
+once before you use it: the first start downloads the server and can take a while.
+
+A page cannot hold a check up with a dialog: `alert`, `confirm` and `prompt` are answered as
+if you had pressed **Cancel**, and the card shows a warning for the last two. A scenario stays
+on the site you approved, and ends at its first step that fails.
+
 ### What needs your approval
 
 - **Inspecting a local page** (`localhost`, `127.0.0.1`, `[::1]`) runs

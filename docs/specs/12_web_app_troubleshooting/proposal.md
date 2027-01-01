@@ -405,6 +405,19 @@ active Playwright/browser-like MCP server and maps the stable Damaian contract t
 compatible MCP tools such as `inspect_page`, `inspect_web_page`,
 `run_web_scenario`, or `run_scenario`.
 
+**The official Playwright server, added 2027-01-01.** It offers single browser
+steps and no inspection, so the delegation above found no tool on it, although the
+user guide named it. Now a server without a compatible tool but with
+`browser_run_code_unsafe` (or `browser_run_code`) gets one fixed script,
+`playwright_diagnostic.js`, which does the whole inspection or scenario and returns
+the companion's JSON. The choice over calling its single tools: they answer in prose
+that changes between versions. Rules of this path: the model's arguments enter the
+script only as JSON data; only `http` and `https` pages are opened, because the
+server's own block of `file:` does not cover a script; a `goto` step may not leave
+the approved origin; a scenario ends at its first failed step; page dialogs are
+answered with Cancel, because the server abandons a script when one opens; the
+server's files go to a temporary folder. What needs approval has not changed.
+
 Implemented:
 
 - configurable `agent_max_tool_rounds`, `agent_web_debug_max_tool_rounds`, and

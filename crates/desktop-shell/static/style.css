@@ -8319,6 +8319,8 @@ body.worker-view #chat-model-menu {
 }
 
 .memory-proposal-scope {
+  /* `select` is full width by default, which cut off the buttons beside it. */
+  width: auto;
   font-size: 11px;
   padding: 3px 6px;
   border: 1px solid var(--border);

@@ -2018,6 +2018,21 @@ disclosure. **To tell them apart, check the card for problem lists**, or check
 `.payload.report.details` for `null`. Nothing is wrong with the second shape.
 It is the fallback for a server Damaian does not know.
 
+**The official Playwright server** has no tool that inspects a page. Damaian sends one fixed
+script, [playwright_diagnostic.js](../crates/desktop-shell/src/playwright_diagnostic.js), to its
+`browser_run_code_unsafe` tool (`browser_run_code` in older versions), with the call's arguments
+as data. The script returns the companion's JSON, so the report is typed. A few things to know:
+
+- *No compatible browser diagnostic MCP tool found* means that the server offers neither an
+  inspect tool nor one of these two. Update it (`@playwright/mcp@latest`). If the message ends
+  with *Last error*, the server did not start; **Test Connection** in Settings shows why. An app
+  started from Finder may not find `npx`: give its full path (`which npx`).
+- The server's own log files go to a temporary folder that is deleted after the check, unless
+  you set `PLAYWRIGHT_MCP_OUTPUT_DIR` for it yourself.
+- A remote (HTTP) server gives a report without screenshots, because Damaian cannot read its files.
+- The test `the_real_playwright_server_reports_errors_and_runs_a_scenario` runs the script
+  against a real server. Its comment shows the command.
+
 **"Found" is not "failed".** A header that says *found N page errors* means
 the diagnostic worked and the page is broken. *Browser diagnostic failed* means
 the tool itself failed: MCP `is_error`, or the companion's `"error": true`
