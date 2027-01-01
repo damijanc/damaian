@@ -6272,7 +6272,20 @@ function openSettings(page = "providers") {
   renderSettingsProviderLists();
   renderSettingsModels();
   void refreshRepositoryRoots().catch(() => {});
-  return loadConfigFile().catch((error) => setModelKeyStatus(error.message, "error"));
+  return loadConfigFile()
+    .then(showConversationModelToTest)
+    .catch((error) => setModelKeyStatus(error.message, "error"));
+}
+
+// The form keeps what it showed before, so without this the test would offer
+// another model than the one picked in the conversation.
+function showConversationModelToTest() {
+  // A running test stays in view, as its text says Settings may be closed.
+  if (providerTestRun) return;
+  const { provider, model } = selectedChatModelOptions();
+  if (!configuredProviderIds.has(provider)) return;
+  renderProviderConfigSelect(provider);
+  void refreshProviderTest(model);
 }
 
 function closeSettings() {

@@ -354,6 +354,17 @@ fn app_js_starts_a_test_only_from_its_button_and_renders_text_only() {
     }
 }
 
+/// Opening Settings shows the conversation's model in the test, except while a
+/// test runs: its text says Settings may be closed meanwhile.
+#[test]
+fn app_js_offers_the_conversations_model_for_the_test() {
+    assert!(app_js_function("openSettings").contains("showConversationModelToTest"));
+    let show = app_js_function("showConversationModelToTest");
+    assert!(show.contains("if (providerTestRun) return;"), "{show}");
+    assert!(show.contains("selectedChatModelOptions()"), "{show}");
+    assert!(show.contains("refreshProviderTest(model)"), "{show}");
+}
+
 /// WebKit, the app's engine, stretches a grid in a real `<dialog>` to the
 /// height of the window; Chrome does not.
 #[test]

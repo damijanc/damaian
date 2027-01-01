@@ -2810,7 +2810,8 @@ by its hash and size and never contain it. An export says that images were not s
 
 1. Select **Test this model…** beside the reason above the prompt. Or open **Settings ›
    Providers**, choose the provider and go to **Test what a model supports**.
-2. Check that the right model is chosen and that **Also test images** is ticked.
+2. Check that the right model is chosen and that **Also test images** is ticked. Settings opens
+   with the model you picked in the conversation.
 3. Select **Test model**.
 
 The test sends up to nine small requests, which your provider bills, and nothing from your
