@@ -225,6 +225,125 @@ impl ChatOrchestrator {
         Ok(true)
     }
 
+    /// The failed checks that block a plan step and have no result of the
+    /// verification loop on the current files yet.
+    ///
+    /// The model can only run such a check again. Whether it failed before the
+    /// task too, which no change of the model can clear, shows when the loop
+    /// runs it: it compares a failure with the files before the task. A task
+    /// that changed no file has nothing to compare, and the same check would
+    /// only fail again.
+    pub(super) fn checks_that_block_a_step(
+        &self,
+        repository_root: &Path,
+        session_id: &str,
+        task_id: &str,
+    ) -> Result<Vec<CheckId>> {
+        let Some(plan) = self.session_store.read_task_plan(session_id, task_id)? else {
+            return Ok(Vec::new());
+        };
+        if self.session_store.session_mode(session_id) != SessionMode::Code {
+            return Ok(Vec::new());
+        }
+        let changed = self.session_store.task_touched_paths(session_id, task_id)?;
+        if changed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let commands = self.session_store.commands_by_hash(session_id)?;
+        let state = self.chain_verification(session_id, task_id)?;
+        let file_hashes = hash_existing_files(repository_root, &changed);
+        let generation = plan.mutation_generation();
+        let mut checks = Vec::new();
+        for (_, blocking) in blocked_steps(&plan, &commands) {
+            for (check, _) in blocking {
+                let is_known = state
+                    .checks
+                    .get(&check)
+                    .is_some_and(|run| !run.is_stale(&file_hashes, generation));
+                if !is_known && !checks.contains(&check) {
+                    checks.push(check);
+                }
+            }
+        }
+        Ok(checks)
+    }
+
+    /// Closes the blocked steps whose failed checks the verification answered:
+    /// they pass now, or they failed the same way before the task. Then the next
+    /// step begins, as after any finished step.
+    pub(super) fn settle_blocked_steps(
+        &self,
+        session: &Session,
+        task: &Task,
+        file_hashes: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        let Some(mut plan) = self.session_store.read_task_plan(&session.id, &task.id)? else {
+            return Ok(());
+        };
+        let commands = self.session_store.commands_by_hash(&session.id)?;
+        let state = self.chain_verification(&session.id, &task.id)?;
+        let generation = plan.mutation_generation();
+        let answer = |check: &CheckId, hash: &str| {
+            let run = state
+                .checks
+                .get(check)
+                .filter(|run| !run.is_stale(file_hashes, generation))?;
+            if let CheckOutcome::Ran { marker_id, .. } = &run.outcome
+                && run.outcome.is_passed()
+            {
+                return Some(Evidence::CommandExit {
+                    marker_id: marker_id.clone(),
+                    exit_code: Some(0),
+                    purpose: CommandPurpose::Check,
+                    command_hash: Some(hash.to_string()),
+                    working_directory: check.working_directory.clone(),
+                });
+            }
+            crate::completion::accepted_pre_existing_failure(check, &state).map(|_| {
+                Evidence::FailedBeforeTask {
+                    command_hash: hash.to_string(),
+                }
+            })
+        };
+        let settled: Vec<(usize, Vec<Evidence>)> = blocked_steps(&plan, &commands)
+            .into_iter()
+            .filter_map(|(index, blocking)| {
+                let evidence: Option<Vec<Evidence>> = blocking
+                    .iter()
+                    .map(|(check, hash)| answer(check, hash))
+                    .collect();
+                Some((index, evidence?))
+            })
+            .collect();
+        if settled.is_empty() {
+            return Ok(());
+        }
+        let now = now_millis();
+        for (index, evidence) in settled {
+            let step = &mut plan.steps[index];
+            step.evidence.extend(evidence);
+            step.status = status_from_evidence(&step.evidence, step.check.as_ref());
+            step.completed_at_ms = Some(now);
+            self.session_store.update_plan_step(task, step)?;
+        }
+        let is_held = plan
+            .steps
+            .iter()
+            .filter(|step| !step.id.starts_with("verify_"))
+            .any(|step| matches!(step.status, StepStatus::InProgress | StepStatus::Blocked));
+        if !is_held
+            && let Some(next) = plan
+                .steps
+                .iter_mut()
+                .find(|step| step.status == StepStatus::Pending)
+        {
+            next.status = StepStatus::InProgress;
+            next.started_at_ms = Some(now);
+            self.session_store.update_plan_step(task, next)?;
+        }
+        Ok(())
+    }
+
     /// Whether a task whose required checks are all up to date still has
     /// something to verify: no check is required at all, which the report has
     /// to say, or a changed page wants a look in the browser.
@@ -313,4 +432,43 @@ impl ChatOrchestrator {
                 .iter(),
         ))
     }
+}
+
+/// The blocked steps of the task's own that only failed checks block, by their
+/// place in the plan, each check with the hash its evidence has. A step is left
+/// out when something else blocks it too: a check that did not finish, or a
+/// command whose text the log no longer has.
+fn blocked_steps(
+    plan: &TaskPlan,
+    commands: &HashMap<String, String>,
+) -> Vec<(usize, Vec<(CheckId, String)>)> {
+    plan.steps
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| step.status == StepStatus::Blocked && !step.id.starts_with("verify_"))
+        .filter_map(|(index, step)| {
+            let blocking = crate::plan::blocking_evidence(&step.evidence, step.check.as_ref());
+            let checks: Option<Vec<(CheckId, String)>> = blocking
+                .into_iter()
+                .map(|evidence| match evidence {
+                    Evidence::CommandExit {
+                        command_hash: Some(hash),
+                        exit_code: Some(_),
+                        working_directory,
+                        ..
+                    } => {
+                        let command = commands.get(hash)?;
+                        Some((
+                            CheckId::new(working_directory.as_str(), command.as_str()),
+                            hash.clone(),
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect();
+            checks
+                .filter(|checks| !checks.is_empty())
+                .map(|checks| (index, checks))
+        })
+        .collect()
 }

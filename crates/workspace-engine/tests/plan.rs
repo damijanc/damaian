@@ -1755,6 +1755,42 @@ fn a_session_with_no_plans_reads_as_empty_rather_than_failing() {
     );
 }
 
+/// A failure that is as old as the code settles that command only, until it
+/// fails again, and confirms nothing.
+#[test]
+fn a_failure_from_before_the_task_settles_only_its_own_command() {
+    let failed = |command: &str| Evidence::CommandExit {
+        marker_id: "action_1".to_string(),
+        exit_code: Some(1),
+        purpose: CommandPurpose::Check,
+        command_hash: Some(command.to_string()),
+        working_directory: String::new(),
+    };
+    let known = |command: &str| Evidence::FailedBeforeTask {
+        command_hash: command.to_string(),
+    };
+    let status = |evidence: &[Evidence]| status_from_evidence(evidence, None);
+    assert_eq!(status(&[failed("a"), known("a")]), StepStatus::Completed);
+    assert_eq!(
+        status(&[failed("a"), failed("b"), known("a")]),
+        StepStatus::Blocked
+    );
+    assert_eq!(
+        status(&[failed("a"), known("a"), failed("a")]),
+        StepStatus::Blocked
+    );
+    let mut step = PlanStep {
+        evidence: vec![failed("a"), known("a")],
+        ..step("s1", StepStatus::Completed)
+    };
+    assert!(step.is_unverified());
+    step.evidence.push(Evidence::PatchApplied {
+        marker_id: "patch_1".to_string(),
+        files: Vec::new(),
+    });
+    assert!(!step.is_unverified());
+}
+
 /// The user's acceptance settles what failed before it, and nothing after it.
 #[test]
 fn accepting_a_step_settles_only_the_failures_before_it() {

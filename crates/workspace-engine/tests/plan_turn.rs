@@ -2259,7 +2259,7 @@ fn a_failing_command_before_a_patch_in_one_turn_reaches_the_open_step() {
 }
 
 #[test]
-fn closing_a_step_after_a_patch_without_rerunning_the_command_keeps_it_blocked() {
+fn the_engine_reruns_a_failed_check_that_the_model_did_not_rerun_after_its_patch() {
     let repo = temp_repo("patch-without-rerun-blocked");
     let engine = engine_with_a_command_that_fails_until_the_patch_lands(&repo);
     let (proposed, patch) = failing_command_then_a_patch_in_one_turn(&engine, &repo);
@@ -2284,28 +2284,20 @@ fn closing_a_step_after_a_patch_without_rerunning_the_command_keeps_it_blocked()
         &mut adapter,
     );
     let plan = plan_of(&engine, &result).expect("the plan should read back");
+    // The model never ran it again, so the engine did at the end of the turn.
     assert_eq!(
         plan.steps[1].status,
-        StepStatus::Blocked,
-        "the failed command has not succeeded since: {:?}",
+        StepStatus::Completed,
+        "{:?}",
         plan.steps[1]
     );
-    assert_eq!(
-        result.task.status,
-        TaskStatus::Incomplete,
-        "a blocked step is not finished work"
-    );
-    let report = engine
-        .session_store
-        .read_completion_report(&result.session.id, &result.task.id)
-        .unwrap()
-        .expect("the continued task settles through the gate");
-    assert!(
-        report
-            .reason_codes()
-            .contains(&CompletionReasonCode::BlockedPlanSteps),
-        "{report:?}"
-    );
+    assert!(matches!(
+        plan.steps[1].evidence.last(),
+        Some(Evidence::CommandExit {
+            exit_code: Some(0),
+            ..
+        })
+    ));
 }
 
 #[test]

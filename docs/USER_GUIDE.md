@@ -2114,7 +2114,13 @@ you it shows a question card, and it can ask to read a web page.
 
 #### Accepting a blocked step
 
-A blocked step clears by itself only when exactly the same command succeeds. That
+When a check blocks a step and the task changed files, Damaian runs it once more
+at the end of the turn. It
+asks first where it usually does. The step closes by itself when the check passes
+now, or when it failed the same way before the task: the report then names it as
+an older failure. A failure the task caused is repaired.
+
+Otherwise a blocked step clears only when exactly the same command succeeds. That
 does not help when the command itself was the mistake, such as a typing error or
 a tool you do not have. The card therefore names each blocked step with the
 command that failed, and **Accept as done** closes it on your word. The plan goes

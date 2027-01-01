@@ -587,6 +587,31 @@ clears at the next `complete_step`. Pinned by
 `a_blocked_step_names_the_command_that_blocks_it` (`tests/plan_turn.rs`) and by
 the status-rule tests in `tests/plan.rs`.
 
+### A check that failed before the task held its step for good
+
+Found while going through the open observations on 2027-01-01. The rule above
+looks at the exit code only. A check that already failed before the task cannot
+pass, so its step stayed blocked, and the user could not accept it either when it
+was the step's required check. Comparing with the code before the task happens in
+the verification, which did not run while a step was blocked. Now:
+
+- **At the end of the turn the engine runs the failed checks that block a step,**
+  once for the same files, under the ordinary command policy and only when the
+  task changed a file. That run compares a
+  failure with the code before the task, and repairs a new one as usual (specs
+  102 and 128).
+- **The step closes** when the check passes now, or failed the same way before
+  the task and the completion gate accepts that (spec 106 requirement 11). The
+  next step begins and the task goes on.
+- **Nothing is called passed.** The evidence is `failedBeforeTask`, which settles
+  that one command until it fails again and confirms nothing. A step with no
+  other evidence is unverified.
+- **A declined check or comparison changes nothing,** and is not asked for again
+  while the files stay the same. The step stays blocked.
+
+Pinned by the tests from `a_check_that_failed_before_the_task_does_not_hold_its_step`
+on in `tests/automatic_changes.rs`.
+
 ### An `edit_file` first change skipped the review
 
 Found while dogfooding on 2026-11-11 (v0.69.0): a turn proposed a nine-step

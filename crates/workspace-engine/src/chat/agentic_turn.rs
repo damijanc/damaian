@@ -2893,6 +2893,19 @@ impl ChatOrchestrator {
                                     needed_floor_checks.push(check);
                                 }
                             }
+                        } else {
+                            // A failed check that blocks a step is compared
+                            // with the files before the task: running it again
+                            // is all the model can do. The checks at the end
+                            // wait until the plan is done.
+                            let blocking = self.checks_that_block_a_step(
+                                st.repository_root,
+                                &st.session.id,
+                                &settled.task.id,
+                            )?;
+                            if !blocking.is_empty() {
+                                needed_floor_checks = blocking;
+                            }
                         }
                         if !needed_floor_checks.is_empty()
                             || (unchecked_changes

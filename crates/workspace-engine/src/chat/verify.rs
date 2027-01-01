@@ -444,12 +444,21 @@ impl ChatOrchestrator {
         // later step counts for it. It is rerun once, by the completion run
         // (spec 109 D4): mid-plan the gate leaves it to completion, so
         // rerunning it after every later patch would only repeat it.
-        let plan_reruns = if at_completion || !due.checks.is_empty() {
+        let mut plan_reruns = if at_completion || !due.checks.is_empty() {
             self.completion_gate(repository_root)
                 .plan_checks_needing_rerun(session_id, &task.id)?
         } else {
             Vec::new()
         };
+        // A check that blocks a step runs at the end of the turn and after its
+        // repair.
+        if !due.checks.is_empty() || follows_a_failure(&scoped_state) {
+            for check in self.checks_that_block_a_step(repository_root, session_id, &task.id)? {
+                if !plan_reruns.contains(&check) {
+                    plan_reruns.push(check);
+                }
+            }
+        }
         let selection = with_plan_checks(
             &self.validation_orchestrator,
             repository_root,
@@ -2597,6 +2606,7 @@ impl ChatOrchestrator {
                 outcome,
             },
         )?;
+        self.settle_blocked_steps(&session, &task, &file_hashes)?;
         let events = self
             .session_store
             .read_verification_events(&session.id, &[])?;

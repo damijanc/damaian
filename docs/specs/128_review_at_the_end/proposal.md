@@ -81,7 +81,8 @@ change. Afterwards the user sees all of it at once and can take it back.
 12. **After each change, only the build check** of the changed part, in the same turn, and only when
     it runs without asking. Its errors go to the model as information. They never end the task.
 13. **The other checks run once,** when the model says that the task is done, for all changed files.
-    A plan step's own check runs at its step, as today.
+    A plan step's own check runs at its step, as today. One that fails there and blocks its step
+    runs again at the end of the turn, to compare it with the files before the task (2027-01-01).
 14. **A failure is repaired as today,** within the same limit. A repair is written at once too, unless
     its scope is in doubt; then it asks.
 

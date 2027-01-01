@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use workspace_engine::hooks::{HookConfig, HookEvent, HookMode, HookSource};
-use workspace_engine::plan::Evidence;
+use workspace_engine::plan::{Evidence, StepStatus};
 use workspace_engine::recovery::classify_session;
 use workspace_engine::verification::{VerificationEvent, VerificationOutcome};
 use workspace_engine::{
@@ -792,7 +792,17 @@ struct Checked {
 
 impl Checked {
     fn new(name: &str, allowed: &[&str]) -> Self {
+        Self::with_files(name, allowed, &[])
+    }
+
+    /// The same, with `files` in the first commit.
+    fn with_files(name: &str, allowed: &[&str], files: &[(&str, &str)]) -> Self {
         let repo = temp_repo(name);
+        for (path, content) in files {
+            let path = repo.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
         fs::write(
             repo.join("Cargo.toml"),
             "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
@@ -1091,6 +1101,185 @@ fn the_check_of_a_step_counts_at_the_end() {
 
     assert_eq!(project.commands(), [BUILD, "cargo test"]);
     assert_eq!(result.task.status, TaskStatus::Complete);
+}
+
+/// A plan whose second step has to run the tests, approved and carried out
+/// until the model answers after the tests failed. `then` is what the model
+/// does in the turns that follow.
+fn tests_of_a_step_fail(
+    project: &Checked,
+    written: &str,
+    then: Vec<Vec<ToolCall>>,
+) -> (ChatTurnResult, MockModelAdapter) {
+    let mut adapter = scripted(vec![
+        vec![call(
+            "propose_plan",
+            serde_json::json!({"steps": [
+                {"title": "Write it"},
+                {"title": "Test it", "check": {"command": "cargo test", "workingDirectory": "",
+                    "purpose": "tests the change", "required": true}},
+                {"title": "Describe it"},
+            ]}),
+        )],
+        vec![patch(&[("src/one.rs", written)])],
+    ]);
+    let paused = ask(&project.engine, &project.repo, &mut adapter);
+    let plan = paused.plan_proposal.expect("the plan waits for approval");
+    let done = || vec![call("complete_step", serde_json::json!({}))];
+    let mut rounds = vec![
+        vec![patch(&[("src/one.rs", written)])],
+        done(),
+        vec![call(
+            "run_command",
+            serde_json::json!({"command": "cargo test", "reason": "Run the step's check"}),
+        )],
+        done(),
+        vec![],
+        // The answer to the reminder that steps are open.
+        vec![],
+    ];
+    rounds.extend(then);
+    let mut adapter = scripted(rounds);
+    let result = with_sink(&CancelToken::new(), |sink| {
+        project.engine.chat_orchestrator.resume_after_plan_decision(
+            &plan.id,
+            true,
+            None,
+            "tester",
+            &mut adapter,
+            sink,
+        )
+    })
+    .expect("the resumed turn should run");
+    (result, adapter)
+}
+
+fn steps(project: &Checked, result: &ChatTurnResult) -> Vec<StepStatus> {
+    let plan = project
+        .engine
+        .session_store
+        .read_task_plan(&result.session.id, &result.task.id)
+        .unwrap()
+        .expect("the plan");
+    plan.steps
+        .iter()
+        .filter(|step| !step.id.starts_with("verify_"))
+        .map(|step| step.status)
+        .collect()
+}
+
+/// The step's own check failed before the task too. Nothing the model does can
+/// make it pass, and the user could not accept the step either, so the task
+/// stopped there for good.
+#[test]
+fn a_check_that_failed_before_the_task_does_not_hold_its_step() {
+    let project = Checked::with_files(
+        "failed-before",
+        &[BUILD, "cargo test"],
+        &[("src/old.rs", "fn old() { BROKEN }\n")],
+    );
+
+    let (result, _) = tests_of_a_step_fail(
+        &project,
+        "fn one() {}\n",
+        vec![vec![call("complete_step", serde_json::json!({}))]],
+    );
+
+    assert_eq!(
+        steps(&project, &result),
+        [StepStatus::Completed; 3],
+        "{}",
+        result.response
+    );
+    assert_eq!(result.task.status, TaskStatus::Complete);
+    assert_eq!(read(&project.repo, "src/old.rs"), "fn old() { BROKEN }\n");
+    let report = project
+        .engine
+        .session_store
+        .read_completion_report(&result.session.id, &result.task.id)
+        .unwrap()
+        .expect("the settled report");
+    assert_eq!(report.accepted_failures.len(), 1, "{report:?}");
+}
+
+/// The default: tests ask first. Approving the comparison lets the plan go on,
+/// and a user who declines the check is not asked for it again.
+#[test]
+fn a_check_that_asks_is_compared_after_an_approval_and_never_asked_twice() {
+    for approves in [true, false] {
+        let project = Checked::with_files(
+            "asks-to-compare",
+            &[BUILD],
+            &[("src/old.rs", "fn old() { BROKEN }\n")],
+        );
+        let (paused, mut adapter) = tests_of_a_step_fail(
+            &project,
+            "fn one() {}\n",
+            vec![vec![call("complete_step", serde_json::json!({}))]],
+        );
+        let command = paused.command_proposal.expect("the model's own run asks");
+        let mut result = with_sink(&CancelToken::new(), |sink| {
+            project
+                .engine
+                .chat_orchestrator
+                .resume_after_command_decision(&command.id, true, "tester", &mut adapter, sink)
+        })
+        .unwrap();
+        let mut cards = 0;
+        while let Some(batch) = &result.check_batch {
+            cards += 1;
+            assert!(cards < 6, "the same card again and again");
+            let decisions: Vec<(String, bool)> = batch
+                .checks
+                .iter()
+                .map(|check| (check.id.clone(), approves))
+                .collect();
+            let id = batch.id.clone();
+            result = with_sink(&CancelToken::new(), |sink| {
+                project
+                    .engine
+                    .chat_orchestrator
+                    .resume_after_check_decision(&id, &decisions, "tester", &mut adapter, sink)
+            })
+            .unwrap();
+        }
+
+        if approves {
+            assert_eq!(steps(&project, &result), [StepStatus::Completed; 3]);
+            assert_eq!(result.task.status, TaskStatus::Complete);
+        } else {
+            assert_eq!(cards, 1);
+            assert_eq!(steps(&project, &result)[1], StepStatus::Blocked);
+            assert_eq!(result.task.status, TaskStatus::Incomplete);
+        }
+    }
+}
+
+/// The same place with a failure of the task's own: it is repaired.
+#[test]
+fn a_check_that_the_task_broke_is_repaired_and_its_step_closes() {
+    let project = Checked::new("broke-it", &[BUILD, "cargo test"]);
+
+    let (result, _) = tests_of_a_step_fail(
+        &project,
+        "fn one() { BROKEN }\n",
+        vec![
+            vec![patch(&[("src/one.rs", "fn one() {}\n")])],
+            vec![],
+            vec![],
+            vec![call("complete_step", serde_json::json!({}))],
+        ],
+    );
+
+    assert_eq!(read(&project.repo, "src/one.rs"), "fn one() {}\n");
+    assert_eq!(
+        steps(&project, &result),
+        [StepStatus::Completed; 3],
+        "{}",
+        result.response
+    );
+    assert_eq!(result.task.status, TaskStatus::Complete);
+    assert!(project.attempts(&result).contains(&1), "a repair");
 }
 
 #[test]

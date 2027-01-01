@@ -145,6 +145,14 @@ pub enum Evidence {
     /// settles the failures recorded before it and none after it, and the step
     /// is reported as accepted, never as confirmed.
     AcceptedByUser {},
+    /// A check of this step fails, but it failed the same way before the task:
+    /// the engine ran it on both states and compared them.
+    ///
+    /// It settles that command's failures recorded before it and none after it.
+    /// It confirms nothing, and the completion gate judges a required check by
+    /// the comparison itself, not by this.
+    #[serde(rename_all = "camelCase")]
+    FailedBeforeTask { command_hash: String },
     /// The findings a check produced (spec 22): ids into the session log,
     /// and how many were `Error` at the time. Recorded beside the
     /// `CommandExit` it explains. It never decides the step's status, because
@@ -323,7 +331,9 @@ pub enum TaskPhase {
 /// the one that failed, so it clears nothing.
 ///
 /// The user can also settle a failure by accepting the step
-/// ([`Evidence::AcceptedByUser`]); what fails after that blocks again.
+/// ([`Evidence::AcceptedByUser`]); what fails after that blocks again. So can
+/// the engine, when the check failed the same way before the task
+/// ([`Evidence::FailedBeforeTask`]).
 pub fn status_from_evidence(evidence: &[Evidence], check: Option<&PlannedCheck>) -> StepStatus {
     if blocking_evidence(evidence, check).is_empty() {
         StepStatus::Completed
@@ -376,11 +386,11 @@ fn is_check(evidence: &Evidence, check: Option<&PlannedCheck>) -> bool {
 fn confirms(evidence: &Evidence) -> bool {
     match evidence {
         Evidence::CommandExit {
-            purpose: CommandPurpose::Other,
+            purpose: CommandPurpose::Other | CommandPurpose::Check,
             exit_code,
             ..
         } => *exit_code == Some(0),
-        Evidence::Findings { .. } => false,
+        Evidence::Findings { .. } | Evidence::FailedBeforeTask { .. } => false,
         Evidence::CommandExit { .. }
         | Evidence::CommandDeclined { .. }
         | Evidence::PatchApplied { .. }
@@ -401,11 +411,15 @@ fn standing_failures(evidence: &[Evidence]) -> Vec<&Evidence> {
         Evidence::CommandExit {
             command_hash: Some(hash),
             ..
-        } => evidence[index + 1..].iter().any(|later| {
-            matches!(
-                later,
-                Evidence::CommandExit { command_hash: Some(later_hash), .. } if later_hash == hash
-            )
+        } => evidence[index + 1..].iter().any(|later| match later {
+            Evidence::CommandExit {
+                command_hash: Some(later),
+                ..
+            }
+            | Evidence::FailedBeforeTask {
+                command_hash: later,
+            } => later == hash,
+            _ => false,
         }),
         _ => false,
     };
@@ -437,6 +451,7 @@ fn standing_failures(evidence: &[Evidence]) -> Vec<&Evidence> {
         | Evidence::FileRead { .. }
         | Evidence::Findings { .. }
         | Evidence::CommandDeclined { .. }
+        | Evidence::FailedBeforeTask { .. }
         | Evidence::AcceptedByUser {} => false,
     };
     evidence
@@ -574,6 +589,7 @@ impl TaskPlan {
                 Evidence::CommandExit { .. }
                 | Evidence::CommandDeclined { .. }
                 | Evidence::Findings { .. }
+                | Evidence::FailedBeforeTask { .. }
                 | Evidence::AcceptedByUser {},
             ) => TaskPhase::Validating,
             Some(Evidence::PatchApplied { .. }) => TaskPhase::Editing,

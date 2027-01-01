@@ -15735,6 +15735,9 @@ function describeEvidence(entry) {
   if (entry.kind === "acceptedByUser") {
     return "you accepted the step as done";
   }
+  if (entry.kind === "failedBeforeTask") {
+    return "its check failed the same way before this task";
+  }
   if (entry.kind === "fileRead") {
     return `${entry.path} was read`;
   }

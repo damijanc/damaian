@@ -1636,7 +1636,9 @@ shows `"status":"completed"` with a failing `check` exit in its evidence is one
 that was rerun and passed, unless its evidence also holds
 `{"kind":"acceptedByUser"}`: then you accepted the step as done on the Task
 outcome card, which settles the failures before it and none after it. The audit
-log has the click as `plan_step_accepted`. Until
+log has the click as `plan_step_accepted`. `{"kind":"failedBeforeTask"}` means
+that the check with this `commandHash` failed the same way before the task, so it
+does not hold the step; it is not counted as passed. Until
 2026-12-31 a failed `other` command blocked a step as well; a step recorded that
 way clears when the assistant next closes it. Evidence written
 before 2026-10-29 has no `commandHash`, and each of its exits still counts on
