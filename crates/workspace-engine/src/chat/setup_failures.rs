@@ -16,7 +16,7 @@ use crate::verification::{CheckBaseline, VerificationDue, VerificationState};
 
 const PREPARE_PAUSED_RESPONSE: &str = "The checks could not do their work yet. Approve what they may need first, or decline to go on without them.";
 const PREPARE_CARD_TITLE: &str = "The checks may need something first";
-const PREPARE_CARD_NOTE: &str = "A check did not get through, and that need not be the change: its dependencies may be missing or its containers stopped. Damaian runs what you approve here and then the check again. Declining goes on without the check.";
+const PREPARE_CARD_NOTE: &str = "A check did not get through, and that need not be the change: its dependencies may be missing or its containers stopped. Damaian runs what you approve here and then the check again. Declining goes on without that: a check that could not run is left out, and one that failed counts as failed.";
 const RUN_AGAIN_PAUSED_RESPONSE: &str =
     "A check failed. Running it again shows whether it fails every time.";
 const RUN_AGAIN_CARD_TITLE: &str = "Run the failed checks again?";
@@ -638,7 +638,27 @@ impl ChatOrchestrator {
                         ..shown.clone()
                     },
                 },
-                // Declining goes on without the check (requirement 15).
+                // A check that ran and failed has an answer already. Only what
+                // might have helped was declined, so its run stands and is
+                // handled as a failure (requirement 15). Nothing asks for a
+                // second run that the user declined here.
+                (FailureStage::Prepare, Some(shown)) if has_run(&state, &one.check, shown) => {
+                    let is_declined = decided == Some(false);
+                    VerificationEvent::SetupRun {
+                        task_id: task.id.clone(),
+                        run: SetupRun {
+                            files: if is_declined {
+                                Vec::new()
+                            } else {
+                                shown.files.clone()
+                            },
+                            prepared: true,
+                            ran_again: shown.ran_again || is_declined,
+                            ..shown.clone()
+                        },
+                    }
+                }
+                // One that could not run goes on without an answer.
                 _ => {
                     let step_id = verify_step_of(plan, &one.check);
                     self.close_verification_step(task, plan, &step_id, StepStatus::Skipped)?;
@@ -902,6 +922,17 @@ struct UndecidedVerification {
     report: VerificationReport,
     changed: Vec<String>,
     file_hashes: BTreeMap<String, String>,
+}
+
+/// Whether the latest run of `check` really checked something, unlike one that
+/// found its tool or its container missing.
+fn has_run(state: &VerificationState, check: &CheckId, shown: &SetupRun) -> bool {
+    shown.trouble.is_none()
+        && state
+            .checks
+            .get(check)
+            .and_then(|run| run.outcome.termination())
+            .is_some_and(|ending| matches!(ending, CheckTermination::Exited { .. }))
 }
 
 /// The plan step the verification added for `check`, or no id.

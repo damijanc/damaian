@@ -589,6 +589,41 @@ fn declining_what_is_offered_goes_on_without_the_check_and_is_not_asked_twice() 
     says_no_failure(&result);
 }
 
+/// The check ran and failed. Declining the install that might have helped is no
+/// answer to that, but it replaced the run: "No check ran", and the task ended
+/// complete (found in trials on 2027-01-01).
+#[test]
+fn declining_an_install_keeps_the_failure_of_a_check_that_ran() {
+    const INSTALL: &str = "echo installed";
+    for (name, declines_the_check_too) in [("install", false), ("both", true)] {
+        let project = Project::repository(
+            name,
+            &[("composer.json", "{}"), ("src/Invoice.php", "<?php 1;")],
+        );
+        project.save(
+            "",
+            vec![install(INSTALL), lint("! grep -n BROKEN src/Invoice.php")],
+        );
+        let session = project.edit("src/Invoice.php", "<?php BROKEN;");
+        let mut result = project.verify(&session);
+        while let Some(batch) = &result.check_batch {
+            let offers_install = batch.checks.iter().any(|check| check.command == INSTALL);
+            result = project.answer(result, |command| {
+                command != INSTALL && !(offers_install && declines_the_check_too)
+            });
+        }
+
+        assert_eq!(project.prepared().len(), 1, "{:?}", project.cards.borrow());
+        // The failure is the change's own, so it is repaired like any other.
+        assert!(
+            result.patch_proposal.is_some(),
+            "{name}: {}",
+            result.response
+        );
+        assert_eq!(*project.asked.borrow(), 1, "{name}");
+    }
+}
+
 /// Fails on its first run and passes after that.
 const ONCE: &str = "[ -f \"$STATE/ran\" ] || { touch \"$STATE/ran\"; echo 'timing'; exit 1; }";
 

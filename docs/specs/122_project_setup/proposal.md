@@ -239,7 +239,10 @@ wrong, so its source and the proof that it ran matter most to them.
     one directory of this project on this Mac, and starts again when the command
     changes. For a setup that is not saved, it lasts for the session. Install
     and Start are ordinary command approvals. Declining them continues the task
-    without that check, as declining the check itself does. When an approved
+    without a check that could not run, as declining the check itself does. A
+    check that ran and failed keeps its failure (corrected 2027-01-01): declining
+    used to replace it, so the report said "No check ran" and the task ended
+    complete. When an approved
     Install fails, the checks that waited for it do not run and are reported as
     "could not run": a half-installed tool can end well without checking
     anything (found on a real PHP project, 2026-12-29).
