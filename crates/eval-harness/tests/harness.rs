@@ -2100,7 +2100,9 @@ fn profile_mode_keeps_declared_native_tools_and_records_the_warning() {
     let text = report::to_text(&built);
     let header = text.lines().take(4).collect::<Vec<_>>().join("\n");
     assert!(
-        header.contains("capabilities: mode=profile probeVersion=1 effort=omitted warnings="),
+        header.contains(&format!(
+            "capabilities: mode=profile probeVersion={PROBE_VERSION} effort=omitted warnings="
+        )),
         "the report header must name the capability set:\n{header}"
     );
     assert!(
