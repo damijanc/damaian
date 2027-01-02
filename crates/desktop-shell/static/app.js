@@ -73,6 +73,8 @@ let terminalOpen = false;
 let term = null;
 let termFit = null;
 let termId = "";
+// The project the open terminal was started for.
+let termRepo = "";
 let termSessionSeq = 0;
 // The start of a shell that has no id yet.
 let termStarting = null;
@@ -5979,7 +5981,10 @@ function applyRepositoryState(value, persist = true) {
   }
   // Switching repositories restarts the shell in the new working folder. A
   // command in it goes on (spec 123): the next Play changes the folder itself.
-  if (!terminalBusy && !commandStarting) {
+  // Another session of the same project keeps the terminal, and with it the
+  // commands the user can ask about (spec 126).
+  const sameProject = Boolean(termId) && termRepo === projectPath;
+  if (!sameProject && !terminalBusy && !commandStarting) {
     if (terminalOpen) {
       void restartTerminal().catch((error) => toast(error.message));
     } else {
@@ -6619,10 +6624,11 @@ async function startTerminalSession({ reattach = false } = {}) {
     }
   };
 
+  const openedFor = repo();
   const payload = reattach
     ? await invoke("terminal_reattach", { onOutput: channel })
     : await invoke("terminal_open", {
-        repo: repo(),
+        repo: openedFor,
         cols: term.cols || 80,
         rows: term.rows || 24,
         onOutput: channel,
@@ -6634,6 +6640,7 @@ async function startTerminalSession({ reattach = false } = {}) {
     return;
   }
   termId = payload.id;
+  termRepo = reattach ? normalizeProjectPath(payload.cwd || "") : openedFor;
   // A message about it can overtake this answer, and is newer.
   if (reattach && !toldBusy) setTerminalBusy(payload.busy);
   $("terminal-cwd").textContent = payload.cwd || "";
@@ -11089,6 +11096,7 @@ function liveTurnDurationMs(payload, indicator) {
   const paused =
     payload.commandProposal ||
     payload.fetchProposal ||
+    payload.terminalReadProposal ||
     payload.planProposal ||
     payload.questionProposal;
   return paused ? null : Date.now() - indicator.startedAt;
@@ -12152,6 +12160,7 @@ function createReattachedApprovalCard(approval) {
     round_budget: "A turn is waiting for your decision",
     context_review: "A turn is waiting for you to review its context",
     fetch: "A page read is waiting for your approval",
+    terminal_read: "A terminal read is waiting for your approval",
     pull_request: "A proposed pull request is waiting for your review",
     checks: "Checks are waiting for your approval",
   };
@@ -12189,6 +12198,11 @@ function createReattachedApprovalCard(approval) {
     fetch:
       "This turn was paused before it requested a page, and it was saved while you decided. " +
       "Allowing continues that turn and makes the request; Don't fetch sends nothing.",
+    // Spec 126 D10: the paused turn is saved on disk, so allowing continues
+    // it and reads the commands the card names; declining sends nothing.
+    terminal_read:
+      "This turn was paused before it read your terminal, and it was saved while you decided. " +
+      "Allowing reads the commands shown; Don't read sends nothing.",
     // Spec 37 D15: the proposal's turn had already ended; nothing was pushed
     // or published by it.
     pull_request:
@@ -12233,6 +12247,11 @@ function createReattachedApprovalCard(approval) {
     // Spec 51: the paused turn carries the verbatim URL, so the live dialog is
     // rebuilt and answers through the same fetch-decision route.
     wrapper.append(createFetchApproval(approval.payload, repo(), approval.sessionId));
+  } else if (approval.kind === "terminal_read") {
+    // Spec 126: the paused turn names only the commands' start times, so the
+    // shell rebuilds the names from its own terminal; the same one-read card
+    // answers through the terminal-read routes.
+    wrapper.append(createTerminalReadCard(approval.payload, repo(), approval.sessionId));
   } else if (approval.kind === "pull_request") {
     wrapper.append(
       createPullRequestProposalCard(approval.payload, repo(), {
@@ -18041,6 +18060,100 @@ function createQuestionCard(question, questionRepo, { answered = null, onAnswer 
   return wrapper;
 }
 
+// The answer of a card that resumes its paused turn through a stream and
+// offers no always option: the fetch approval and the terminal-read card
+// settle the same way (observation 21).
+async function resumeApprovalCard({
+  proposalRepo,
+  stream,
+  data,
+  initialStatus,
+  settledText,
+  failureText,
+  status,
+  setDisabled,
+}) {
+  if (sessionSubmitting()) {
+    toast("A turn is already running");
+    return;
+  }
+  setDisabled(true);
+  closeApprovalMenu();
+  status.hidden = false;
+  status.textContent = initialStatus;
+
+  const assistantMessage = appendChatMessage("assistant", "");
+  const indicator = startTurnIndicator(assistantMessage);
+  let assistantText = "";
+  let streamError = null;
+  const turn = beginWindowTurn();
+  turn.action = indicator.action;
+  setComposerBusy();
+  try {
+    await stream(data, {
+      phase(payload) {
+        indicator.phase(payload);
+      },
+      plan(planPayload) {
+        renderPlanPanel(assistantMessage, planPayload);
+      },
+      webDiagnostic(record) {
+        sessionHasRecordedDiagnostics = true;
+        renderWebDiagnosticCard(assistantMessage, record);
+      },
+      token(token) {
+        assistantText += token;
+        updateChatMessage(assistantMessage, assistantText);
+        indicator.streaming();
+      },
+      async done(payload) {
+        if (payload.response && payload.response !== assistantText) {
+          assistantText = payload.response;
+          updateChatMessage(assistantMessage, assistantText);
+        }
+        await finishResumedAnswer(assistantMessage, payload, proposalRepo, assistantText);
+        // The answer's Thinking row, live (spec 116 req. 5).
+        prependThinkingRow(assistantMessage.body, payload.thinking);
+        appendProposals(assistantMessage, payload, proposalRepo);
+        followTurnSession(indicator?.action, payload.sessionId);
+        if (payload.taskId) assistantMessage.message.dataset.taskId = payload.taskId;
+        appendContextDisclosure(assistantMessage.body, payload.contextFiles || []);
+        appendTurnNotes(assistantMessage.body, payload.turnNotes);
+        markMessageUsage(assistantMessage, payload.usage, null);
+        indicator.finish(payload.turnPresentation?.indicatorState || "pending");
+        markMessageTurnStop(assistantMessage, payload);
+      },
+      error(payload) {
+        streamError = resumeFailure(payload, failureText);
+      },
+    });
+  } catch (error) {
+    streamError = error;
+  } finally {
+    indicator.finish("failed");
+    turn.end();
+    setComposerBusy();
+  }
+  if (streamError) {
+    renderChatMessageError(assistantMessage, streamError);
+    if (streamError.decisionSpent) {
+      // Decided before the turn failed: the card stays decided
+      // (observation 21).
+      status.textContent = spentDecisionText(`${settledText}.`, streamError);
+      return;
+    }
+    // The engine puts the pause back on a refusal, so a second attempt is
+    // still the same decision rather than a new one.
+    status.textContent = streamError.message;
+    setDisabled(false);
+    return;
+  }
+  status.textContent = settledText;
+  await loadSessions(currentSessionId, false);
+  await refreshFindings();
+  void refreshRepoBar();
+}
+
 // Spec 51 §5.3: the first fetch of a host asks before anything leaves the
 // machine. The host is the headline and the URL is shown exactly as the model
 // wrote it — wrapped, never shortened — because a user approving a request has
@@ -18146,94 +18259,120 @@ function createFetchApproval(proposal, proposalRepo, sessionId = currentSessionI
   once.addEventListener("click", () => void decide("once", "Allowed once"));
   deny.addEventListener("click", () => void decide("deny", "Not fetched"));
 
-  async function decide(decision, settledText) {
-    if (sessionSubmitting()) {
-      toast("A turn is already running");
-      return;
-    }
-    setDisabled(true);
-    closeApprovalMenu();
-    status.hidden = false;
-    status.textContent = decision === "deny" ? "Refusing…" : "Reading…";
+  function decide(decision, settledText) {
+    return resumeApprovalCard({
+      proposalRepo,
+      stream: streamResumeFetchRequest,
+      data: {
+        repo: proposalRepo,
+        proposal_id: proposal.proposalId,
+        decision,
+        session_id: sessionId || "",
+      },
+      initialStatus: decision === "deny" ? "Refusing…" : "Reading…",
+      settledText,
+      failureText: "The fetch decision failed",
+      status,
+      setDisabled,
+    });
+  }
 
-    const assistantMessage = appendChatMessage("assistant", "");
-    const indicator = startTurnIndicator(assistantMessage);
-    let assistantText = "";
-    let streamError = null;
-    const turn = beginWindowTurn();
-    turn.action = indicator.action;
-    setComposerBusy();
-    try {
-      await streamResumeFetchRequest(
-        {
-          repo: proposalRepo,
-          proposal_id: proposal.proposalId,
-          decision,
-          session_id: sessionId || "",
-        },
-        {
-          phase(payload) {
-            indicator.phase(payload);
-          },
-          plan(planPayload) {
-            renderPlanPanel(assistantMessage, planPayload);
-          },
-          webDiagnostic(record) {
-            sessionHasRecordedDiagnostics = true;
-            renderWebDiagnosticCard(assistantMessage, record);
-          },
-          token(token) {
-            assistantText += token;
-            updateChatMessage(assistantMessage, assistantText);
-            indicator.streaming();
-          },
-          async done(payload) {
-            if (payload.response && payload.response !== assistantText) {
-              assistantText = payload.response;
-              updateChatMessage(assistantMessage, assistantText);
-            }
-            await finishResumedAnswer(assistantMessage, payload, proposalRepo, assistantText);
-            // The answer's Thinking row, live (spec 116 req. 5).
-            prependThinkingRow(assistantMessage.body, payload.thinking);
-            appendProposals(assistantMessage, payload, proposalRepo);
-            followTurnSession(indicator?.action, payload.sessionId);
-            if (payload.taskId) assistantMessage.message.dataset.taskId = payload.taskId;
-            appendContextDisclosure(assistantMessage.body, payload.contextFiles || []);
-            appendTurnNotes(assistantMessage.body, payload.turnNotes);
-            markMessageUsage(assistantMessage, payload.usage, null);
-            indicator.finish(payload.turnPresentation?.indicatorState || "pending");
-            markMessageTurnStop(assistantMessage, payload);
-          },
-          error(payload) {
-            streamError = resumeFailure(payload, "The fetch decision failed");
-          },
-        },
-      );
-    } catch (error) {
-      streamError = error;
-    } finally {
-      indicator.finish("failed");
-      turn.end();
-      setComposerBusy();
+  return wrapper;
+}
+
+// Spec 126 D10: reading a command the user typed or pasted into the terminal
+// happens only when they asked, or with this card when the message did not
+// say so. One read only — there is no always option and no overflow, because
+// "always" would let a page or a file send Damaian to the terminal unseen.
+// Every command is shown in full, wrapped, with its folder below it; the card
+// never carries the output because nothing has been read yet.
+function createTerminalReadCard(proposal, proposalRepo, sessionId = currentSessionId) {
+  const gone = proposal.gone === true;
+  const commands = gone || !Array.isArray(proposal.commands) ? [] : proposal.commands;
+  const wrapper = document.createElement("section");
+  wrapper.className = "fetch-approval terminal-read-approval";
+  wrapper.dataset.terminalReadProposalId = proposal.proposalId || "";
+
+  const eyebrow = document.createElement("p");
+  eyebrow.className = "fetch-approval-eyebrow";
+  eyebrow.textContent = "Read your terminal";
+
+  const lead = document.createElement("p");
+  lead.className = "fetch-approval-lead";
+  if (gone) {
+    lead.textContent = "The command is no longer in the terminal, so it cannot be read.";
+  } else {
+    const what = commands.length === 1 ? "this command" : "these commands";
+    lead.textContent = `Damaian wants to read the result and the output of ${what}. Nothing has been read yet.`;
+  }
+
+  wrapper.append(eyebrow, lead);
+
+  for (const command of commands) {
+    const entry = document.createElement("div");
+    entry.className = "terminal-read-entry";
+    const text = document.createElement("code");
+    text.className = "terminal-read-command-text";
+    text.textContent = command.command || "";
+    entry.append(text);
+    if (command.folder) {
+      const folder = document.createElement("p");
+      folder.className = "terminal-read-command-folder";
+      folder.textContent = command.folder;
+      entry.append(folder);
     }
-    if (streamError) {
-      renderChatMessageError(assistantMessage, streamError);
-      if (streamError.decisionSpent) {
-        // Decided before the turn failed: the card stays decided
-        // (observation 21).
-        status.textContent = spentDecisionText(`${settledText}.`, streamError);
-        return;
-      }
-      // The engine puts the pause back on a refusal, so a second attempt is
-      // still the same decision rather than a new one.
-      status.textContent = streamError.message;
-      setDisabled(false);
-      return;
+    if (command.truncated) {
+      const cut = document.createElement("p");
+      cut.className = "terminal-read-command-cut";
+      cut.textContent = "The command was cut";
+      entry.append(cut);
     }
-    status.textContent = settledText;
-    await loadSessions(currentSessionId, false);
-    await refreshFindings();
-    void refreshRepoBar();
+    wrapper.append(entry);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "command-approval-actions";
+  const allow = document.createElement("button");
+  allow.type = "button";
+  allow.className = "btn-sm btn-primary";
+  allow.textContent = "Allow once";
+  const decline = document.createElement("button");
+  decline.type = "button";
+  decline.className = "btn-sm btn-quiet";
+  decline.textContent = gone ? "Go on without it" : "Don't read";
+  const controls = gone ? [decline] : [allow, decline];
+  actions.append(...controls);
+
+  const status = document.createElement("p");
+  status.className = "fetch-approval-status";
+  status.hidden = true;
+  wrapper.append(actions, status);
+
+  const setDisabled = (disabled) => {
+    controls.forEach((control) => {
+      control.disabled = disabled;
+    });
+  };
+
+  if (!gone) allow.addEventListener("click", () => void decide("allow", "Allowed once"));
+  decline.addEventListener("click", () => void decide("decline", "Not read"));
+
+  function decide(decision, settledText) {
+    return resumeApprovalCard({
+      proposalRepo,
+      stream: streamResumeTerminalReadRequest,
+      data: {
+        repo: proposalRepo,
+        proposal_id: proposal.proposalId,
+        decision,
+        session_id: sessionId || "",
+      },
+      initialStatus: decision === "decline" ? "Refusing…" : "Reading…",
+      settledText,
+      failureText: "The terminal-read decision failed",
+      status,
+      setDisabled,
+    });
   }
 
   return wrapper;
@@ -19230,6 +19369,9 @@ function appendProposals(message, payload, repo) {
   if (payload.fetchProposal) {
     place("fetchProposal", createFetchApproval(payload.fetchProposal, repo));
   }
+  if (payload.terminalReadProposal) {
+    place("terminalReadProposal", createTerminalReadCard(payload.terminalReadProposal, repo));
+  }
   if (payload.pullRequestProposal) {
     place("pullRequestProposal", createPullRequestProposalCard(payload.pullRequestProposal, repo));
   }
@@ -19270,6 +19412,7 @@ const PENDING_DECISION_FIELDS = {
   fallback: "fallbackProposal",
   context_review: "contextReview",
   fetch: "fetchProposal",
+  terminal_read: "terminalReadProposal",
   pull_request: "pullRequestProposal",
 };
 
@@ -19611,6 +19754,7 @@ const COMPOSER_LOCK_PLACEHOLDERS = {
   patch: "Apply or reject the patch first",
   checks: "Decide the checks first",
   fetch: "Allow or decline the fetch first",
+  terminal_read: "Allow or decline the terminal read first",
   round_budget: "Answer the round budget first",
   fallback: "Answer the provider fallback first",
   context_review: "Send or decline the context first",
@@ -21651,6 +21795,95 @@ function insertLiveMemoryLine(event, sessionId) {
   }
   const answer = [...log.querySelectorAll(":scope > .message.assistant:not(.status)")].at(-1);
   placeMemoryLine(createMemoryLine(event, sessionId).element, event.kind, answer);
+  log.scrollTop = log.scrollHeight;
+}
+
+// What Damaian read from the user's terminal (spec 126 requirement 10). The
+// event carries the command already redacted and folded to one line, and
+// never the output, so nothing here can put output in the DOM.
+const TERMINAL_READ_RESULT_NOTES = {
+  passed: "",
+  failed: " · failed",
+  running: " · still running",
+  ended: " · ended, result unknown",
+  full_screen: " · full-screen program, nothing to read",
+};
+
+// A folder inside the session's project reads as the project folder's name
+// with the rest of the path (`shop/backend`); outside it, the full path.
+function terminalReadFolderLabel(folder, projectRepo) {
+  if (!folder) return "";
+  const relative = repositoryRelative(projectRepo, folder);
+  if (relative) return `${fileBaseName(projectRepo)}/${relative}`;
+  if (normalizeProjectPath(projectRepo) === normalizeProjectPath(folder)) {
+    return fileBaseName(folder);
+  }
+  return folder;
+}
+
+function hasTerminalRead(readId) {
+  return [...$("chat-log").querySelectorAll(".terminal-read-line")].some(
+    (element) => element.dataset.readId === String(readId || ""),
+  );
+}
+
+function createTerminalReadLine(event, sessionId) {
+  const element = document.createElement("div");
+  element.className = "terminal-read-line";
+  element.dataset.readId = event.readId || "";
+  element.dataset.taskId = event.taskId || "";
+  const projectRepo = patchRepoFor(sessionId) || repo();
+  for (const command of event.commands || []) {
+    const row = document.createElement("p");
+    row.className = "terminal-read-row";
+    const prefix = document.createElement("span");
+    prefix.className = "terminal-read-prefix";
+    prefix.textContent = "Read from your terminal: ";
+    const text = document.createElement("code");
+    text.className = "terminal-read-command";
+    text.textContent = command.command || "";
+    text.title = command.command || "";
+    row.append(prefix, text);
+    const folder = terminalReadFolderLabel(command.folder, projectRepo);
+    if (folder) {
+      const where = document.createElement("span");
+      where.className = "terminal-read-folder";
+      where.textContent = ` · in ${folder}`;
+      row.append(where);
+    }
+    const result = TERMINAL_READ_RESULT_NOTES[command.result] || "";
+    if (result) {
+      const outcome = document.createElement("span");
+      outcome.className = "terminal-read-result";
+      outcome.textContent = result;
+      row.append(outcome);
+    }
+    element.append(row);
+  }
+  return element;
+}
+
+// The read stands before the answer of its turn, like a memory line that was
+// used. A read is known by `readId`, so a reload never draws it twice.
+function renderTerminalReads(events, sessionId) {
+  const log = $("chat-log");
+  const answers = [...log.querySelectorAll(".message.assistant")];
+  for (const event of events || []) {
+    if (hasTerminalRead(event.readId)) continue;
+    const answer = answers.findLast((entry) => entry.dataset.taskId === event.taskId);
+    const line = createTerminalReadLine(event, sessionId);
+    if (answer) answer.before(line);
+    else log.append(line);
+  }
+}
+
+function insertLiveTerminalRead(event, sessionId) {
+  if (hasTerminalRead(event.readId)) return;
+  const log = $("chat-log");
+  const answer = [...log.querySelectorAll(":scope > .message.assistant:not(.status)")].at(-1);
+  const line = createTerminalReadLine(event, sessionId);
+  if (answer) answer.before(line);
+  else log.append(line);
   log.scrollTop = log.scrollHeight;
 }
 
@@ -24606,6 +24839,7 @@ async function loadSession(sessionId) {
   renderPatchLines(openSessionPatches, patchRepoFor(currentSessionId));
   renderMemoryLines(payload.codeNotes, currentSessionId);
   renderMemoryLines(payload.workingMemories, currentSessionId);
+  renderTerminalReads(payload.terminalReads, currentSessionId);
   // Spec 100: a completed worker's durable result follows the conversation it
   // belongs to, with its own explicit continuation.
   renderWorkerResultCards(payload.workerReturns);
@@ -24712,6 +24946,16 @@ async function streamResumeFetchRequest(data, handlers) {
   return resumeDecision(
     "/api/resume-fetch-stream",
     "/api/fetch-decision",
+    withChatModel(data),
+    handlers,
+  );
+}
+
+// A terminal-read decision resumes the paused turn like a fetch decision.
+async function streamResumeTerminalReadRequest(data, handlers) {
+  return resumeDecision(
+    "/api/resume-terminal-read-stream",
+    "/api/terminal-read-decision",
     withChatModel(data),
     handlers,
   );
@@ -25093,6 +25337,9 @@ async function processSseEvent(raw, handlers, turn = null) {
   }
   if (event === "working_memory" && turn?.sessionId && turn.sessionId === currentSessionId) {
     insertLiveMemoryLine(payload, turn.sessionId);
+  }
+  if (event === "terminal_read" && turn?.sessionId && turn.sessionId === currentSessionId) {
+    insertLiveTerminalRead(payload, turn.sessionId);
   }
   if (event === "notes_returned" && turn) turn.returned = payload.notes || [];
   if (event === "done" && turn) turn.outcome = payload.cancelled ? "stopped" : "completed";

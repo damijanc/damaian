@@ -200,6 +200,22 @@ pub(crate) fn percent_decode(value: &str) -> String {
     String::from_utf8_lossy(&output).to_string()
 }
 
+/// Encodes a form value: everything but the unreserved characters is `%XX`.
+/// A space is `%20` rather than `+`, so a literal `+` stays one after
+/// [`percent_decode`].
+pub(crate) fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
 fn hex_value(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),

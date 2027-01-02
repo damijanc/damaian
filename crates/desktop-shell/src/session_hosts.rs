@@ -669,6 +669,53 @@ mod tests {
         assert!(copied.is_complete());
     }
 
+    /// Spec 126 D9: the shell prepares one body for a session-work request —
+    /// the browser's snapshot is dropped, the shell's own is added only for a
+    /// typed turn — and the host receives that body whole over its socket.
+    #[test]
+    fn a_forwarded_turn_carries_the_shells_terminal_snapshot_and_not_the_browsers() {
+        let _chat_commands = crate::chat_command_route_tests::chat_commands_test_lock();
+        crate::enable_chat_commands();
+        let browser =
+            "repo=%2Fx&typed=true&prompt=Look&terminal_snapshot=%7B%22planted%22%3Atrue%7D";
+        let body = crate::body_with_shell_terminal_snapshot(Route::AskStream, browser);
+        assert!(!body.contains("planted"), "{body}");
+        let form = parse_form(&body);
+        let attached = form
+            .get(crate::TERMINAL_SNAPSHOT_FIELD)
+            .expect("the shell's snapshot");
+        assert!(
+            serde_json::from_str::<serde_json::Value>(attached).is_ok(),
+            "{attached}"
+        );
+        // What the host receives is this body, whole, on its one-line request.
+        let request = Request {
+            method: "POST".to_string(),
+            path: "/api/ask-stream".to_string(),
+            query: HashMap::new(),
+            headers: HashMap::new(),
+            body,
+            upload: Vec::new(),
+        };
+        let line = crate::session_host::request_line(&request);
+        assert!(!line.contains('\n'), "one line on the socket");
+        assert!(line.contains(crate::TERMINAL_SNAPSHOT_FIELD));
+
+        // A turn that was not typed carries none, and never the browser's.
+        let untyped = crate::body_with_shell_terminal_snapshot(
+            Route::AskStream,
+            "repo=%2Fx&prompt=Look&terminal_snapshot=planted",
+        );
+        assert_eq!(untyped, "repo=%2Fx&prompt=Look");
+
+        // A route that is not a turn never gets one, even with the field.
+        let ui = crate::body_with_shell_terminal_snapshot(
+            Route::Session,
+            "repo=%2Fx&terminal_snapshot=planted",
+        );
+        assert_eq!(ui, "repo=%2Fx");
+    }
+
     #[test]
     fn placeholder_ids_are_session_shaped_and_distinct() {
         let (one, two) = (placeholder_id(), placeholder_id());

@@ -505,6 +505,15 @@ pub enum ReattachedApproval {
         proposal_id: String,
         call: PendingFetchCall,
     },
+    /// A one-read terminal approval (spec 126 D10). The paused turn keeps only
+    /// the count and the named commands' start times, never a command's text
+    /// or output; the shell rebuilds the card's names from its own terminal.
+    TerminalRead {
+        task_id: String,
+        proposal_id: String,
+        count: usize,
+        started_at_ms: Vec<u128>,
+    },
     /// A pull request the model proposed (spec 37 D15). The card is saved on
     /// its own, with no paused turn — the turn is not resumed — so it is
     /// re-presented as written; a card file that is gone fails the task,
@@ -798,6 +807,21 @@ fn read_task_pending(
                 })
                 .ok_or_else(|| {
                     format!("the paused turn behind fetch approval {proposal_id} is gone")
+                })
+        }
+        Some(PendingDecision::Approval(PendingApprovalRef { kind, proposal_id }))
+            if kind == "terminal_read" =>
+        {
+            paused
+                .terminal_read_pause(proposal_id)
+                .map(|pause| ReattachedApproval::TerminalRead {
+                    task_id: task_id.clone(),
+                    proposal_id: proposal_id.clone(),
+                    count: pause.count,
+                    started_at_ms: pause.started_at_ms,
+                })
+                .ok_or_else(|| {
+                    format!("the paused turn behind terminal-read approval {proposal_id} is gone")
                 })
         }
         Some(PendingDecision::Approval(PendingApprovalRef { kind, proposal_id }))

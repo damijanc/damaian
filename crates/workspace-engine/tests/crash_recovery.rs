@@ -767,6 +767,67 @@ fn a_task_awaiting_approval_with_no_recorded_link_fails() {
     }
 }
 
+/// Spec 126 Task 5: a terminal-read pause reattaches with the count and the
+/// named commands' start times only. The paused turn holds no command text or
+/// output; recovery hands the shell the facts it needs to rebuild the card
+/// from the terminal's own memory.
+#[test]
+fn a_paused_terminal_read_reattaches_with_count_and_start_times_only() {
+    let fixture = fixture("terminal-read-reattach");
+    let task = fixture
+        .store
+        .create_task(&fixture.session_id, "check the output", "mock", "m")
+        .unwrap();
+    let pending = fixture.data_dir.join("chat").join("pending");
+    fs::create_dir_all(&pending).unwrap();
+    fs::write(
+        pending.join("termread_1.json"),
+        r#"{"proposal_id":"termread_1","terminal_read":{"count":2,"started_at_ms":[1000,3000]}}"#,
+    )
+    .unwrap();
+    fixture
+        .store
+        .await_approval(
+            &task,
+            &workspace_engine::PendingApprovalRef {
+                kind: "terminal_read".to_string(),
+                proposal_id: "termread_1".to_string(),
+            },
+        )
+        .unwrap();
+
+    let reattached = reattach(&fixture);
+
+    match &reattached[0] {
+        workspace_engine::ReattachedApproval::TerminalRead {
+            task_id,
+            proposal_id,
+            count,
+            started_at_ms,
+        } => {
+            assert_eq!(task_id, &task.id);
+            assert_eq!(proposal_id, "termread_1");
+            assert_eq!(*count, 2);
+            assert_eq!(started_at_ms, &vec![1000_u128, 3000]);
+        }
+        other => panic!("a terminal-read pause should be reattached, got {other:?}"),
+    }
+    let reattached = workspace_engine::read_pending_approval(
+        &fixture.store,
+        &workspace_engine::CommandStore::new(&fixture.data_dir),
+        &workspace_engine::PatchStore::new(&fixture.data_dir),
+        &workspace_engine::PausedTurns::new(&fixture.data_dir),
+        &fixture.session_id,
+        &task.id,
+    )
+    .unwrap()
+    .expect("a reload reads the same pause");
+    assert!(matches!(
+        reattached,
+        workspace_engine::ReattachedApproval::TerminalRead { .. }
+    ));
+}
+
 /// A task paused for a round-budget stop, with — unless `paused_turn_survives`
 /// is false — the paused turn on disk where `PendingCommandStore` writes it.
 /// The file is written by hand as loose JSON because `PendingChatTurn` is

@@ -169,6 +169,19 @@ pub fn open(
     Ok(id)
 }
 
+/// The terminal a chat request's snapshot comes from (spec 126 D9): the
+/// newest open one, the same terminal a freshly loaded page is given. `None`
+/// when no terminal is open.
+pub fn current_terminal_id() -> Option<String> {
+    let pages = open_pages();
+    // One that was just closed may still be listed, but has no size.
+    pages
+        .iter()
+        .rev()
+        .find(|open| terminal::size(&open.id).is_ok())
+        .map(|open| open.id.clone())
+}
+
 /// Gives the open terminal to a page that was just loaded. `None` when there
 /// is none.
 pub fn reattach(page: PageSender) -> Option<Reattached> {

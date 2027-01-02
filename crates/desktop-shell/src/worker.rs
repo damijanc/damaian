@@ -1607,7 +1607,8 @@ impl ProgressSink<'_> {
             | TurnProgress::Context(_)
             | TurnProgress::StatusRow { .. }
             | TurnProgress::CodeNote(_)
-            | TurnProgress::WorkingMemory(_) => {}
+            | TurnProgress::WorkingMemory(_)
+            | TurnProgress::TerminalRead(_) => {}
         }
     }
 }

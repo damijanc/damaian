@@ -35,6 +35,10 @@ pub(crate) enum TurnEvent {
     /// The memory line to draw: what just happened to a working memory
     /// (spec 125). The same event is in the session log.
     WorkingMemory(Box<WorkingMemoryLine>),
+    /// What was just read from the terminal (spec 126 Task 5): the redacted
+    /// command summary and result, never the output. The same shape is in
+    /// `/api/session`'s `terminalReads`.
+    TerminalRead(TerminalReadEvent),
     /// Notes the turn ended without delivering, oldest first, sent just before
     /// its `Done` or `Failed` so the window can send them as the next turn or
     /// put them back in the composer (D7). A turn that paused carries them
@@ -165,6 +169,11 @@ pub(crate) fn relay_turn_events<W: Write + ?Sized>(
                             out,
                             "working_memory",
                             &serde_json::json!(line).to_string(),
+                        ),
+                        TurnEvent::TerminalRead(event) => write_sse_event(
+                            out,
+                            "terminal_read",
+                            &serde_json::to_string(event).unwrap_or_else(|_| "null".to_string()),
                         ),
                         TurnEvent::NotesReturned(returned) => write_sse_event(
                             out,
@@ -372,6 +381,7 @@ fn turn_is_paused(result: &ChatTurnResult) -> bool {
             || result.plan_proposal.is_some()
             || result.question_proposal.is_some()
             || result.fetch_proposal.is_some()
+            || result.terminal_read_proposal.is_some()
             || result.fallback_proposal.is_some()
             || result.round_budget_proposal.is_some()
             || result.check_batch.is_some()

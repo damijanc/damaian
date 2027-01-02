@@ -51,6 +51,7 @@ fn a_pending_turn_written_before_the_completed_tool_tracker_still_loads() {
         failure_baseline: None,
         fetch_call: None,
         context_review: None,
+        terminal_read: None,
     };
     let mut value = serde_json::to_value(&pending).expect("a pending turn serializes");
     value

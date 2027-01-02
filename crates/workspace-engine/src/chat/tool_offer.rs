@@ -652,6 +652,15 @@ impl ChatOrchestrator {
             if self.has_working_memories(repository_root, &session.id) {
                 tools.push(open_memory_tool_definition());
             }
+            // Spec 126 requirement 15: only in a turn that began with a typed
+            // message of a session that is not a worker, and only when the
+            // shell sent the app's terminal snapshot with this request. It is
+            // read-only and allowed in every mode.
+            if self.offers_terminal_read(session, &turn_options)
+                && offered(&ToolAction::TerminalRead(ReadTerminalInput { count: 1 }))
+            {
+                tools.push(read_terminal_tool_definition());
+            }
             // Spec 122: only where a setup can run some of the tests. Setups are
             // proposed in their own step, never here.
             if self.offers_test_selection(&session.id)

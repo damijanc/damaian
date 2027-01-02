@@ -548,6 +548,56 @@
     </section>
 
     <section class="sg-section">
+      <h2>Terminal read approval and line</h2>
+      <p class="sg-hint">
+        A read the user did not ask for asks on a one-read consent card (spec 126): each command
+        shown in full with its folder below it, and no always option. The line records a read in
+        the conversation, one row per command; the command shortens to one line and the folder
+        stays.
+      </p>
+      <div class="sg-pair">
+        <div>
+          <div class="sg-card">
+            <section class="fetch-approval terminal-read-approval">
+              <p class="fetch-approval-eyebrow">Read your terminal</p>
+              <p class="fetch-approval-lead">Damaian wants to read the result and the output of these commands. Nothing has been read yet.</p>
+              <div class="terminal-read-entry">
+                <code class="terminal-read-command-text">make migrate</code>
+                <p class="terminal-read-command-folder">/Users/you/shop/backend</p>
+              </div>
+              <div class="terminal-read-entry">
+                <code class="terminal-read-command-text">cargo nextest run --workspace --locked</code>
+                <p class="terminal-read-command-folder">/Users/you/shop</p>
+                <p class="terminal-read-command-cut">The command was cut</p>
+              </div>
+              <div class="command-approval-actions">
+                <button type="button" class="btn-sm btn-primary">Allow once</button>
+                <button type="button" class="btn-sm btn-quiet">Don't read</button>
+              </div>
+            </section>
+          </div>
+          <p class="sg-note">One command, or several; settled texts read “Allowed once” and “Not read”.</p>
+        </div>
+        <div>
+          <div class="terminal-read-line">
+            <p class="terminal-read-row">
+              <span class="terminal-read-prefix">Read from your terminal: </span>
+              <code class="terminal-read-command" title="cargo nextest run --workspace --locked">cargo nextest run --workspace --locked</code>
+              <span class="terminal-read-folder"> · in shop/backend</span>
+              <span class="terminal-read-result"> · failed</span>
+            </p>
+            <p class="terminal-read-row">
+              <span class="terminal-read-prefix">Read from your terminal: </span>
+              <code class="terminal-read-command" title="make migrate">make migrate</code>
+              <span class="terminal-read-folder"> · in shop</span>
+            </p>
+          </div>
+          <p class="sg-note">A passed command has no result suffix; a gone command offers only <em>Go on without it</em>.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="sg-section">
       <h2>Verification check card</h2>
       <p class="sg-hint">
         Every check that needs approval after a patch is settled arrives on one card, never as

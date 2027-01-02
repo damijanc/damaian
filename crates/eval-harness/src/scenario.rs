@@ -112,6 +112,24 @@ fn default_seed_file_repeat() -> u32 {
     1
 }
 
+/// One command the user's terminal remembers, handed to the engine with a typed
+/// turn as the desktop shell does (spec 126 D9). The runner numbers
+/// `started_at_ms` from the order, oldest first, so the newest command is the
+/// one a card names.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub struct ScenarioTerminalCommand {
+    pub command: String,
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub output: String,
+    /// The exit code of the finished command; `0` unless the scenario says
+    /// otherwise.
+    #[serde(default)]
+    pub exit_code: i32,
+}
+
 /// A repeat factor is a convenience for a long-read fixture, not an unbounded
 /// allocation knob. The largest scenario uses 500; this leaves ample headroom
 /// while refusing a typo that would try to write gigabytes.
@@ -424,6 +442,16 @@ pub struct Asserts {
     /// Whether the run recorded a `pull_request_proposed` audit event: the
     /// model's `propose_pull_request` ended the turn on its card (spec 37).
     pub pull_request_proposed: Option<bool>,
+    /// Whether the turn paused on the one-read terminal approval card (spec
+    /// 126 D10), read from the turn's own audit record.
+    pub terminal_read_proposed: Option<bool>,
+    /// How many `terminal_read` records the run stored in its session logs
+    /// (spec 126 requirement 13). Read from the durable session log, so a card
+    /// that was never approved reads zero.
+    pub terminal_reads: Option<u64>,
+    /// How many `terminal_read` audit events the run recorded (spec 126
+    /// requirement 16).
+    pub terminal_read_audits: Option<u64>,
     /// The branches the `[github_remote]` fixture's bare origin holds after
     /// the run, sorted. Read from the bare repository itself, not from
     /// Damaian's audit, so "nothing was pushed" is the remote's own answer.
@@ -554,6 +582,13 @@ pub struct Scenario {
     /// mark on its prompts. It stays off for every other scenario, so their
     /// requests and logs are unchanged.
     pub working_memory: bool,
+    /// Mark the scenario's prompt as one the user typed (spec 125 D9), which
+    /// `read_terminal` needs to be offered. `working_memory` implies it.
+    pub typed_prompt: bool,
+    /// The terminal's last commands, oldest first, as the shell forwards them
+    /// with a typed turn (spec 126 D9). The runner installs them as the app
+    /// terminal's snapshot before the first ask.
+    pub terminal_commands: Vec<ScenarioTerminalCommand>,
     /// Seeded memory statements deleted after context assembly and before the
     /// resumed send. Requires `pause_for_context_review`; used by the
     /// deleted-before-send scenario.
@@ -656,6 +691,12 @@ struct RawScenario {
     /// Turn spec 125's working memory on for this scenario (tests only).
     #[serde(default)]
     working_memory: bool,
+    /// Mark the prompt as typed (spec 126 read_terminal scenarios).
+    #[serde(default)]
+    typed_prompt: bool,
+    /// The terminal's last commands, oldest first (spec 126 D9).
+    #[serde(default)]
+    terminal_commands: Vec<ScenarioTerminalCommand>,
     #[serde(default)]
     delete_recalled_memory_before_send: Vec<String>,
     #[serde(default)]
@@ -952,6 +993,8 @@ pub fn load(path: &Path) -> Result<Scenario> {
             .map(|change| (change.path, change.content)),
         mode: raw.mode,
         working_memory: raw.working_memory,
+        typed_prompt: raw.typed_prompt,
+        terminal_commands: raw.terminal_commands,
         delete_recalled_memory_before_send: raw.delete_recalled_memory_before_send,
         remove_recalled_memory_before_send: raw.remove_recalled_memory_before_send,
         compact_before_prompt: raw.compact_before_prompt,

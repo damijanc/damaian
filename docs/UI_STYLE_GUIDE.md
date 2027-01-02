@@ -580,6 +580,20 @@ answer, every other line after it. **View** opens `.memory-note-dialog`, a nativ
 `<dialog>` with `showModal()`: the browser holds the focus, closes it with Escape and
 gives the focus back. A toast would be hidden behind it, so an error is written inside.
 
+**The terminal-read card and line** (spec 126, D10) are a consent surface and its
+record. `.fetch-approval.terminal-read-approval` is the one-read card: the eyebrow
+reads *Read your terminal*, and each command is shown in full as wrapping code with
+its folder below it and *The command was cut* when the terminal cut it. It offers
+**Allow once** and **Don't read**, and never an always option or an overflow (§4:
+nothing outlives the turn). When a named command is gone after a restart, the lead
+says so and the only button is **Go on without it**, which declines. `.terminal-read-line`
+records a read in the conversation, one row per command: *Read from your terminal:*
+`command` *· in* `folder`, followed by the result. The command shortens to one line
+with its full text in `title`; the folder is never shortened away. A folder inside
+the session's project reads as the project's name with the rest of the path
+(*shop/backend*), otherwise the full path. A read stands before the answer of its
+turn, and the output never enters the DOM.
+
 **Settings › Memory** (spec 124, extended by spec 125) lists three kinds as
 `.settings-row.memory-entry`: what the user decided and how they work, how the code
 works, and the sentences they confirmed. Titles wrap. The first 20 rows of a list are

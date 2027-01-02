@@ -241,10 +241,30 @@ fn a_busy_terminal_is_only_replaced_when_the_user_says_so() {
     assert!(Some(asks) < click.find("restartTerminal()"), "{click}");
 
     let switch = app_js_function("applyRepositoryState");
-    let kept = switch.find("if (!terminalBusy && !commandStarting)");
+    let kept = switch.find("if (!sameProject && !terminalBusy && !commandStarting)");
     assert!(kept.is_some(), "{switch}");
     assert!(kept < switch.find("restartTerminal()"), "{switch}");
     assert!(kept < switch.find("closeTerminalSession()"), "{switch}");
+}
+
+/// Spec 126: the commands the user can ask about end with the terminal, so
+/// another session of the same project must not replace it.
+#[test]
+fn another_session_of_the_same_project_keeps_the_terminal() {
+    let switch = app_js_function("applyRepositoryState");
+    assert!(
+        switch.contains("sameProject = Boolean(termId) && termRepo === projectPath"),
+        "{switch}"
+    );
+    // A page that was loaded again learns the project from the terminal itself.
+    let start = app_js_function("startTerminalSession");
+    let open = start.find("termId = payload.id;").expect("keeps the id");
+    assert!(
+        start[open..].contains(
+            r#"termRepo = reattach ? normalizeProjectPath(payload.cwd || "") : openedFor"#
+        ),
+        "{start}"
+    );
 }
 
 /// Requirement 11: the runs are known before the messages are drawn. The end of

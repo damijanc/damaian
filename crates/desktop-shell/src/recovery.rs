@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use workspace_engine::chat::{AgentTerminalReadProposal, TerminalSnapshot};
 use workspace_engine::{
     AgentFetchProposal, CommandProposal, PausedTurns, PendingVerification, ProposedPatch,
     QUESTION_WAITING_HEADLINE, ReattachedApproval, RecoveredTask, TaskStatus, WorkspaceEngine,
@@ -18,7 +19,7 @@ use workspace_engine::{
 
 use crate::{
     agent_command_json, check_batch_card_json, escape_json, fetch_proposal_json,
-    patch_payload_json, plan_json, pull_request_proposal_json,
+    patch_payload_json, plan_json, pull_request_proposal_json, terminal_read_proposal_json,
 };
 
 /// What an interrupted commit can be inspected against: the expected old
@@ -467,6 +468,16 @@ fn pending_card_payload(
     session_id: &str,
     task_id: &str,
 ) -> Result<String, String> {
+    let terminal = crate::turn_api::current_terminal_snapshot();
+    pending_card_payload_with_terminal(engine, session_id, task_id, &terminal)
+}
+
+fn pending_card_payload_with_terminal(
+    engine: &WorkspaceEngine,
+    session_id: &str,
+    task_id: &str,
+    terminal: &TerminalSnapshot,
+) -> Result<String, String> {
     let approval = read_pending_approval(
         &engine.session_store,
         &engine.command_store,
@@ -480,7 +491,10 @@ fn pending_card_payload(
         "{{\"card\":{}}}",
         approval.map_or_else(
             || "null".to_string(),
-            |approval| approval_json(engine, &describe_approval(engine, session_id, approval))
+            |approval| approval_json(
+                engine,
+                &describe_approval_with_terminal(engine, session_id, approval, terminal)
+            )
         )
     ))
 }
@@ -817,6 +831,16 @@ fn describe_approval(
     session_id: &str,
     approval: ReattachedApproval,
 ) -> Approval {
+    let terminal = crate::turn_api::current_terminal_snapshot();
+    describe_approval_with_terminal(engine, session_id, approval, &terminal)
+}
+
+fn describe_approval_with_terminal(
+    engine: &WorkspaceEngine,
+    session_id: &str,
+    approval: ReattachedApproval,
+    terminal: &TerminalSnapshot,
+) -> Approval {
     match approval {
         ReattachedApproval::Command { task_id, proposal } => Approval {
             session_id: session_id.to_string(),
@@ -940,6 +964,43 @@ fn describe_approval(
             })),
             unavailable_reason: None,
         },
+        // Spec 126 D10 and Task 5. The paused turn keeps only the count and
+        // the named commands' start times; the card names those commands again
+        // from the shell's own terminal, redacted and folded by the same
+        // function the live card uses. Nothing here writes command text to
+        // disk or a log. When any named command is gone the card can only be
+        // declined, so the payload is empty and says `gone`.
+        ReattachedApproval::TerminalRead {
+            task_id,
+            proposal_id,
+            count,
+            started_at_ms,
+        } => {
+            let proposal = workspace_engine::chat::terminal_read_proposal_for_commands(
+                &engine.scanner,
+                &proposal_id,
+                terminal,
+                &started_at_ms,
+            );
+            let payload = match proposal {
+                Some(proposal) => terminal_read_proposal_json(Some(&proposal), false),
+                None => terminal_read_proposal_json(
+                    Some(&AgentTerminalReadProposal {
+                        id: proposal_id,
+                        count,
+                        commands: Vec::new(),
+                    }),
+                    true,
+                ),
+            };
+            Approval {
+                session_id: session_id.to_string(),
+                task_id,
+                kind: "terminal_read",
+                payload,
+                unavailable_reason: None,
+            }
+        }
         // Spec 37 D15. The card is saved on its own (the turn is not resumed),
         // so the live payload is rebuilt as written. Opening it starts the
         // *Create PR* dialog, whose push and publication are each their own
@@ -1144,12 +1205,16 @@ fn approval_json(engine: &WorkspaceEngine, approval: &Approval) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Sweep, apply_decision, pending_card_payload, run_sweep, sweep_payload};
+    use super::{
+        Sweep, apply_decision, pending_card_payload, pending_card_payload_with_terminal, run_sweep,
+        sweep_payload,
+    };
     use std::collections::HashMap;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+    use workspace_engine::chat::TerminalSnapshot;
     use workspace_engine::{
         AskUserInput, Config, PendingApprovalRef, PendingQuestionRef, PlanStep, StepStatus, Task,
         TaskPlan, TaskStatus, WorkspaceEngine,
@@ -1816,6 +1881,127 @@ mod tests {
             "Action rounds"
         );
         assert_eq!(approval["budgetReview"]["rows"][0]["unit"], "rounds");
+    }
+
+    /// Writes a paused terminal-read turn and a task waiting on it, as the
+    /// engine leaves them: only the count and the named commands' start times,
+    /// never a command's text or output.
+    fn task_awaiting_terminal_read(
+        engine: &WorkspaceEngine,
+        dir: &Path,
+        name: &str,
+        started_at_ms: &str,
+    ) -> (String, String) {
+        let session = engine
+            .session_store
+            .create_session("repo_1", "Recovery")
+            .unwrap();
+        let task = engine
+            .session_store
+            .create_task(&session.id, "check the output", "mock", "m")
+            .unwrap();
+        let pending = dir.join("chat").join("pending");
+        fs::create_dir_all(&pending).unwrap();
+        fs::write(
+            pending.join(format!("{name}.json")),
+            format!(
+                r#"{{"proposal_id":"{name}","terminal_read":{{"count":1,"started_at_ms":{started_at_ms}}}}}"#
+            ),
+        )
+        .unwrap();
+        engine
+            .session_store
+            .await_approval(
+                &task,
+                &PendingApprovalRef {
+                    kind: "terminal_read".to_string(),
+                    proposal_id: name.to_string(),
+                },
+            )
+            .unwrap();
+        (session.id, task.id)
+    }
+
+    fn terminal_snapshot_at(
+        started_at_ms: u128,
+        command: String,
+        output: String,
+    ) -> TerminalSnapshot {
+        TerminalSnapshot::Available {
+            commands: vec![workspace_engine::chat::TerminalCommand {
+                command,
+                command_truncated: false,
+                folder: Some("/work".to_string()),
+                started_at_ms,
+                ended_at_ms: Some(started_at_ms + 1_000),
+                exit_code: Some(0),
+                output,
+                full_screen: false,
+            }],
+        }
+    }
+
+    /// Spec 126 Task 5: a reloaded terminal-read pause names the commands the
+    /// shell's terminal still holds by their start times, redacted and folded
+    /// as the live card named them, and never the output.
+    #[test]
+    fn a_reloaded_terminal_read_card_names_the_commands_still_in_the_terminal() {
+        let (engine, dir) = engine("terminal-read-reload");
+        let (session_id, task_id) =
+            task_awaiting_terminal_read(&engine, &dir, "termread_1", "[1000]");
+        let key = format!("{}{}", "AKIA", "QWERTYUIOPASDFGH");
+        let snapshot = terminal_snapshot_at(
+            1_000,
+            format!("curl -H 'X-Key: {key}' localhost"),
+            format!("printed {key}\n"),
+        );
+
+        let card = pending_card_payload_with_terminal(&engine, &session_id, &task_id, &snapshot)
+            .expect("the card renders");
+        let card: serde_json::Value = serde_json::from_str(&card).unwrap();
+        assert_eq!(card["card"]["kind"], "terminal_read", "{card}");
+        let payload = &card["card"]["payload"];
+        assert_eq!(payload["proposalId"], "termread_1");
+        assert_eq!(payload["count"], 1);
+        assert_eq!(payload["commands"].as_array().map(Vec::len), Some(1));
+        let command = payload["commands"][0]["command"].as_str().unwrap();
+        assert!(!command.contains(&key), "{command}");
+        assert!(command.contains("[REDACTED_"), "{command}");
+        assert_eq!(payload["commands"][0]["folder"], "/work");
+        assert_eq!(payload["commands"][0]["truncated"], false);
+        assert!(payload.get("gone").is_none(), "{payload}");
+        let text = card.to_string();
+        assert!(!text.contains(&key), "{text}");
+        assert!(
+            !text.contains("printed"),
+            "the output is never on the card: {text}"
+        );
+    }
+
+    /// Spec 126 Task 5: when the terminal no longer holds a command the pause
+    /// named, the reloaded card is empty and says so (`gone`), so only Decline
+    /// is offered and no other command can stand in for the one that was named.
+    #[test]
+    fn a_reloaded_terminal_read_card_with_a_gone_command_is_empty_and_gone() {
+        let (engine, dir) = engine("terminal-read-gone");
+        let (session_id, task_id) =
+            task_awaiting_terminal_read(&engine, &dir, "termread_2", "[1000]");
+        let snapshot = terminal_snapshot_at(
+            5_000,
+            "echo another command".to_string(),
+            "other output\n".to_string(),
+        );
+
+        let card = pending_card_payload_with_terminal(&engine, &session_id, &task_id, &snapshot)
+            .expect("the card renders");
+        let card: serde_json::Value = serde_json::from_str(&card).unwrap();
+        assert_eq!(card["card"]["kind"], "terminal_read", "{card}");
+        let payload = &card["card"]["payload"];
+        assert_eq!(payload["proposalId"], "termread_2");
+        assert_eq!(payload["count"], 1);
+        assert_eq!(payload["commands"], serde_json::json!([]));
+        assert_eq!(payload["gone"], true);
+        assert!(!card.to_string().contains("another command"));
     }
 
     /// Spec 51 §5.3: a fetch pause is saved with the verbatim URL, so a crash

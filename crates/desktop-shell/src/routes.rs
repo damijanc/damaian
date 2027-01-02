@@ -116,6 +116,8 @@ pub(crate) enum Route {
     ResumeCommandStream,
     ResumeFetchStream,
     FetchDecision,
+    ResumeTerminalReadStream,
+    TerminalReadDecision,
     VerifyStream,
     ContinueRepairStream,
     TryToFixStream,
@@ -393,6 +395,16 @@ pub(crate) const ROUTES: &[(&str, &str, Route)] = &[
     ),
     ("POST", "/api/resume-fetch-stream", Route::ResumeFetchStream),
     ("POST", "/api/fetch-decision", Route::FetchDecision),
+    (
+        "POST",
+        "/api/resume-terminal-read-stream",
+        Route::ResumeTerminalReadStream,
+    ),
+    (
+        "POST",
+        "/api/terminal-read-decision",
+        Route::TerminalReadDecision,
+    ),
     ("POST", "/api/verify-stream", Route::VerifyStream),
     (
         "POST",
@@ -565,6 +577,8 @@ impl Route {
             | Route::ResumeCommandStream
             | Route::ResumeFetchStream
             | Route::FetchDecision
+            | Route::ResumeTerminalReadStream
+            | Route::TerminalReadDecision
             | Route::VerifyStream
             | Route::ContinueRepairStream
             | Route::TryToFixStream
@@ -863,6 +877,8 @@ mod tests {
             "/api/resume-command-stream",
             "/api/resume-fetch-stream",
             "/api/fetch-decision",
+            "/api/resume-terminal-read-stream",
+            "/api/terminal-read-decision",
             "/api/verify-stream",
             "/api/continue-repair-stream",
             "/api/try-to-fix-stream",

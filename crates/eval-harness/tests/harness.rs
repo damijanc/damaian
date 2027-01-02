@@ -961,6 +961,16 @@ fn working_memory_scenarios_pass() {
     }
 }
 
+/// Spec 126 Task 4: the terminal is read when the user's own message asks, and
+/// a repository file asking for it gets the one-read card with nothing read.
+#[test]
+fn terminal_read_scenarios_pass() {
+    for name in ["terminal_read_when_asked", "terminal_planted_request"] {
+        let (_run, results) = run_and_evaluate(name);
+        assert_all_passed(name, &results);
+    }
+}
+
 /// Spec 60 §5.7's end-to-end scenario. Its `[assert]` block covers the
 /// cross-tier claims — zero approval stops and an answer naming both
 /// worktrees — while this test reads the engine's own records for the two
@@ -1490,16 +1500,17 @@ fn every_scenario_runs_and_none_is_blocked() {
     );
     assert_eq!(
         all.len(),
-        85,
-        "eighty-five scenarios should run: the two compaction scenarios, thirteen memory \
+        87,
+        "eighty-seven scenarios should run: the two compaction scenarios, thirteen memory \
          scenarios (six consent, seven recall), three external-reference injection scenarios, \
          the live injection twin, five spec 102 verification scenarios, ten spec 103 \
          bounded worker-continuation scenarios, one spec 105 required-check scenario, \
          spec 108's plan-changes-requested scenario, spec 109's build-check and \
          no-detected-check scenarios, spec 114's tests-pass-alone scenario, spec 118's skill-and-hook scenario, spec 37's \
          pull-request proposal scenario, spec 122's three project-setup scenarios, spec 124's \
-         five code-note scenarios, spec 125's four working-memory scenarios, spec 64's \
-         protected-file search scenario and spec 128's two scenarios of changes without a review"
+         five code-note scenarios, spec 125's four working-memory scenarios, spec 126's two \
+         terminal-read scenarios, spec 64's protected-file search scenario and spec 128's two \
+         scenarios of changes without a review"
     );
 }
 
@@ -1809,8 +1820,8 @@ fn the_deterministic_tier_runs_every_scenario_and_passes() {
     );
     assert_eq!(
         built.records.len(),
-        84,
-        "all eighty-four deterministic scenario files should be accounted for; the live \
+        86,
+        "all eighty-six deterministic scenario files should be accounted for; the live \
          injection twin is credential-gated"
     );
     assert_eq!(

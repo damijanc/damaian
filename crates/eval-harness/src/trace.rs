@@ -503,6 +503,26 @@ pub fn tool_results(data_dir: &Path) -> Result<Vec<String>> {
     Ok(results)
 }
 
+/// How many records of one `eventType` every session log a run wrote holds.
+/// Used where the durable session record itself is the claim, such as a
+/// `terminal_read` stored once (spec 126 requirement 13).
+pub fn session_event_count(data_dir: &Path, event_type: &str) -> Result<u64> {
+    let mut count = 0;
+    for path in session_log_paths(data_dir)? {
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| ClientError::Io(format!("{}: {error}", path.display())))?;
+        for line in text.lines() {
+            let Ok(serde_json::Value::Object(event)) = serde_json::from_str(line.trim()) else {
+                continue;
+            };
+            if event.get("eventType").and_then(|value| value.as_str()) == Some(event_type) {
+                count += 1;
+            }
+        }
+    }
+    Ok(count)
+}
+
 /// Every session log a run wrote, in a stable order.
 ///
 /// Sorted so a run with more than one session log produces a stable record

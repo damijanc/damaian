@@ -26,6 +26,9 @@ pub(super) enum PausedFor {
     /// only route that may continue it is
     /// `resume_after_context_decision`.
     ContextReview,
+    /// A one-read terminal approval card (spec 126 D10). Only
+    /// `resume_after_terminal_read_decision` may continue it.
+    TerminalRead,
     /// A file carrying more than one marker. No writer produces this, and
     /// guessing which pause it means is exactly the mistake this type exists
     /// to prevent, so every resume refuses it.
@@ -44,6 +47,7 @@ impl PausedFor {
             Self::Question => "a question",
             Self::Fetch => "a fetch approval",
             Self::ContextReview => "a context review",
+            Self::TerminalRead => "a terminal read approval",
             Self::Conflicting => "more than one kind of pause",
         }
     }
@@ -59,6 +63,7 @@ impl PausedFor {
             Self::Question => "resume_after_answer",
             Self::Fetch => "resume_after_fetch_decision",
             Self::ContextReview => "resume_after_context_decision",
+            Self::TerminalRead => "resume_after_terminal_read_decision",
             Self::Conflicting => "",
         }
     }
@@ -106,6 +111,18 @@ pub struct PendingFetchCall {
     pub fragment: Option<String>,
 }
 
+/// What a terminal-read pause is waiting for (spec 126 D10). Only the count
+/// and the named commands' start times are stored: the command text and
+/// output stay in memory and are never written to the pending turn before the
+/// user approves a read. The start times identify exactly the commands the
+/// card named, so a later command cannot be read in their place.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PendingTerminalRead {
+    pub count: usize,
+    #[serde(default)]
+    pub started_at_ms: Vec<u128>,
+}
+
 /// The kind of pause a saved turn represents. Every writer sets at most one
 /// marker; the tuple match makes a new field on [`PendingChatTurn`] a compile
 /// error here, which is where each resume's decision starts.
@@ -119,16 +136,22 @@ pub(super) fn paused_for(pending: &PendingChatTurn) -> PausedFor {
         pending.failure_baseline.is_some(),
         pending.fetch_call.is_some(),
         pending.context_review.is_some(),
+        pending.terminal_read.is_some(),
     ) {
-        (false, false, false, false, false, false, false, false) => PausedFor::Action,
-        (true, false, false, false, false, false, false, false) => PausedFor::PlanReview,
-        (false, true, false, false, false, false, false, false) => PausedFor::ProviderFallback,
-        (false, false, true, false, false, false, false, false) => PausedFor::RoundBudget,
-        (false, false, false, true, false, false, false, false) => PausedFor::Question,
-        (false, false, false, false, true, false, false, false) => PausedFor::CheckBatch,
-        (false, false, false, false, false, true, false, false) => PausedFor::FailureBaseline,
-        (false, false, false, false, false, false, true, false) => PausedFor::Fetch,
-        (false, false, false, false, false, false, false, true) => PausedFor::ContextReview,
+        (false, false, false, false, false, false, false, false, false) => PausedFor::Action,
+        (true, false, false, false, false, false, false, false, false) => PausedFor::PlanReview,
+        (false, true, false, false, false, false, false, false, false) => {
+            PausedFor::ProviderFallback
+        }
+        (false, false, true, false, false, false, false, false, false) => PausedFor::RoundBudget,
+        (false, false, false, true, false, false, false, false, false) => PausedFor::Question,
+        (false, false, false, false, true, false, false, false, false) => PausedFor::CheckBatch,
+        (false, false, false, false, false, true, false, false, false) => {
+            PausedFor::FailureBaseline
+        }
+        (false, false, false, false, false, false, true, false, false) => PausedFor::Fetch,
+        (false, false, false, false, false, false, false, true, false) => PausedFor::ContextReview,
+        (false, false, false, false, false, false, false, false, true) => PausedFor::TerminalRead,
         _ => PausedFor::Conflicting,
     }
 }
@@ -587,6 +610,12 @@ fn compaction_identity(
             None,
             false,
         )),
+        ToolAction::TerminalRead(input) => Some((
+            CompactedToolKind::Command,
+            ToolIdentity::endpoint(format!("read_terminal:{}", input.count)),
+            None,
+            false,
+        )),
         ToolAction::ProposePatch(edit) => Some((
             CompactedToolKind::Command,
             ToolIdentity::path(
@@ -810,6 +839,11 @@ pub(super) struct PendingChatTurn {
     /// existed loadable.
     #[serde(default)]
     pub(super) context_review: Option<PendingContextReview>,
+    /// Present when the pause is the one-read terminal approval card
+    /// (spec 126 D10). Holds only the count the card named, never a command
+    /// or its output. `#[serde(default)]` keeps older pending turns loadable.
+    #[serde(default)]
+    pub(super) terminal_read: Option<PendingTerminalRead>,
 }
 
 /// The persisted half of a failure-baseline pause (spec 109 D1).
@@ -1021,6 +1055,34 @@ impl PausedTurns {
             .get("id")?
             .as_str()
             .map(str::to_string)
+    }
+
+    /// Whether the paused turn was started by the user's typed message, so the
+    /// shell knows to forward the terminal's last commands again with its
+    /// resume request (spec 126 D9). Missing or unreadable is `false`.
+    pub fn typed_message(&self, proposal_id: &str) -> bool {
+        let path = PendingCommandStore::new(&self.data_dir).path_for(proposal_id);
+        let Ok(content) = fs::read_to_string(path) else {
+            return false;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&content) else {
+            return false;
+        };
+        value
+            .get("turn_options")
+            .and_then(|options| options.get("typed"))
+            .and_then(|typed| typed.as_bool())
+            .unwrap_or(false)
+    }
+
+    /// The count and the named commands' start times a pending terminal-read
+    /// card held, or `None` when the id names no such pause. Never a command's
+    /// text or output: those stay only in the shell's memory until read.
+    pub fn terminal_read_pause(&self, proposal_id: &str) -> Option<PendingTerminalRead> {
+        let path = PendingCommandStore::new(&self.data_dir).path_for(proposal_id);
+        let content = fs::read_to_string(path).ok()?;
+        let value: serde_json::Value = serde_json::from_str(&content).ok()?;
+        serde_json::from_value(value.get("terminal_read")?.clone()).ok()
     }
 
     /// What a paused plan review is holding back, or `None` when the id names

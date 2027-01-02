@@ -2667,12 +2667,19 @@ fn app_js_has_one_stop_in_the_composer() {
         target.contains("action ? action.stop() : stopWindowTurn(turn)"),
         "{target}"
     );
-    // The question answer and fetch decision streams have running actions
-    // with the default (cancel-route) stop, so the composer reaches them.
-    for flow in ["createQuestionCard", "createFetchApproval"] {
+    // The question answer and the approval cards' decision streams have
+    // running actions with the default (cancel-route) stop, so the composer
+    // reaches them. The fetch and terminal-read cards share one resume helper.
+    for flow in ["createQuestionCard", "resumeApprovalCard"] {
         assert!(
             app_js_function(flow).contains("startTurnIndicator(assistantMessage);"),
             "{flow}"
+        );
+    }
+    for card in ["createFetchApproval", "createTerminalReadCard"] {
+        assert!(
+            app_js_function(card).contains("resumeApprovalCard("),
+            "{card} resumes through the shared helper"
         );
     }
 
@@ -3174,6 +3181,7 @@ fn app_js_settles_every_reattached_card_when_it_is_answered() {
     for stream in [
         "streamResumeCommandRequest",
         "streamResumeFetchRequest",
+        "streamResumeTerminalReadRequest",
         "streamResumePlanRequest",
         "streamResumeAnswerRequest",
         "streamResumeFallbackRequest",
@@ -3387,7 +3395,7 @@ fn app_js_keeps_a_spent_decision_decided_when_its_turn_fails() {
     for card in [
         "createCommandApprovalPreview",
         "createQuestionCard",
-        "createFetchApproval",
+        "resumeApprovalCard",
         "createContextReview",
         "createRoundBudgetOffer",
         "createPlanReview",
@@ -3398,6 +3406,12 @@ fn app_js_keeps_a_spent_decision_decided_when_its_turn_fails() {
         assert!(
             body.contains("spentDecisionText("),
             "{card} says what was decided"
+        );
+    }
+    for card in ["createFetchApproval", "createTerminalReadCard"] {
+        assert!(
+            app_js_function(card).contains("resumeApprovalCard("),
+            "{card}"
         );
     }
     // The command card re-offers its buttons only through the one branch.
@@ -3447,6 +3461,7 @@ fn app_js_reattached_approval_headlines_do_not_claim_a_crash() {
         "round_budget",
         "context_review",
         "fetch",
+        "terminal_read",
         "pull_request",
         "checks",
     ] {
@@ -3481,6 +3496,7 @@ fn app_js_reattached_approval_notes_do_not_claim_a_crash() {
         "round_budget",
         "context_review",
         "fetch",
+        "terminal_read",
         "pull_request",
         "checks",
     ] {
@@ -3771,6 +3787,7 @@ fn app_js_places_every_pending_decision_kind_above_the_composer() {
         Kind::Fallback,
         Kind::ContextReview,
         Kind::Fetch,
+        Kind::TerminalRead,
         Kind::PullRequest,
     ];
     let append = app_js_function("appendProposals");
@@ -3789,6 +3806,7 @@ fn app_js_places_every_pending_decision_kind_above_the_composer() {
             Kind::Fallback => ("fallbackProposal", "createFallbackOffer"),
             Kind::ContextReview => ("contextReview", "createContextReview"),
             Kind::Fetch => ("fetchProposal", "createFetchApproval"),
+            Kind::TerminalRead => ("terminalReadProposal", "createTerminalReadCard"),
             Kind::PullRequest => ("pullRequestProposal", "createPullRequestProposalCard"),
         };
         assert!(
@@ -3833,6 +3851,219 @@ fn app_js_places_every_pending_decision_kind_above_the_composer() {
     let one_shot = app_js_function("proposePatchFromChat");
     assert!(one_shot.contains("setPendingDecision("));
     assert!(!one_shot.contains("body.append(review"), "{one_shot}");
+}
+
+/// Spec 126 D10: the terminal-read card is a one-read consent surface. It
+/// offers Allow once and Don't read, never an always option or a menu, shows
+/// each command in full through textContent, and resumes its paused turn
+/// through the terminal-read routes.
+#[test]
+fn app_js_terminal_read_card_offers_allow_once_or_decline_and_never_always() {
+    let card = app_js_function("createTerminalReadCard");
+    for part in [
+        "\"Read your terminal\"",
+        "Damaian wants to read the result and the output of",
+        "\"this command\"",
+        "\"these commands\"",
+        "Nothing has been read yet.",
+        "\"The command was cut\"",
+        "\"Allow once\"",
+        "\"Don't read\"",
+        "\"Allowed once\"",
+        "\"Not read\"",
+        "document.createElement(\"code\")",
+        "document.createElement(\"p\")",
+        "textContent",
+        "resumeApprovalCard(",
+        "streamResumeTerminalReadRequest",
+        "proposal_id: proposal.proposalId",
+        "session_id: sessionId ||",
+    ] {
+        assert!(card.contains(part), "{part}: {card}");
+    }
+    for forbidden in [
+        "innerHTML",
+        "insertAdjacentHTML",
+        "outerHTML",
+        "renderMarkdown",
+        "always",
+        "Always",
+        "toggleApprovalMenu",
+        "dots-icon",
+        "approvalKey",
+    ] {
+        assert!(
+            !card.contains(forbidden),
+            "the card must not use {forbidden}: {card}"
+        );
+    }
+    let stream = app_js_function("streamResumeTerminalReadRequest");
+    assert!(
+        stream.contains("\"/api/resume-terminal-read-stream\""),
+        "{stream}"
+    );
+    assert!(
+        stream.contains("\"/api/terminal-read-decision\""),
+        "{stream}"
+    );
+    assert!(stream.contains("resumeDecision("), "{stream}");
+    let fields = super::APP_JS[super::APP_JS
+        .find("const PENDING_DECISION_FIELDS = {")
+        .expect("the kind-to-proposal map")..]
+        .split("};")
+        .next()
+        .expect("map end");
+    assert!(
+        fields.contains("  terminal_read: \"terminalReadProposal\","),
+        "{fields}"
+    );
+    let append = app_js_function("appendProposals");
+    assert!(
+        append.contains(
+            "place(\"terminalReadProposal\", createTerminalReadCard(payload.terminalReadProposal, repo))"
+        ),
+        "{append}"
+    );
+    let duration = app_js_function("liveTurnDurationMs");
+    assert!(
+        duration.contains("payload.terminalReadProposal"),
+        "{duration}"
+    );
+    let reattached = app_js_function("createReattachedApprovalCard");
+    assert!(
+        reattached.contains("approval.kind === \"terminal_read\""),
+        "{reattached}"
+    );
+    assert!(
+        reattached.contains("createTerminalReadCard(approval.payload, repo(), approval.sessionId)"),
+        "{reattached}"
+    );
+    let fetch = app_js_function("createFetchApproval");
+    assert!(fetch.contains("resumeApprovalCard("), "{fetch}");
+    assert!(fetch.contains("streamResumeFetchRequest"), "{fetch}");
+}
+
+/// Spec 126 Task 5: after a reload, a named command may be gone from the
+/// terminal. The card then says so and offers only Go on without it, which
+/// declines.
+#[test]
+fn app_js_terminal_read_gone_card_offers_only_go_on_without_it() {
+    let card = app_js_function("createTerminalReadCard");
+    assert!(
+        card.contains("\"The command is no longer in the terminal, so it cannot be read.\""),
+        "{card}"
+    );
+    assert!(card.contains("\"Go on without it\""), "{card}");
+    assert!(
+        card.contains("const controls = gone ? [decline] : [allow, decline];"),
+        "{card}"
+    );
+    assert!(card.contains("if (!gone) allow.addEventListener"), "{card}");
+    assert!(
+        card.contains(
+            "decline.addEventListener(\"click\", () => void decide(\"decline\", \"Not read\"))"
+        ),
+        "{card}"
+    );
+}
+
+/// Spec 126 requirement 10: a read is one line per command in the
+/// conversation, known by its readId so a reload never draws it twice, before
+/// the answer of its turn. The command shortens with its full text in
+/// `title`; the folder is never shortened away.
+#[test]
+fn app_js_terminal_read_line_is_drawn_live_and_after_reload_as_text() {
+    for name in [
+        "terminalReadFolderLabel",
+        "createTerminalReadLine",
+        "hasTerminalRead",
+        "insertLiveTerminalRead",
+        "renderTerminalReads",
+    ] {
+        let function = app_js_function(name);
+        for markup in [
+            "innerHTML",
+            "insertAdjacentHTML",
+            "outerHTML",
+            "renderMarkdown",
+        ] {
+            assert!(!function.contains(markup), "{name} uses {markup}");
+        }
+    }
+    let line = app_js_function("createTerminalReadLine");
+    for part in [
+        "\"Read from your terminal: \"",
+        "document.createElement(\"code\")",
+        "text.textContent = command.command || \"\"",
+        "text.title = command.command || \"\"",
+        "where.textContent = ` · in ${folder}`",
+        "terminalReadFolderLabel(command.folder, projectRepo)",
+        "element.dataset.readId = event.readId || \"\"",
+        "textContent",
+    ] {
+        assert!(line.contains(part), "{part}: {line}");
+    }
+    let notes = super::APP_JS[super::APP_JS
+        .find("const TERMINAL_READ_RESULT_NOTES = {")
+        .expect("the result notes")..]
+        .split("};")
+        .next()
+        .expect("notes end");
+    for (result, note) in [
+        ("passed", ""),
+        ("failed", " · failed"),
+        ("running", " · still running"),
+        ("ended", " · ended, result unknown"),
+        ("full_screen", " · full-screen program, nothing to read"),
+    ] {
+        assert!(
+            notes.contains(&format!("{result}: \"{note}\",")),
+            "{result}: {notes}"
+        );
+    }
+    let folder = app_js_function("terminalReadFolderLabel");
+    assert!(folder.contains("repositoryRelative("), "{folder}");
+    assert!(folder.contains("fileBaseName("), "{folder}");
+    let has = app_js_function("hasTerminalRead");
+    assert!(
+        has.contains("element.dataset.readId === String(readId || \"\")"),
+        "{has}"
+    );
+    let insert = app_js_function("insertLiveTerminalRead");
+    assert!(insert.contains("hasTerminalRead(event.readId)"), "{insert}");
+    assert!(insert.contains("answer.before(line)"), "{insert}");
+    let reload = app_js_function("renderTerminalReads");
+    assert!(reload.contains("hasTerminalRead(event.readId)"), "{reload}");
+    assert!(reload.contains("answers.findLast("), "{reload}");
+    assert!(reload.contains("answer.before(line)"), "{reload}");
+    let sse = app_js_function("processSseEvent");
+    assert!(sse.contains("event === \"terminal_read\""), "{sse}");
+    assert!(
+        sse.contains("insertLiveTerminalRead(payload, turn.sessionId)"),
+        "{sse}"
+    );
+    let load = app_js_function("loadSession");
+    assert!(
+        load.contains("renderTerminalReads(payload.terminalReads, currentSessionId)"),
+        "{load}"
+    );
+}
+
+/// Commands and folders of a terminal read are text, never markup.
+#[test]
+fn app_js_terminal_read_card_and_line_write_text_never_markup() {
+    for name in ["createTerminalReadCard", "createTerminalReadLine"] {
+        let body = app_js_function(name);
+        for markup in [
+            "innerHTML",
+            "insertAdjacentHTML",
+            "outerHTML",
+            "renderMarkdown",
+        ] {
+            assert!(!body.contains(markup), "{name} uses {markup}");
+        }
+        assert!(body.contains("textContent"), "{name} sets text");
+    }
 }
 
 /// Owner report 2026-11-27: the repo bar offered "Fix N errors" for as long as
@@ -4037,6 +4268,7 @@ fn app_js_other_pending_decisions_lock_the_composer() {
         r#"patch: "Apply or reject the patch first","#,
         r#"checks: "Decide the checks first","#,
         r#"fetch: "Allow or decline the fetch first","#,
+        r#"terminal_read: "Allow or decline the terminal read first","#,
         r#"round_budget: "Answer the round budget first","#,
         r#"fallback: "Answer the provider fallback first","#,
         r#"context_review: "Send or decline the context first","#,

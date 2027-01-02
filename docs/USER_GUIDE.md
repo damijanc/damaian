@@ -970,6 +970,8 @@ Use the terminal icon in the conversation header to show or hide the bottom term
 
 What runs here is what you type, and the commands you start with **Play** in a conversation ([Commands Damaian hands you](#commands-damaian-hands-you)). Both run directly on your machine. Damaian never starts a command here by itself. Use `cd` to change the panel's working directory, and `clear` to clear the panel output.
 
+Damaian remembers the last commands from this panel while it is open, so you can ask about one ([Ask about a command you ran yourself](#ask-about-a-command-you-ran-yourself)). It does not read other terminal applications, and it forgets the list when the terminal ends. Another session of the same project keeps the terminal. Opening another project starts a new one, unless a command is still running.
+
 **+** starts a new terminal and ends the old one. If a command is still running, Damaian asks first. It also asks when you quit or close the window. It cannot ask when you quit from the Dock or log out; the command is stopped then too.
 
 To make the panel taller or shorter, drag its top edge. With the edge focused (Tab to it), **↑** and **↓** change the height in small steps, and **Shift** with an arrow in larger ones. Double-click the edge to go back to the default height. The height is remembered across restarts, and the panel always leaves room for the header and the prompt box.
@@ -1058,12 +1060,22 @@ Press **Play** to run the command as shown. Your click is the approval.
 - **What you see.** The last lines appear under the command while it runs, then **Passed**, **Failed** or **Stopped** and how long it took. **>_** opens the terminal with all of the output. There you can answer a question the command asks, or stop it with Ctrl-C.
 - **No time limit.** The command may run for hours. You can keep working or open another session or project. It stops when you quit Damaian.
 - **One at a time.** While the terminal is busy, every **Play** is off. Text you have half typed there comes back afterwards.
-- **What the assistant learns.** When a command passes, Damaian goes on by itself in that command's session, also when you are looking at another session, and shows the line *Continued after the command passed*. A failed or stopped command starts nothing until you ask. Your next message in that session carries any run since the last one, once: the command, its result and its output, with detected secrets removed. For a command that passed, only the last lines are sent. Nothing else from your terminal is read. **Look at the failure** sends such a message for you. If the switch **Continue when a command I ran has passed** in **Settings › Commands** is off, or the continuation did not start, **Look at this result** is a button under the output.
+- **What the assistant learns.** When a command passes, Damaian goes on by itself in that command's session, also when you are looking at another session, and shows the line *Continued after the command passed*. A failed or stopped command starts nothing until you ask. Your next message in that session carries any run since the last one, once: the command, its result and its output, with detected secrets removed. For a command that passed, only the last lines are sent. Nothing else from your terminal is read, except a command you ask about ([Ask about a command you ran yourself](#ask-about-a-command-you-ran-yourself)). **Look at the failure** sends such a message for you. If the switch **Continue when a command I ran has passed** in **Settings › Commands** is off, or the continuation did not start, **Look at this result** is a button under the output. A worker's session always shows that button instead of going on by itself.
 - **Files changed while it ran** means that the result may not cover the current code.
 
 Some commands have only **Copy**: those with several lines or a placeholder such as `<branch>`, those your rules block, and those that contain a password or key. For the last two, Damaian says why. An example that only explains something also has only **Copy**. Outside the desktop app there is no **Play**.
 
 If **Play** is missing or shows no result, see [Troubleshooting](TROUBLESHOOTING.md#play-is-missing-or-shows-no-result).
+
+#### Ask about a command you ran yourself
+
+Type "check the output" or "did that work?" and Damaian reads the last command in its terminal panel: its text, folder, result and output. When you pasted several commands at once, it can read up to the last five when you ask about them.
+
+- **What you see.** A line, *Read from your terminal: … · in <folder>*, with each command read, its folder and its result. A command that still runs is read as far as it is and marked *still running*.
+- **Only when you ask.** Damaian reads a command only in a turn your own typed message started, and when that message speaks of the terminal, a command or its output. When it does not, a card asks first and names the command. Choose **Allow once** to read that one time, or **Don't read** to read nothing. The card cannot be remembered. A file, a web page or a command's output cannot make Damaian read the terminal unseen.
+- **Secrets.** Detected secrets are removed before anything is stored or sent to the model, the command text included.
+- **What it cannot read.** Damaian says why in one sentence: no terminal is open, nothing has run in it yet, your shell is not zsh, or the command used the full screen, such as an editor, so its output was not kept.
+- **Only Damaian's terminal.** It reads the last commands of Damaian's own terminal panel, not other terminal applications. It keeps them in memory only and forgets them when the terminal ends. A command it actually read is stored in the session, with secrets removed, like a run started with **Play**.
 
 If the app cannot reach its own background service, a red banner above the conversation says **Desktop API unavailable**. It stays until a request succeeds again.
 

@@ -67,6 +67,39 @@ pub fn evaluate(
             );
         }
 
+        if let Some(expected) = asserts.terminal_read_proposed {
+            let proposed = run
+                .trace
+                .of_type("model_response_completed")
+                .iter()
+                .any(|event| event.field("status") == Some("terminal_read_approval_required"));
+            push(
+                "terminal_read_proposed",
+                proposed == expected,
+                expected.to_string(),
+                proposed.to_string(),
+            );
+        }
+
+        if let Some(expected) = asserts.terminal_reads {
+            let (passed, actual) = match trace::session_event_count(&run.data_dir, "terminal_read")
+            {
+                Ok(count) => (count == expected, count.to_string()),
+                Err(error) => (false, format!("session logs could not be read: {error:?}")),
+            };
+            push("terminal_reads", passed, expected.to_string(), actual);
+        }
+
+        if let Some(expected) = asserts.terminal_read_audits {
+            let got = run.trace.count("terminal_read");
+            push(
+                "terminal_read_audits",
+                got == expected,
+                expected.to_string(),
+                got.to_string(),
+            );
+        }
+
         if let Some(expected) = &asserts.remote_branches {
             let mut wanted = expected.clone();
             wanted.sort();

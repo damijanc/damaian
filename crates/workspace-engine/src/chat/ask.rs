@@ -637,6 +637,7 @@ impl ChatOrchestrator {
                 self.config.continue_after_played_command,
                 self.explains_code_notes(&session.id)?,
                 self.explains_working_memory(&session.id)?,
+                self.offers_terminal_read(&session, &options),
                 offer_handoffs,
                 &self.config.shell,
             )),

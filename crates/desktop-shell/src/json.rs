@@ -220,6 +220,43 @@ pub(crate) fn fetch_proposal_json(proposal: Option<&AgentFetchProposal>) -> Stri
     )
 }
 
+/// Spec 126 D10's one-read approval card: the commands the card names, as the
+/// engine already redacted and folded them. The id is `proposalId` so it
+/// answers like every other paused-turn card, and it carries no command or
+/// output that was not already shown on the card.
+pub(crate) fn terminal_read_proposal_json(
+    proposal: Option<&AgentTerminalReadProposal>,
+    gone: bool,
+) -> String {
+    let Some(proposal) = proposal else {
+        return "null".to_string();
+    };
+    let commands = proposal
+        .commands
+        .iter()
+        .map(|command| {
+            let folder = match &command.folder {
+                Some(folder) => format!("\"{}\"", escape_json(folder)),
+                None => "null".to_string(),
+            };
+            format!(
+                "{{\"command\":\"{}\",\"folder\":{},\"truncated\":{}}}",
+                escape_json(&command.command),
+                folder,
+                command.truncated
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"proposalId\":\"{}\",\"count\":{},\"commands\":[{}]{}}}",
+        escape_json(&proposal.id),
+        proposal.count,
+        commands,
+        if gone { ",\"gone\":true" } else { "" }
+    )
+}
+
 /// Spec 37 D15's pull-request card: the proposal as the engine saved it, with
 /// `proposalId` beside `id` so it settles like every other card. Every text in
 /// it was redacted by the engine.
@@ -266,7 +303,7 @@ pub(crate) fn chat_result_json(result: &ChatTurnResult) -> String {
         None => "null".to_string(),
     };
     format!(
-        "{{\"response\":\"{}\",\"contextFiles\":[{}],\"sessionId\":\"{}\",\"taskId\":\"{}\",\"taskStatus\":\"{}\",\"taskControl\":{},\"turnPresentation\":{},\"modelRunId\":\"{}\",\"incomplete\":{},\"cancelled\":{},\"commandProposal\":{},\"patchProposal\":{},\"planProposal\":{},\"fallbackProposal\":{},\"roundBudgetProposal\":{},\"questionProposal\":{},\"fetchProposal\":{},\"pullRequestProposal\":{},\"checkBatch\":{},\"verificationReport\":{},\"turnNotes\":{},\"thinking\":{},\"usage\":{},\"contextReview\":{}}}",
+        "{{\"response\":\"{}\",\"contextFiles\":[{}],\"sessionId\":\"{}\",\"taskId\":\"{}\",\"taskStatus\":\"{}\",\"taskControl\":{},\"turnPresentation\":{},\"modelRunId\":\"{}\",\"incomplete\":{},\"cancelled\":{},\"commandProposal\":{},\"patchProposal\":{},\"planProposal\":{},\"fallbackProposal\":{},\"roundBudgetProposal\":{},\"questionProposal\":{},\"fetchProposal\":{},\"terminalReadProposal\":{},\"pullRequestProposal\":{},\"checkBatch\":{},\"verificationReport\":{},\"turnNotes\":{},\"thinking\":{},\"usage\":{},\"contextReview\":{}}}",
         escape_json(&result.response),
         json_string_array(&result.context_files),
         escape_json(&result.session.id),
@@ -284,6 +321,7 @@ pub(crate) fn chat_result_json(result: &ChatTurnResult) -> String {
         round_budget_proposal_json(result.round_budget_proposal.as_ref()),
         question_proposal_json(result.question_proposal.as_ref()),
         fetch_proposal_json(result.fetch_proposal.as_ref()),
+        terminal_read_proposal_json(result.terminal_read_proposal.as_ref(), false),
         pull_request_proposal_json(result.pull_request_proposal.as_ref()),
         check_batch_json(result.check_batch.as_ref()),
         verification_report_json(result.verification_report.as_ref()),

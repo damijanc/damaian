@@ -188,6 +188,8 @@ pub(crate) fn profile_permits(
         // Spec 125: a working memory authorises nothing either.
         | ToolAction::SaveMemory(_)
         | ToolAction::OpenMemory(_)
+        // Spec 126: reading the terminal changes nothing in the project.
+        | ToolAction::TerminalRead(_)
         // Spec 122: nor does a setup, whose commands each keep their approval.
         | ToolAction::ProposeSetup(_)
         | ToolAction::SelectTests(_)
@@ -301,6 +303,8 @@ pub(crate) fn mode_permits(
         // Spec 125: saving or opening what the user said changes nothing in the project.
         | ToolAction::SaveMemory(_)
         | ToolAction::OpenMemory(_)
+        // Spec 126 requirement 15: read-only, so in every mode.
+        | ToolAction::TerminalRead(_)
         | ToolAction::McpToolSearch { .. }
         // Spec 118 §5.4: `use_skill` only reads a skill's text or one bundled
         // file inside the package; it is allowed in every mode, like

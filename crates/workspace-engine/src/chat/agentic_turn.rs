@@ -1337,6 +1337,7 @@ impl ChatOrchestrator {
                         failure_baseline: None,
                         fetch_call: None,
                         context_review: None,
+                        terminal_read: None,
                     })?;
                     self.note_pending_approvals(
                         &st.session,
@@ -2712,6 +2713,14 @@ impl ChatOrchestrator {
                         kind: PULL_REQUEST_APPROVAL_KIND.to_string(),
                         proposal_id: proposal.id.clone(),
                     })
+            })
+            .or_else(|| {
+                proposals.terminal_read.as_ref().map(|proposal| {
+                    crate::session::PendingApprovalRef {
+                        kind: "terminal_read".to_string(),
+                        proposal_id: proposal.id.clone(),
+                    }
+                })
             });
         let pending_question = proposals
             .question
@@ -2987,6 +2996,8 @@ impl ChatOrchestrator {
                         "fetch_approval_required".to_string()
                     } else if proposals.pull_request.is_some() {
                         "pull_request_review_required".to_string()
+                    } else if proposals.terminal_read.is_some() {
+                        "terminal_read_approval_required".to_string()
                     } else if stop_reason == StopReason::ToolBudget {
                         "tool_budget_exhausted".to_string()
                     } else if stop_reason == StopReason::TokenBudget {
@@ -3021,6 +3032,7 @@ impl ChatOrchestrator {
             && proposals.plan.is_none()
             && proposals.question.is_none()
             && proposals.fetch.is_none()
+            && proposals.terminal_read.is_none()
         {
             self.seal_turn_checkpoint(st.repository_root, &st.session, &st.task);
         }
@@ -3099,6 +3111,7 @@ impl ChatOrchestrator {
             estimated_cost,
             task_control,
             turn_presentation,
+            terminal_read_proposal: proposals.terminal_read,
         })
     }
 
@@ -3217,6 +3230,7 @@ impl ChatOrchestrator {
             estimated_cost,
             task_control,
             turn_presentation,
+            terminal_read_proposal: None,
         })
     }
 }

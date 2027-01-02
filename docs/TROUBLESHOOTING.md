@@ -95,6 +95,7 @@ coding agents are in [AGENTS.md](../AGENTS.md).
 | Semantic search does nothing | [Semantic search does nothing](#semantic-search-does-nothing) |
 | The terminal panel fails to start | [Terminal panel problems](#terminal-panel-problems) |
 | A command in an answer has no **Play** button, **Play** stays off, or its result is missing | [Play is missing or shows no result](#play-is-missing-or-shows-no-result) |
+| Damaian says it cannot read the terminal, or a card asks before reading it | [Damaian cannot read the terminal](#damaian-cannot-read-the-terminal) |
 | Token figures always read "estimated", or are missing | [Token figures are always "estimated"](#token-figures-are-always-estimated), [A turn shows no token line at all](#a-turn-shows-no-token-line-at-all) |
 | Cache hit rate reads "not reported", or seems low | [Cache hit rate](#cache-hit-rate-reads-not-reported-or-seems-low) |
 | The app forgot my projects | [Web UI state (localStorage)](#web-ui-state-localstorage) |
@@ -1184,6 +1185,7 @@ Event types grouped by what they tell you:
 | Pending decisions | `pending_decision_superseded` ([An older decision card is gone](#an-older-decision-card-is-gone)) |
 | Patches | `patch_proposed`, `edit_patch_ready_for_approval`, `edit_failed`, `patch_applied`, `patch_hunks_rejected`, `patch_rollback_started`, `patch_rolled_back`, `stored_patch_applied`, `stored_patch_files_rejected`, `stored_patch_rejected`, `stored_patch_rolled_back`, `patch_superseded` ([Patch apply fails with a conflict](#patch-apply-fails-with-a-conflict)) |
 | Commands | `command_proposed`, `command_proposal_stored`, `command_executed`, `stored_command_executed`, `stored_command_rejected`, `command_allowlisted`, `command_rule_override`, `repository_allowlist_migrated` |
+| Terminal | `terminal_read` ([Damaian cannot read the terminal](#damaian-cannot-read-the-terminal)) |
 | Files & repo | `file_read`, `file_modified`, `file_restored`, `directory_listed`, `content_searched`, `repository_indexed`, `repository_map_rebuilt`, `symbol_index_rebuilt`, `git_status_read`, `git_diff_read`, `git_log_read`, `git_worktrees_listed` |
 | Checkpoints | `checkpoint_created`, `checkpoint_creation_failed`, `checkpoint_files_skipped`, `checkpoint_paths_added`, `checkpoint_restored`, `checkpoint_conflicted`, `checkpoint_cleanup` |
 | MCP | `mcp_tools_listed`, `mcp_tool_called`, `mcp_tool_call_failed`, `mcp_tool_call_declined`, `mcp_discovery_failed`, `mcp_inventory_write_failed` ([Invocation history](#invocation-history)) |
@@ -5075,8 +5077,9 @@ The shell has not shown its first prompt. It may be asking something, or
 `~/.zshrc` starts another program, such as another shell. See the check below.
 
 **"Damaian can't see when this command ends".** Only zsh tells Damaian when a
-command ends. In another shell, such as bash, the command runs, but its result
-and output are only in the terminal. Set zsh as your login shell to change that.
+command ends and reports its text. In another shell, such as bash, the command
+runs, but its result and output are only in the terminal and Damaian cannot
+read them when you ask. Set zsh as your login shell to change that.
 
 **"The shell did not accept this command", or "the command is not complete".** The
 command has a mistake, such as a missing quote. Nothing ran.
@@ -5095,6 +5098,44 @@ If the problem is gone, look in `~/.zshrc` for a line that sets
 another shell with `exec`.
 
 Each run is in the audit log as `command_executed` with the purpose `chat_block`.
+
+### Damaian cannot read the terminal
+
+Damaian reads a command you ran in its terminal when your typed message asks
+about it, or after you allow its card
+([User Guide](USER_GUIDE.md#ask-about-a-command-you-ran-yourself)). It reads
+Damaian's own terminal panel only, never another terminal application, and only
+in the desktop app: the command-line tool, a browser and a worker session have
+no such tool.
+
+**What the assistant says, and what helps:**
+
+- **"There is no terminal open to read"** — Open Damaian's terminal and run the
+  command there.
+- **"Nothing has run in the terminal yet to read"** — Run the command in
+  Damaian's terminal first; only commands run there are remembered.
+- **"The shell does not mark its commands"** — Only zsh reports what command
+  ran. Set zsh as your login shell; commands in bash or another shell cannot be
+  read.
+- **A full-screen program, such as an editor** — Damaian says its output was not
+  kept. Run a command that prints its result to the terminal and ask again.
+- **"The command is no longer in the terminal"** on a reloaded card — The
+  command has dropped out of the last five, or the terminal was replaced, as
+  when you open another project. Choose **Go on without it** and ask again to
+  read the current commands.
+
+**A card appeared although I asked.** Damaian compares your message with a fixed
+table of wordings for the terminal, a command or its output. A wording it does
+not recognise counts as not asking, and text inside a code block or a quoted
+line is ignored. Choose **Allow once** and it reads the command named on the
+card; **Don't read** reads nothing. The card is for one read only and cannot be
+remembered.
+
+**What is recorded.** Each read appends one `terminal_read` audit event with the
+session, task, read id, the number of commands and each command's result
+(`passed`, `failed`, `running`, `ended` or `full_screen`). It never holds the
+command text or its output. The session keeps the read as its own record, with
+detected secrets removed.
 
 ### Token figures are always "estimated"
 

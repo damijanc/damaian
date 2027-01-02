@@ -347,6 +347,57 @@ mod tests {
         assert_eq!(back.body, request.body);
     }
 
+    /// Spec 126 D9: the snapshot the shell attached rides the forwarded
+    /// request whole, quotes, line breaks and all, so the host reads the same
+    /// commands the shell's terminal has.
+    #[test]
+    fn a_forwarded_turn_carries_the_terminal_snapshot_whole_to_the_host() {
+        let snapshot = workspace_engine::chat::TerminalSnapshot::Available {
+            commands: vec![workspace_engine::chat::TerminalCommand {
+                command: "printf 'a\\nb'".to_string(),
+                command_truncated: false,
+                folder: Some("/work/it's here".to_string()),
+                started_at_ms: 1_000,
+                ended_at_ms: Some(2_000),
+                exit_code: Some(0),
+                output: "a\nb \"quoted\" ✓".to_string(),
+                full_screen: false,
+            }],
+        };
+        let body = crate::body_with_terminal_snapshot(
+            "repo=%2Fx&typed=true&prompt=line%0Abreak",
+            Some(&snapshot),
+        );
+        let request = Request {
+            method: "POST".to_string(),
+            path: "/api/ask-stream".to_string(),
+            query: HashMap::new(),
+            headers: HashMap::from([("origin".to_string(), "tauri://localhost".to_string())]),
+            body,
+            upload: Vec::new(),
+        };
+        let line = request_line(&request);
+        assert!(!line.contains('\n'), "one line on the socket");
+        let Value::Object(mut fields) = serde_json::from_str(&line).unwrap() else {
+            panic!("not an object");
+        };
+        let back = request_from(&mut fields).unwrap();
+        assert_eq!(back.body, request.body);
+        let form = crate::parse_form(&back.body);
+        let delivered = crate::parse_terminal_snapshot(
+            form.get(crate::TERMINAL_SNAPSHOT_FIELD)
+                .expect("the forwarded field"),
+        )
+        .expect("the host reads the forwarded snapshot");
+        assert_eq!(delivered, snapshot);
+        // A snapshot the page sent is not part of what gets forwarded.
+        let dropped = crate::body_with_terminal_snapshot(
+            "repo=%2Fx&typed=true&terminal_snapshot=planted",
+            None,
+        );
+        assert_eq!(dropped, "repo=%2Fx&typed=true");
+    }
+
     #[test]
     fn the_host_takes_only_well_formed_arguments() {
         let args = |list: &[&str]| {

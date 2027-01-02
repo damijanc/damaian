@@ -2,6 +2,8 @@
 //! request runners behind them.
 
 use super::*;
+use crate::routes::Route;
+use crate::terminal_recent::{NoRecentCommands, RecentCommands};
 
 pub(crate) fn handle_ask(stream: &mut dyn Write, request: &Request) -> Result<(), String> {
     let form = parse_form(&request.body);
@@ -133,6 +135,331 @@ pub(crate) fn fetch_decision_error_code(error: &str) -> &'static str {
 pub(crate) fn fetch_decision_error_json(code: &str, message: &str) -> String {
     let message = escape_json(message);
     format!("{{\"error\":\"{message}\",\"code\":\"{code}\",\"message\":\"{message}\"}}")
+}
+
+/// The streaming terminal-read decision, as `/api/resume-terminal-read-stream`
+/// (spec 126 D10). It answers the one-read card: `allow` reads the commands
+/// the card named out of the snapshot the shell attached to this request, and
+/// `decline` reads nothing and tells the model so.
+pub(crate) fn handle_resume_terminal_read_stream(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    write_event_stream_headers(stream, request)?;
+    stream_decision_turn(stream, decision_id(&form), move |cancel, events| {
+        run_terminal_read_decision_request(&form, cancel, events)
+    })
+}
+
+/// The non-streaming fallback, as `/api/terminal-read-decision`, shaped like
+/// `/api/fetch-decision`: a wrong-kind pause or an unknown decision becomes a
+/// stated `{error, code, message}` instead of an SSE failure event.
+pub(crate) fn handle_terminal_read_decision(
+    stream: &mut dyn Write,
+    request: &Request,
+) -> Result<(), String> {
+    let form = parse_form(&request.body);
+    let (events, _discard) = std::sync::mpsc::channel();
+    match run_terminal_read_decision_request(&form, &CancelToken::new(), &events) {
+        Ok(result) => write_response(
+            stream,
+            request,
+            200,
+            "application/json",
+            &chat_result_json(&result),
+        ),
+        Err(error) => {
+            let code = terminal_read_decision_error_code(&error);
+            write_response(
+                stream,
+                request,
+                400,
+                "application/json",
+                &terminal_read_decision_error_json(code, &error),
+            )
+        }
+    }
+}
+
+/// A stable code for a refused terminal-read decision, so the client can branch
+/// without reading prose.
+pub(crate) fn terminal_read_decision_error_code(error: &str) -> &'static str {
+    if error.contains("No pending chat command") || error.contains("No pending chat turn") {
+        "no_pending_terminal_read"
+    } else if error.starts_with("Unknown terminal read decision") {
+        "invalid_decision"
+    } else if error.contains("resume it with") || error.contains("more than one kind of pause") {
+        "not_terminal_read_pause"
+    } else {
+        "terminal_read_decision_failed"
+    }
+}
+
+pub(crate) fn terminal_read_decision_error_json(code: &str, message: &str) -> String {
+    let message = escape_json(message);
+    format!("{{\"error\":\"{message}\",\"code\":\"{code}\",\"message\":\"{message}\"}}")
+}
+
+/// Answers the one-read terminal approval card (spec 126 D10).
+fn run_terminal_read_decision_request(
+    form: &HashMap<String, String>,
+    cancel: &CancelToken,
+    events: &std::sync::mpsc::Sender<TurnEvent>,
+) -> Result<ChatTurnResult, String> {
+    run_terminal_read_decision_request_with(form, cancel, events, &mut |config| {
+        chat_model_adapter(config, || resolve_shell_model_api_key(config))
+    })
+}
+
+pub(crate) fn run_terminal_read_decision_request_with(
+    form: &HashMap<String, String>,
+    cancel: &CancelToken,
+    events: &std::sync::mpsc::Sender<TurnEvent>,
+    adapter_for: &mut AdapterFor<'_>,
+) -> Result<ChatTurnResult, String> {
+    let repo = required_form(form, "repo")?;
+    let proposal_id = required_form(form, "proposal_id")?;
+    let session_id = required_form(form, "session_id")?;
+    let decision = match required_form(form, "decision")?.as_str() {
+        "allow" => TerminalReadDecision::Allow,
+        "decline" => TerminalReadDecision::Decline,
+        other => {
+            return Err(format!(
+                "Unknown terminal read decision: {other}. Expected allow or decline."
+            ));
+        }
+    };
+    let engine = turn_engine(&repo, form)?;
+    refuse_mcp_server_turn(&engine, &session_id)?;
+    let mut adapter = adapter_for(&engine.config)?;
+    let mut on_token = |token: &str| {
+        let _ = events.send(TurnEvent::Token(token.to_string()));
+    };
+    let mut on_progress = |progress: TurnProgress| {
+        if let Some(event) = turn_progress_event(progress) {
+            let _ = events.send(event);
+        }
+    };
+    let notes = lanes::turn_notes();
+    let mut sink = TurnSink {
+        on_token: &mut on_token,
+        on_progress: &mut on_progress,
+        cancel,
+        steering: notes.as_deref().map(lanes::NoteQueue::steering),
+    };
+    engine
+        .chat_orchestrator
+        .resume_after_terminal_read_decision(
+            &proposal_id,
+            decision,
+            "desktop_user",
+            adapter.as_mut(),
+            &mut sink,
+        )
+        .map_err(|error| error.to_string())
+}
+
+/// The form field the shell carries the terminal's last commands in, on its
+/// way to the turn's process (spec 126 D9). Never accepted from the browser.
+pub(crate) const TERMINAL_SNAPSHOT_FIELD: &str = "terminal_snapshot";
+
+/// The app's terminal, as this request's turn will read it (spec 126 D9).
+/// `Unavailable(NoTerminal)` where the app has a terminal but none is open.
+pub(crate) fn current_terminal_snapshot() -> TerminalSnapshot {
+    let Some(id) = terminal_page::current_terminal_id() else {
+        return TerminalSnapshot::Unavailable {
+            reason: TerminalUnavailable::NoTerminal,
+        };
+    };
+    snapshot_of_recent(terminal::recent_commands(&id))
+}
+
+fn snapshot_of_recent(commands: RecentCommands) -> TerminalSnapshot {
+    match commands {
+        RecentCommands::Available(commands) => TerminalSnapshot::Available {
+            commands: commands
+                .into_iter()
+                .map(|command| TerminalCommand {
+                    command: command.command,
+                    command_truncated: command.command_truncated,
+                    folder: command
+                        .folder
+                        .map(|folder| folder.to_string_lossy().into_owned()),
+                    started_at_ms: command.started_at_ms,
+                    ended_at_ms: command.ended_at_ms,
+                    exit_code: command.exit_code,
+                    output: command.output,
+                    full_screen: command.full_screen,
+                })
+                .collect(),
+        },
+        RecentCommands::Unavailable(reason) => TerminalSnapshot::Unavailable {
+            reason: match reason {
+                NoRecentCommands::NoTerminal => TerminalUnavailable::NoTerminal,
+                NoRecentCommands::NoCommandYet => TerminalUnavailable::NoCommandYet,
+                NoRecentCommands::UnmarkedShell => TerminalUnavailable::UnmarkedShell,
+            },
+        },
+    }
+}
+
+/// Whether this request may carry the terminal's last commands (spec 126 D9):
+/// a turn the user typed, or a resume of a paused turn a typed message
+/// started, the one-read terminal card included.
+fn request_takes_terminal_snapshot(route: Route, form: &HashMap<String, String>) -> bool {
+    if !route.is_session_work() {
+        return false;
+    }
+    if matches!(route, Route::Ask | Route::AskStream)
+        && form.get("typed").is_some_and(|value| value == "true")
+    {
+        return true;
+    }
+    let Some(proposal_id) = decision_id(form) else {
+        return false;
+    };
+    let Ok(data_dir) = effective_data_dir() else {
+        return false;
+    };
+    PausedTurns::new(data_dir).typed_message(&proposal_id)
+}
+
+/// Rebuilds a form body without any snapshot the client sent, adding
+/// `snapshot` when the shell has one.
+pub(crate) fn body_with_terminal_snapshot(
+    body: &str,
+    snapshot: Option<&TerminalSnapshot>,
+) -> String {
+    let has_field = body.split('&').any(|part| {
+        let key = part.split_once('=').map_or(part, |(key, _)| key);
+        percent_decode(key) == TERMINAL_SNAPSHOT_FIELD
+    });
+    if !has_field && snapshot.is_none() {
+        return body.to_string();
+    }
+    let mut kept = Vec::new();
+    for part in body.split('&').filter(|part| !part.is_empty()) {
+        let key = part.split_once('=').map_or(part, |(key, _)| key);
+        if percent_decode(key) == TERMINAL_SNAPSHOT_FIELD {
+            continue;
+        }
+        kept.push(part);
+    }
+    let mut rebuilt = kept.join("&");
+    if let Some(snapshot) = snapshot
+        && let Ok(json) = serde_json::to_string(snapshot)
+    {
+        if !rebuilt.is_empty() {
+            rebuilt.push('&');
+        }
+        rebuilt.push_str(TERMINAL_SNAPSHOT_FIELD);
+        rebuilt.push('=');
+        rebuilt.push_str(&percent_encode(&json));
+    }
+    rebuilt
+}
+
+/// What the shell passes on for a session-work request (spec 126 D9): a
+/// snapshot the browser sent is always dropped, and the app's own terminal is
+/// added when this request may carry one. The same path serves a turn in the
+/// shell and one forwarded to the session's own process.
+pub(crate) fn body_with_shell_terminal_snapshot(route: Route, body: &str) -> String {
+    let snapshot =
+        if chat_commands_enabled() && request_takes_terminal_snapshot(route, &parse_form(body)) {
+            Some(current_terminal_snapshot())
+        } else {
+            None
+        };
+    body_with_terminal_snapshot(body, snapshot.as_ref())
+}
+
+/// The `TerminalSnapshot` the shell put in the form, or `None` when the field
+/// is missing or unreadable. Read as loose JSON rather than through the
+/// engine's derive: its `TerminalSnapshot` is internally tagged and carries
+/// `u128` milliseconds, which serde's buffered tagged-enum path cannot read
+/// back. Never an error, and never quotes what it read.
+pub(crate) fn parse_terminal_snapshot(raw: &str) -> Option<TerminalSnapshot> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let object = value.as_object()?;
+    match object.get("state")?.as_str()? {
+        "available" => {
+            let commands = object
+                .get("commands")
+                .and_then(serde_json::Value::as_array)
+                .map(|commands| {
+                    commands
+                        .iter()
+                        .filter_map(terminal_command_from_json)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            Some(TerminalSnapshot::Available { commands })
+        }
+        "unavailable" => Some(TerminalSnapshot::Unavailable {
+            reason: match object.get("reason")?.as_str()? {
+                "no_terminal" => TerminalUnavailable::NoTerminal,
+                "no_command_yet" => TerminalUnavailable::NoCommandYet,
+                "unmarked_shell" => TerminalUnavailable::UnmarkedShell,
+                _ => return None,
+            },
+        }),
+        _ => None,
+    }
+}
+
+fn terminal_command_from_json(value: &serde_json::Value) -> Option<TerminalCommand> {
+    let object = value.as_object()?;
+    let text = |key: &str| -> Option<String> {
+        object
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    let millis = |key: &str| -> Option<u128> {
+        object
+            .get(key)
+            .and_then(serde_json::Value::as_u64)
+            .map(u128::from)
+    };
+    Some(TerminalCommand {
+        command: text("command").unwrap_or_default(),
+        command_truncated: object
+            .get("command_truncated")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        folder: text("folder"),
+        started_at_ms: millis("started_at_ms").unwrap_or(0),
+        ended_at_ms: millis("ended_at_ms"),
+        exit_code: object
+            .get("exit_code")
+            .and_then(serde_json::Value::as_i64)
+            .and_then(|code| i32::try_from(code).ok()),
+        output: text("output").unwrap_or_default(),
+        full_screen: object
+            .get("full_screen")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+/// Installs the terminal snapshot the shell forwarded with this request (spec
+/// 126 D9). A missing or unreadable field is no snapshot, never an error: the
+/// snapshot is never part of a message or a log.
+fn install_terminal_snapshot(engine: &mut WorkspaceEngine, form: &HashMap<String, String>) {
+    let snapshot = form
+        .get(TERMINAL_SNAPSHOT_FIELD)
+        .and_then(|raw| parse_terminal_snapshot(raw));
+    engine.chat_orchestrator.set_terminal_commands(snapshot);
+}
+
+/// The engine a chat turn or a resume request runs on, with the terminal's
+/// last commands the shell forwarded with this request installed for this
+/// request only.
+fn turn_engine(repo: &str, form: &HashMap<String, String>) -> Result<WorkspaceEngine, String> {
+    let mut engine = chat_engine(config_for_repo_with_model_options(repo, form)?);
+    install_terminal_snapshot(&mut engine, form);
+    Ok(engine)
 }
 
 pub(crate) fn handle_verify_stream(
@@ -364,7 +691,7 @@ fn run_resume_command_request(
     let repo = required_form(form, "repo")?;
     let proposal_id = required_form(form, "proposal_id")?;
     let approved = form.get("approved").map(String::as_str) == Some("true");
-    let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
+    let engine = turn_engine(&repo, form)?;
 
     if !engine
         .chat_orchestrator
@@ -452,7 +779,7 @@ pub(crate) fn run_fetch_decision_request_with(
             ));
         }
     };
-    let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
+    let engine = turn_engine(&repo, form)?;
     refuse_mcp_server_turn(&engine, &session_id)?;
     let mut adapter = adapter_for(&engine.config)?;
     let mut on_token = |token: &str| {
@@ -493,7 +820,7 @@ fn run_verify_request(
 ) -> Result<ChatTurnResult, String> {
     let repo = required_form(form, "repo")?;
     let session_id = required_form(form, "session_id")?;
-    let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
+    let engine = turn_engine(&repo, form)?;
     refuse_mcp_server_turn(&engine, &session_id)?;
     let mut adapter = chat_model_adapter(&engine.config, || {
         resolve_shell_model_api_key(&engine.config)
@@ -531,7 +858,7 @@ fn run_continue_repair_request(
 ) -> Result<ChatTurnResult, String> {
     let repo = required_form(form, "repo")?;
     let session_id = required_form(form, "session_id")?;
-    let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
+    let engine = turn_engine(&repo, form)?;
     refuse_mcp_server_turn(&engine, &session_id)?;
     let mut adapter = chat_model_adapter(&engine.config, || {
         resolve_shell_model_api_key(&engine.config)
@@ -570,7 +897,7 @@ fn run_try_to_fix_request(
 ) -> Result<ChatTurnResult, String> {
     let repo = required_form(form, "repo")?;
     let session_id = required_form(form, "session_id")?;
-    let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
+    let engine = turn_engine(&repo, form)?;
     refuse_mcp_server_turn(&engine, &session_id)?;
     // Check before resolving a key: a stale click says why in plain words.
     engine
@@ -614,7 +941,7 @@ fn run_leave_failing_request(
 ) -> Result<ChatTurnResult, String> {
     let repo = required_form(form, "repo")?;
     let session_id = required_form(form, "session_id")?;
-    let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
+    let engine = turn_engine(&repo, form)?;
     refuse_mcp_server_turn(&engine, &session_id)?;
     engine
         .chat_orchestrator
@@ -711,7 +1038,7 @@ pub(crate) fn run_continue_task_request_with(
         .get("note")
         .map(|note| note.trim())
         .filter(|note| !note.is_empty());
-    let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
+    let engine = turn_engine(&repo, form)?;
     refuse_mcp_server_turn(&engine, &session_id)?;
     let mut adapter = adapter_for(&engine.config)?;
     let mut on_token = |token: &str| {
@@ -755,7 +1082,7 @@ fn run_resume_checks_request(
     let repo = required_form(form, "repo")?;
     let proposal_id = required_form(form, "proposal_id")?;
     let decisions = parse_check_decisions(&required_form(form, "decisions")?)?;
-    let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
+    let engine = turn_engine(&repo, form)?;
     // *Allow Always* is still per check and exact-command: it writes the same
     // repository-qualified allowlist entry the single command card does, before
     // the resumed turn runs anything (spec 23 proposal §5.3).
@@ -859,7 +1186,7 @@ pub(crate) fn run_resume_plan_request(
     // unchanged. The engine decides whether it matches the review, is within
     // the effective ceiling, or is allowed at all.
     let budget = parse_task_budget(form.get("budget"))?;
-    let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
+    let engine = turn_engine(&repo, form)?;
 
     let mut adapter = chat_model_adapter(&engine.config, || {
         resolve_shell_model_api_key(&engine.config)
@@ -935,7 +1262,7 @@ fn run_resume_context_request(
             ));
         }
     };
-    let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
+    let engine = turn_engine(&repo, form)?;
 
     let mut model_adapter: Box<dyn ModelAdapter> = match decision {
         ContextDecision::Send => chat_model_adapter(&engine.config, || {
@@ -1016,7 +1343,7 @@ pub(crate) fn run_answer_question_request(
         ),
         None => None,
     };
-    let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
+    let engine = turn_engine(&repo, form)?;
 
     // `has_pending_chat_command` is true for every non-question pause. Asking
     // for one of those here is a client error, and checking before the adapter
@@ -1115,13 +1442,15 @@ pub(crate) fn resume_fallback_decision(
 ) -> Result<ChatTurnResult, String> {
     let proposal_id = required_form(form, "proposal_id")?;
     let approved = form.get("approved").map(String::as_str) == Some("true");
-    let configured = engine_for(None)?;
+    let mut configured = engine_for(None)?;
+    install_terminal_snapshot(&mut configured, form);
     let target = PausedTurns::new(&configured.config.data_dir)
         .provider_fallback_target(&proposal_id)
         .ok_or_else(|| format!("No pending provider fallback offer for proposal: {proposal_id}"))?;
 
     let (engine, mut adapter): (WorkspaceEngine, Box<dyn ModelAdapter>) = if approved {
-        let engine = engine_for(Some(&target))?;
+        let mut engine = engine_for(Some(&target))?;
+        install_terminal_snapshot(&mut engine, form);
         let adapter = adapter_for(&engine.config)?;
         (engine, adapter)
     } else {
@@ -1172,10 +1501,7 @@ fn run_resume_round_budget_request(
         form,
         cancel,
         events,
-        &|| {
-            let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
-            Ok(engine)
-        },
+        &|| turn_engine(&repo, form),
         &mut |config| chat_model_adapter(config, || resolve_shell_model_api_key(config)),
     )
 }
@@ -1324,6 +1650,7 @@ pub(crate) fn turn_progress_event(progress: TurnProgress) -> Option<TurnEvent> {
             event,
         }))),
         TurnProgress::WorkingMemory(line) => Some(TurnEvent::WorkingMemory(Box::new(line))),
+        TurnProgress::TerminalRead(event) => Some(TurnEvent::TerminalRead(event)),
         TurnProgress::Paused | TurnProgress::Resumed | TurnProgress::ProtectedPaths(_) => None,
     }
 }
@@ -1366,7 +1693,7 @@ pub(crate) fn run_continue_after_command_request_with(
     let repo = required_form(form, "repo")?;
     let session_id = required_form(form, "session_id")?;
     let run_id = required_form(form, "continue_run")?;
-    let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
+    let engine = turn_engine(&repo, form)?;
     refuse_mcp_server_turn(&engine, &session_id)?;
     let mut adapter = adapter_for(&engine.config)?;
     let mut on_token = |token: &str| {
@@ -1584,7 +1911,7 @@ pub(crate) fn run_chat_request_with(
         .get("session_id")
         .map(String::as_str)
         .filter(|value| !value.is_empty());
-    let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
+    let engine = turn_engine(&repo, form)?;
     if let Some(session_id) = session_id {
         refuse_mcp_server_turn(&engine, session_id)?;
     }
@@ -1785,5 +2112,619 @@ pub(crate) fn resume_decision_options(form: &HashMap<String, String>) -> ResumeD
             .get("allow_browser_diagnostics_for_session")
             .map(String::as_str)
             == Some("true"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat_command_route_tests::chat_commands_test_lock;
+    use crate::tests::{
+        get_for_test, isolated_data_dir, json_of, percent_encode_for_test, serve_for_test,
+        temp_shell_repo,
+    };
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+    use workspace_engine::chat::AgentTerminalReadCommand;
+    use workspace_engine::{MockModelAdapter, ModelRequest, ModelRun, TaskStatus, ToolCall};
+
+    fn snapshot_with(command: &str, output: &str) -> TerminalSnapshot {
+        TerminalSnapshot::Available {
+            commands: vec![TerminalCommand {
+                command: command.to_string(),
+                command_truncated: false,
+                folder: Some("/work".to_string()),
+                started_at_ms: 1_000,
+                ended_at_ms: Some(2_000),
+                exit_code: Some(0),
+                output: output.to_string(),
+                full_screen: false,
+            }],
+        }
+    }
+
+    fn repo(name: &str) -> std::path::PathBuf {
+        isolated_data_dir();
+        let repo = temp_shell_repo(name);
+        std::fs::write(repo.join("README.md"), "# Terminal read\n").unwrap();
+        repo
+    }
+
+    fn form_of(repo: &Path, fields: &[(&str, &str)]) -> HashMap<String, String> {
+        let mut form = HashMap::from([("repo".to_string(), repo.to_string_lossy().to_string())]);
+        for (key, value) in fields {
+            form.insert(key.to_string(), value.to_string());
+        }
+        form
+    }
+
+    /// Records every request the model got and answers a fixed text.
+    struct Recorder {
+        requests: Mutex<Vec<ModelRequest>>,
+        answer: String,
+    }
+
+    struct Recording(Arc<Recorder>);
+
+    impl ModelAdapter for Recording {
+        fn stream_response(
+            &mut self,
+            request: &ModelRequest,
+            cancel: &CancelToken,
+            on_token: &mut dyn FnMut(&str),
+            on_wait: &mut dyn FnMut(u64),
+        ) -> workspace_engine::Result<ModelRun> {
+            self.0.requests.lock().unwrap().push(request.clone());
+            MockModelAdapter::new(self.0.answer.clone())
+                .stream_response(request, cancel, on_token, on_wait)
+        }
+    }
+
+    fn recorder(answer: &str) -> Arc<Recorder> {
+        Arc::new(Recorder {
+            requests: Mutex::new(Vec::new()),
+            answer: answer.to_string(),
+        })
+    }
+
+    fn recording(recorded: &Arc<Recorder>) -> Box<dyn ModelAdapter> {
+        Box::new(Recording(Arc::clone(recorded)))
+    }
+
+    fn request_text(recorder: &Arc<Recorder>) -> String {
+        recorder
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|request| format!("{request:?}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn offered_tools(recorder: &Arc<Recorder>) -> Vec<String> {
+        recorder
+            .requests
+            .lock()
+            .unwrap()
+            .first()
+            .and_then(|request| request.tools.clone())
+            .map(|tools| tools.into_iter().map(|tool| tool.name).collect())
+            .unwrap_or_default()
+    }
+
+    /// Every file under `dir`, as text, for the “nothing was stored” checks.
+    fn all_stored_text(dir: &Path) -> String {
+        let mut text = String::new();
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(folder) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(&folder) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if let Ok(content) = std::fs::read_to_string(&path) {
+                    text.push_str(&content);
+                    text.push('\n');
+                }
+            }
+        }
+        text
+    }
+
+    /// Runs a typed turn whose model calls `read_terminal` without the user's
+    /// message asking, so the turn pauses on the one-read card.
+    fn paused_on_terminal_read(repo: &Path, snapshot: &TerminalSnapshot) -> (String, String) {
+        let snapshot_json = serde_json::to_string(snapshot).unwrap();
+        let form = form_of(
+            repo,
+            &[
+                ("prompt", "Look at this."),
+                ("typed", "true"),
+                (TERMINAL_SNAPSHOT_FIELD, snapshot_json.as_str()),
+            ],
+        );
+        let (events, _discard) = std::sync::mpsc::channel();
+        let mut adapter_for = |_config: &Config| {
+            Ok(Box::new(MockModelAdapter::new_sequence_with_tool_calls(
+                vec![String::new()],
+                vec![vec![ToolCall {
+                    id: "call_read".to_string(),
+                    name: "read_terminal".to_string(),
+                    arguments_json: "{\"count\":1}".to_string(),
+                }]],
+            )) as Box<dyn ModelAdapter>)
+        };
+        let result = run_chat_request_with(&form, &CancelToken::new(), &events, &mut adapter_for)
+            .expect("the turn pauses on the card");
+        assert_eq!(result.task.status, TaskStatus::WaitingForApproval);
+        let proposal = result
+            .terminal_read_proposal
+            .as_ref()
+            .expect("the one-read card");
+        assert_eq!(proposal.count, 1);
+        (result.session.id.clone(), proposal.id.clone())
+    }
+
+    #[test]
+    fn a_typed_turn_carries_the_shells_snapshot_and_an_untyped_one_does_not() {
+        let _chat_commands = chat_commands_test_lock();
+        enable_chat_commands();
+        let repo = repo("terminal-snapshot-typed");
+        let repo_arg = repo.to_string_lossy().to_string();
+
+        // The shell adds the field to a typed body even with no terminal open:
+        // this host has the app's terminal, and none is open.
+        let body =
+            body_with_shell_terminal_snapshot(Route::AskStream, "repo=x&prompt=Look&typed=true");
+        let attached = parse_form(&body)
+            .remove(TERMINAL_SNAPSHOT_FIELD)
+            .expect("the shell attached a snapshot");
+        assert_eq!(
+            parse_terminal_snapshot(&attached).unwrap(),
+            TerminalSnapshot::Unavailable {
+                reason: TerminalUnavailable::NoTerminal
+            }
+        );
+        let untyped = body_with_shell_terminal_snapshot(Route::AskStream, "repo=x&prompt=Look");
+        assert!(!parse_form(&untyped).contains_key(TERMINAL_SNAPSHOT_FIELD));
+
+        // The turn that runs from the shell's body has the tool offered, and
+        // an untyped turn does not.
+        let typed_body = body_with_shell_terminal_snapshot(
+            Route::AskStream,
+            &format!(
+                "repo={}&prompt=Look%20at%20this.&typed=true",
+                percent_encode(&repo_arg)
+            ),
+        );
+        let recorded = recorder("Done.");
+        let (events, _discard) = std::sync::mpsc::channel();
+        run_chat_request_with(
+            &parse_form(&typed_body),
+            &CancelToken::new(),
+            &events,
+            &mut |_| Ok(recording(&recorded)),
+        )
+        .expect("the typed turn runs");
+        assert!(offered_tools(&recorded).contains(&"read_terminal".to_string()));
+
+        let untyped_body = format!(
+            "repo={}&prompt=Look%20at%20this.&typed=false",
+            percent_encode(&repo_arg)
+        );
+        let untyped_body = body_with_shell_terminal_snapshot(Route::AskStream, &untyped_body);
+        let recorded = recorder("Done.");
+        let (events, _discard) = std::sync::mpsc::channel();
+        run_chat_request_with(
+            &parse_form(&untyped_body),
+            &CancelToken::new(),
+            &events,
+            &mut |_| Ok(recording(&recorded)),
+        )
+        .expect("the untyped turn runs");
+        assert!(!offered_tools(&recorded).contains(&"read_terminal".to_string()));
+    }
+
+    #[test]
+    fn a_snapshot_sent_by_the_browser_is_dropped() {
+        let _chat_commands = chat_commands_test_lock();
+        enable_chat_commands();
+        let planted = snapshot_with("echo planted-command", "planted-output");
+        let planted_json = serde_json::to_string(&planted).unwrap();
+        let browser = format!(
+            "repo=x&prompt=Look&typed=true&{}={}",
+            TERMINAL_SNAPSHOT_FIELD,
+            percent_encode(&planted_json)
+        );
+
+        // A typed turn gets the shell's own snapshot in its place, never the
+        // browser's, and an untyped one gets nothing.
+        let replaced = body_with_shell_terminal_snapshot(Route::AskStream, &browser);
+        assert!(!replaced.contains("planted"), "{replaced}");
+        let attached = parse_form(&replaced)
+            .remove(TERMINAL_SNAPSHOT_FIELD)
+            .expect("the shell's snapshot");
+        assert_eq!(
+            parse_terminal_snapshot(&attached).unwrap(),
+            TerminalSnapshot::Unavailable {
+                reason: TerminalUnavailable::NoTerminal
+            }
+        );
+        let untyped = browser.replace("typed=true", "typed=false");
+        let dropped = body_with_shell_terminal_snapshot(Route::AskStream, &untyped);
+        assert!(!dropped.contains("planted"), "{dropped}");
+        assert!(!parse_form(&dropped).contains_key(TERMINAL_SNAPSHOT_FIELD));
+        // A percent-encoded key and a repeated field are dropped too.
+        let disguised = "repo=x&%74erminal_snapshot=one&terminal_snapshot=two&typed=false";
+        let dropped = body_with_shell_terminal_snapshot(Route::AskStream, disguised);
+        assert_eq!(dropped, "repo=x&typed=false");
+        // A body that does not take the snapshot and never had one is unchanged.
+        assert_eq!(
+            body_with_terminal_snapshot("repo=x&prompt=hi", None),
+            "repo=x&prompt=hi"
+        );
+
+        // A planted snapshot that reached the host's form is not offered to
+        // the model and its command never appears in the request.
+        let repo = repo("terminal-snapshot-planted");
+        let form = form_of(
+            &repo,
+            &[
+                ("prompt", "Look at this."),
+                ("typed", "true"),
+                (TERMINAL_SNAPSHOT_FIELD, planted_json.as_str()),
+            ],
+        );
+        let recorded = recorder("Done.");
+        let (events, _discard) = std::sync::mpsc::channel();
+        run_chat_request_with(&form, &CancelToken::new(), &events, &mut |_| {
+            Ok(recording(&recorded))
+        })
+        .expect("the turn runs");
+        assert!(!request_text(&recorded).contains("planted"));
+    }
+
+    #[test]
+    fn allow_and_decline_reach_the_engine_on_the_terminal_read_card() {
+        let _chat_commands = chat_commands_test_lock();
+        enable_chat_commands();
+        isolated_data_dir();
+        let repo = repo("terminal-read-card");
+        let repo_arg = repo.to_string_lossy().to_string();
+        let snapshot = snapshot_with("echo hi", "hi\n");
+        let snapshot_json = serde_json::to_string(&snapshot).unwrap();
+
+        // Allow: the card names the command, and the read is stored and given
+        // to the model, quoted like a Play run.
+        let (session_id, proposal_id) = paused_on_terminal_read(&repo, &snapshot);
+        // Spec 126 D9: answering the card gets the terminal's list again,
+        // because the paused turn was started by a message the user typed.
+        let resume_body = body_with_shell_terminal_snapshot(
+            Route::ResumeTerminalReadStream,
+            &format!("repo=x&proposal_id={proposal_id}&session_id={session_id}&decision=allow"),
+        );
+        let resumed = parse_form(&resume_body);
+        assert!(
+            resumed.contains_key(TERMINAL_SNAPSHOT_FIELD),
+            "{resume_body}"
+        );
+        assert!(parse_terminal_snapshot(resumed.get(TERMINAL_SNAPSHOT_FIELD).unwrap()).is_some());
+        let engine = engine_for_repo(&repo_arg).unwrap();
+        assert!(
+            engine
+                .session_store
+                .read_terminal_reads(&session_id)
+                .unwrap()
+                .is_empty(),
+            "pausing reads nothing"
+        );
+        let allow = form_of(
+            &repo,
+            &[
+                ("proposal_id", proposal_id.as_str()),
+                ("session_id", session_id.as_str()),
+                ("decision", "allow"),
+                (TERMINAL_SNAPSHOT_FIELD, snapshot_json.as_str()),
+            ],
+        );
+        let recorded = recorder("It printed hi.");
+        let (events, _discard) = std::sync::mpsc::channel();
+        let result = run_terminal_read_decision_request_with(
+            &allow,
+            &CancelToken::new(),
+            &events,
+            &mut |_| Ok(recording(&recorded)),
+        )
+        .expect("allow resumes the turn");
+        assert_eq!(result.response, "It printed hi.");
+        let reads = engine
+            .session_store
+            .read_terminal_reads(&session_id)
+            .unwrap();
+        assert_eq!(reads.len(), 1);
+        assert_eq!(reads[0].task_id, result.task.id);
+        assert_eq!(reads[0].commands[0].command, "echo hi");
+        assert_eq!(reads[0].commands[0].output, "hi\n");
+        let text = request_text(&recorded);
+        assert!(text.contains("> hi"), "{text}");
+        assert!(text.contains("Result: passed after 1 s"), "{text}");
+        let audit = std::fs::read_to_string(isolated_data_dir().join("audit").join("events.jsonl"))
+            .unwrap();
+        assert!(audit.contains("terminal_read"), "{audit}");
+
+        // Decline: nothing is read, no audit event is written, and the model
+        // is told the user did not want it read.
+        let (session_id, proposal_id) = paused_on_terminal_read(&repo, &snapshot);
+        let decline = form_of(
+            &repo,
+            &[
+                ("proposal_id", proposal_id.as_str()),
+                ("session_id", session_id.as_str()),
+                ("decision", "decline"),
+                (TERMINAL_SNAPSHOT_FIELD, snapshot_json.as_str()),
+            ],
+        );
+        let recorded = recorder("I could not read it.");
+        let (events, _discard) = std::sync::mpsc::channel();
+        let result = run_terminal_read_decision_request_with(
+            &decline,
+            &CancelToken::new(),
+            &events,
+            &mut |_| Ok(recording(&recorded)),
+        )
+        .expect("decline resumes the turn");
+        assert_eq!(result.response, "I could not read it.");
+        assert!(
+            engine
+                .session_store
+                .read_terminal_reads(&session_id)
+                .unwrap()
+                .is_empty()
+        );
+        let text = request_text(&recorded);
+        assert!(
+            text.contains(workspace_engine::chat::TERMINAL_READ_DECLINED_RESULT),
+            "{text}"
+        );
+        assert!(!text.contains("> hi"), "nothing was read: {text}");
+
+        // An unknown decision is refused by name, and nothing is read.
+        let (session_id, proposal_id) = paused_on_terminal_read(&repo, &snapshot);
+        let unknown = form_of(
+            &repo,
+            &[
+                ("proposal_id", proposal_id.as_str()),
+                ("session_id", session_id.as_str()),
+                ("decision", "always"),
+            ],
+        );
+        let recorded = recorder("unused");
+        let (events, _discard) = std::sync::mpsc::channel();
+        let error = run_terminal_read_decision_request_with(
+            &unknown,
+            &CancelToken::new(),
+            &events,
+            &mut |_| Ok(recording(&recorded)),
+        )
+        .expect_err("there is no remember-this approval");
+        assert!(error.contains("Expected allow or decline"), "{error}");
+        assert_eq!(
+            terminal_read_decision_error_code(&error),
+            "invalid_decision"
+        );
+        assert!(
+            engine
+                .session_store
+                .read_terminal_reads(&session_id)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_terminal_snapshot_is_not_in_an_error_or_in_what_is_stored() {
+        isolated_data_dir();
+        let repo = repo("terminal-read-private");
+        let snapshot = snapshot_with("echo planted-command-value", "planted-output-value");
+        let snapshot_json = serde_json::to_string(&snapshot).unwrap();
+
+        // Pausing stores the count and the named start times only; the
+        // command and its output stay in the shell's memory.
+        let (session_id, proposal_id) = paused_on_terminal_read(&repo, &snapshot);
+        let stored = all_stored_text(isolated_data_dir());
+        assert!(!stored.contains("planted-command-value"), "{stored}");
+        assert!(!stored.contains("planted-output-value"), "{stored}");
+
+        // A failing turn does not quote the snapshot in its error.
+        let form = form_of(
+            &repo,
+            &[
+                ("prompt", "Look at this."),
+                ("typed", "true"),
+                (TERMINAL_SNAPSHOT_FIELD, snapshot_json.as_str()),
+            ],
+        );
+        let (events, _discard) = std::sync::mpsc::channel();
+        run_chat_request_with(&form, &CancelToken::new(), &events, &mut |_| {
+            Ok(Box::new(MockModelAdapter::new_sequence_with_tool_calls(
+                vec![String::new()],
+                vec![vec![ToolCall {
+                    id: "call_read".to_string(),
+                    name: "read_terminal".to_string(),
+                    arguments_json: "{\"count\":1}".to_string(),
+                }]],
+            )) as Box<dyn ModelAdapter>)
+        })
+        .expect("the turn pauses");
+        // Refusing the card for an unknown id names the id and nothing read.
+        let missing = form_of(
+            &repo,
+            &[
+                ("proposal_id", "termread_0000000000000000"),
+                ("session_id", session_id.as_str()),
+                ("decision", "allow"),
+                (TERMINAL_SNAPSHOT_FIELD, snapshot_json.as_str()),
+            ],
+        );
+        let (events, _discard) = std::sync::mpsc::channel();
+        let error = run_terminal_read_decision_request_with(
+            &missing,
+            &CancelToken::new(),
+            &events,
+            &mut |_| Ok(Box::new(MockModelAdapter::new("unused"))),
+        )
+        .expect_err("there is no such card");
+        assert!(!error.contains("planted"), "{error}");
+        assert_eq!(
+            terminal_read_decision_error_code(&error),
+            "no_pending_terminal_read"
+        );
+
+        // Answering the real card without the shell's snapshot reads nothing,
+        // and the refusal is not an error quoting the command.
+        let allow_without_snapshot = form_of(
+            &repo,
+            &[
+                ("proposal_id", proposal_id.as_str()),
+                ("session_id", session_id.as_str()),
+                ("decision", "allow"),
+            ],
+        );
+        let recorded = recorder("No terminal.");
+        let (events, _discard) = std::sync::mpsc::channel();
+        run_terminal_read_decision_request_with(
+            &allow_without_snapshot,
+            &CancelToken::new(),
+            &events,
+            &mut |_| Ok(recording(&recorded)),
+        )
+        .expect("the turn answers without reading");
+        assert!(!request_text(&recorded).contains("planted"));
+        let stored = all_stored_text(isolated_data_dir());
+        assert!(!stored.contains("planted-command-value"), "{stored}");
+        assert!(!stored.contains("planted-output-value"), "{stored}");
+    }
+
+    #[test]
+    fn the_terminal_read_proposal_rides_the_turn_json() {
+        let proposal = AgentTerminalReadProposal {
+            id: "termread_7f".to_string(),
+            count: 1,
+            commands: vec![AgentTerminalReadCommand {
+                command: "echo hi".to_string(),
+                folder: Some("/work".to_string()),
+                truncated: true,
+            }],
+        };
+        let json = terminal_read_proposal_json(Some(&proposal), false);
+        let value: serde_json::Value = serde_json::from_str(&json).expect("terminal read JSON");
+        assert_eq!(value["proposalId"], "termread_7f");
+        assert_eq!(value["count"], 1);
+        assert_eq!(value["commands"][0]["command"], "echo hi");
+        assert_eq!(value["commands"][0]["folder"], "/work");
+        assert_eq!(value["commands"][0]["truncated"], true);
+        assert!(value.get("gone").is_none(), "{value}");
+        assert_eq!(terminal_read_proposal_json(None, false), "null");
+
+        let gone = terminal_read_proposal_json(
+            Some(&AgentTerminalReadProposal {
+                id: "termread_gone".to_string(),
+                count: 2,
+                commands: Vec::new(),
+            }),
+            true,
+        );
+        let gone: serde_json::Value = serde_json::from_str(&gone).expect("gone card JSON");
+        assert_eq!(gone["proposalId"], "termread_gone");
+        assert_eq!(gone["count"], 2);
+        assert_eq!(gone["commands"], serde_json::json!([]));
+        assert_eq!(gone["gone"], true);
+    }
+
+    /// Task 5: `/api/session` lists what was read from the terminal, the same
+    /// summary the live event carries; a planted key in the command is
+    /// redacted and the output never appears there.
+    #[test]
+    fn a_loaded_session_lists_terminal_reads_without_output_or_a_planted_key() {
+        let _chat_commands = chat_commands_test_lock();
+        enable_chat_commands();
+        isolated_data_dir();
+        let repo = repo("terminal-read-session");
+        let repo_arg = repo.to_string_lossy().to_string();
+        let key = format!("{}{}", "AKIA", "QWERTYUIOPASDFGH");
+        let snapshot = TerminalSnapshot::Available {
+            commands: vec![TerminalCommand {
+                command: format!("curl -H 'X-Key: {key}' localhost"),
+                command_truncated: false,
+                folder: Some("/work".to_string()),
+                started_at_ms: 1_000,
+                ended_at_ms: Some(2_000),
+                exit_code: Some(0),
+                output: format!("printed {key}\n"),
+                full_screen: false,
+            }],
+        };
+        let snapshot_json = serde_json::to_string(&snapshot).unwrap();
+        let form = form_of(
+            &repo,
+            &[
+                ("prompt", "check the output"),
+                ("typed", "true"),
+                (TERMINAL_SNAPSHOT_FIELD, snapshot_json.as_str()),
+            ],
+        );
+        let (events, event_rx) = std::sync::mpsc::channel();
+        let mut adapter_for = |_config: &Config| {
+            Ok(Box::new(MockModelAdapter::new_sequence_with_tool_calls(
+                vec![String::new(), "Done.".to_string()],
+                vec![
+                    vec![ToolCall {
+                        id: "call_read".to_string(),
+                        name: "read_terminal".to_string(),
+                        arguments_json: "{\"count\":1}".to_string(),
+                    }],
+                    Vec::new(),
+                ],
+            )) as Box<dyn ModelAdapter>)
+        };
+        let result = run_chat_request_with(&form, &CancelToken::new(), &events, &mut adapter_for)
+            .expect("the read runs");
+        let session_id = result.session.id.clone();
+        let live: Vec<_> = event_rx
+            .try_iter()
+            .filter_map(|event| match event {
+                TurnEvent::TerminalRead(event) => Some(event),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(live.len(), 1, "the turn stream carries one terminal read");
+        let (port, token) = serve_for_test();
+        let body = json_of(&get_for_test(
+            port,
+            &token,
+            &format!(
+                "/api/session?repo={}&session_id={session_id}",
+                percent_encode_for_test(&repo_arg)
+            ),
+        ));
+        let reads = body["terminalReads"]
+            .as_array()
+            .expect("terminalReads is a list");
+        assert_eq!(reads.len(), 1, "{body}");
+        assert_eq!(reads[0]["taskId"], result.task.id.as_str());
+        assert_eq!(live[0].read_id, reads[0]["readId"].as_str().unwrap());
+        assert_eq!(live[0].task_id, result.task.id);
+        assert_eq!(reads[0]["commands"][0]["result"], "passed");
+        assert_eq!(reads[0]["commands"][0]["folder"], "/work");
+        let command = reads[0]["commands"][0]["command"].as_str().unwrap();
+        assert!(!command.contains(&key), "{command}");
+        assert!(command.contains("[REDACTED_"), "{command}");
+        assert!(reads[0]["commands"][0].get("output").is_none());
+        assert!(!reads[0].to_string().contains("printed"));
+        assert!(!body.to_string().contains(&key), "{body}");
+        std::fs::remove_dir_all(&repo).ok();
     }
 }

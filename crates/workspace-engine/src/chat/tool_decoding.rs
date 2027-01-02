@@ -86,6 +86,11 @@ pub(super) fn tool_action_from_call(call: &ToolCall) -> Result<Option<ToolAction
             };
             Ok(Some(ToolAction::FetchUrl { url }))
         }
+        // The count is one to five (spec 126 requirement 10); an out-of-bounds
+        // or malformed argument names the bound, as `ask_user` does.
+        "read_terminal" => ReadTerminalInput::from_json(&call.arguments_json)
+            .map(|input| Some(ToolAction::TerminalRead(input)))
+            .map_err(ClientError::InvalidInput),
         // Malformed or out-of-bounds arguments are an error naming the bound,
         // so the model learns it rather than reading "undecodable" (as for
         // `ask_user`). Nothing is redacted here: the dispatcher redacts every

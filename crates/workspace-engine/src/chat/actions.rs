@@ -206,6 +206,9 @@ impl ChatOrchestrator {
             // calls, and asking for the same page again is a repeat even when
             // the session cache serves it without a request.
             ToolAction::FetchUrl { url } => Some(vec!["fetch_url".to_string(), url.clone()]),
+            ToolAction::TerminalRead(input) => {
+                Some(vec!["read_terminal".to_string(), input.count.to_string()])
+            }
             // An identical append is a repeat (requirement 8), so the key
             // carries the redacted text's stable hash. A replace is never a
             // repeat: replacing the whole record is how a full one is made to

@@ -392,6 +392,15 @@ pub(crate) fn handle_session(stream: &mut dyn Write, request: &Request) -> Resul
             value
         })
         .collect::<Vec<_>>();
+    // Spec 126 Task 5: what was read from the terminal in this session, the
+    // same summary the live `terminal_read` event carried. Never the output.
+    let terminal_reads = engine
+        .session_store
+        .read_terminal_reads(&session_id)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|read| read.event())
+        .collect::<Vec<_>>();
     // Spec 124 §5.6: what happened to notes about the code in this session, so
     // each line is drawn again with the actions that still apply.
     let code_notes = engine
@@ -436,7 +445,7 @@ pub(crate) fn handle_session(stream: &mut dyn Write, request: &Request) -> Resul
         200,
         "application/json",
         &format!(
-            "{{\"session\":{},\"messages\":[{}],\"tasks\":[{}],\"conversationView\":{},\"contextState\":{{\"pins\":{},\"restrictedPaths\":{}}},\"verification\":{},\"taskControl\":{},\"workerReturns\":{},\"patches\":{},\"turnNotices\":{},\"chatCommandRuns\":{},\"codeNotes\":{},\"workingMemories\":{},\"taskOffers\":{},\"activeSkill\":{}}}",
+            "{{\"session\":{},\"messages\":[{}],\"tasks\":[{}],\"conversationView\":{},\"contextState\":{{\"pins\":{},\"restrictedPaths\":{}}},\"verification\":{},\"taskControl\":{},\"workerReturns\":{},\"patches\":{},\"turnNotices\":{},\"chatCommandRuns\":{},\"terminalReads\":{},\"codeNotes\":{},\"workingMemories\":{},\"taskOffers\":{},\"activeSkill\":{}}}",
             session_json(&session, engine.session_store.session_mode(&session.id)),
             messages_json(&messages, &question_states),
             task_states_json_with_outcomes(
@@ -460,6 +469,7 @@ pub(crate) fn handle_session(stream: &mut dyn Write, request: &Request) -> Resul
             serde_json::to_string(&patches).unwrap_or_else(|_| "[]".to_string()),
             serde_json::to_string(&turn_notices).unwrap_or_else(|_| "[]".to_string()),
             serde_json::to_string(&chat_command_runs).unwrap_or_else(|_| "[]".to_string()),
+            serde_json::to_string(&terminal_reads).unwrap_or_else(|_| "[]".to_string()),
             serde_json::to_string(&code_notes).unwrap_or_else(|_| "[]".to_string()),
             serde_json::to_string(&working_memories).unwrap_or_else(|_| "[]".to_string()),
             task_offers_json(

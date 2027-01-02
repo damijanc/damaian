@@ -978,6 +978,7 @@ pub(super) fn action_awaits_plan_review(
         | ToolAction::ReadGitDiff { .. }
         | ToolAction::ListWorktrees { .. }
         | ToolAction::ReadGitLog { .. }
+        | ToolAction::TerminalRead(_)
         // A search calls no tool; the call it leads to meets the row above.
         // Loading a skill reads text the user enabled and changes no file.
         | ToolAction::McpToolSearch { .. }

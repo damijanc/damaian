@@ -119,12 +119,12 @@ pub use chat::{
     CodeNoteChoice, CodeNoteContent, CodeNoteLine, CodeNoteRow, CodeNoteStepView, CodeNoteUndo,
     CodeNoteView, ContextDecision, DeletableCodeNotes, DeletableWorkingMemories,
     DeletableWorkingMemoryScope, FetchComponentFlag, FetchDecision, McpTokenResolver,
-    MemoryDisplayEntry, PausedTurns, PendingFetchCall, PhaseKind, PlanRevisionCheck,
-    PlanRevisionStep, PlanWorkerPrompt, PullRequestProposalOutcome, ResumeDecisionOptions,
-    RoundBudgetDecision, RoundBudgetPause, TurnPhase, TurnProgress, TurnSink, UnreadableCodeNote,
-    UnreadableWorkingMemory, WorkingMemoryChange, WorkingMemoryContent, WorkingMemoryLine,
-    WorkingMemoryMove, WorkingMemoryPage, WorkingMemoryRow, WorkingMemoryUndo, WorkingMemoryView,
-    load_pull_request_proposal,
+    MemoryDisplayEntry, PausedTurns, PendingFetchCall, PendingTerminalRead, PhaseKind,
+    PlanRevisionCheck, PlanRevisionStep, PlanWorkerPrompt, PullRequestProposalOutcome,
+    ResumeDecisionOptions, RoundBudgetDecision, RoundBudgetPause, TurnPhase, TurnProgress,
+    TurnSink, UnreadableCodeNote, UnreadableWorkingMemory, WorkingMemoryChange,
+    WorkingMemoryContent, WorkingMemoryLine, WorkingMemoryMove, WorkingMemoryPage,
+    WorkingMemoryRow, WorkingMemoryUndo, WorkingMemoryView, load_pull_request_proposal,
 };
 pub use chat_commands::{
     CONTINUED_AFTER_COMMAND_NOTICE, CONTINUED_AFTER_COMMAND_PROMPT, ChatCommandRun,

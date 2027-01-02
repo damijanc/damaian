@@ -171,5 +171,6 @@ fn paused_turn(proposal_id: &str, repository_id: &str, session_id: &str) -> supe
         failure_baseline: None,
         fetch_call: None,
         context_review: None,
+        terminal_read: None,
     }
 }

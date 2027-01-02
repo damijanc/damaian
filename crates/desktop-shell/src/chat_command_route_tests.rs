@@ -16,8 +16,9 @@ use workspace_engine::{ChatCommandRun, ChatCommandState, MockModelAdapter};
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-/// Every test in this file shares the process-wide chat-commands flag.
-fn chat_commands_test_lock() -> std::sync::MutexGuard<'static, ()> {
+/// Every test in this file shares the process-wide chat-commands flag. The
+/// terminal-snapshot tests in `turn_api` use it too.
+pub(super) fn chat_commands_test_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     let guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
     crate::config_api::reset_chat_commands_for_test();

@@ -455,6 +455,7 @@ fn a_summary_covers_only_the_messages_before_its_boundary() {
         false,
         false,
         false,
+        false,
         "/bin/zsh",
     );
     assert!(!system.contains("begin prior conversation summary"));

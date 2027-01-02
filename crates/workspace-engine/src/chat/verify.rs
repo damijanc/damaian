@@ -845,6 +845,7 @@ impl ChatOrchestrator {
             }),
             fetch_call: None,
             context_review: None,
+            terminal_read: None,
         })?;
         self.note_pending_approvals(
             &session,
@@ -2163,6 +2164,7 @@ impl ChatOrchestrator {
             failure_baseline: None,
             fetch_call: None,
             context_review: None,
+            terminal_read: None,
         })?;
         self.note_pending_approvals(
             &session,
@@ -2942,6 +2944,7 @@ impl ChatOrchestrator {
                         self.config.continue_after_played_command,
                         self.explains_code_notes(&session.id)?,
                         self.explains_working_memory(&session.id)?,
+                        self.offers_terminal_read(&session, &options),
                         offer_handoffs,
                         &self.config.shell,
                     )),
@@ -3348,6 +3351,7 @@ impl ChatOrchestrator {
             context_review: None,
             task_control,
             turn_presentation,
+            terminal_read_proposal: None,
         })
     }
 }

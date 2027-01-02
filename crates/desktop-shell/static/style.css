@@ -4267,6 +4267,47 @@ code.fetch-approval-flag-value {
   line-height: 1.45;
 }
 
+/* Spec 126 D10's one-read terminal approval. It borrows the fetch card's solid
+   shape; every command is shown in full and wraps, with its folder and cut
+   note below it, so nothing can overflow a 360px window. */
+.terminal-read-approval,
+.terminal-read-entry {
+  min-width: 0;
+}
+
+.terminal-read-entry {
+  display: grid;
+  gap: 3px;
+}
+
+code.terminal-read-command-text {
+  display: block;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-soft);
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  padding: 7px 9px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.terminal-read-command-folder,
+.terminal-read-command-cut {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.terminal-read-command-cut {
+  color: var(--warn);
+  font-weight: 700;
+}
+
 /* The crash recovery prompt (docs/specs/45_crash_recovery_prompt.md). It sits
    at the top of the conversation of the session it belongs to, so it is a card
    in the log rather than docked chrome. */
@@ -4876,6 +4917,34 @@ body.review-panel-resizing {
   flex: none;
   color: var(--muted);
   font-size: 12px;
+}
+
+/* What Damaian read from the user's terminal (spec 126 requirement 10). The
+   command is shortened to one line, with its full text in `title`; the folder
+   wraps rather than disappearing. */
+.terminal-read-line {
+  display: grid;
+  gap: 2px;
+  width: min(880px, 100%);
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.terminal-read-row {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Runs in the text, so the spaces around it stay. Its width leaves room for
+   the folder behind it in a wide window. */
+.terminal-read-command {
+  display: inline-block;
+  max-width: min(100%, 60ch);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  white-space: nowrap;
 }
 
 /* A note in the browser's own `dialog`. `display` is set for the open one only,

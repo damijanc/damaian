@@ -275,6 +275,10 @@ pub enum TurnProgress {
     /// What just happened to a working memory (spec 125), so an open
     /// conversation shows its line now. The same event is in the session log.
     WorkingMemory(WorkingMemoryLine),
+    /// What was just read from the terminal (spec 126 Task 5), so an open
+    /// conversation shows its line now. The same summary is in the session
+    /// log; the output never travels in this event.
+    TerminalRead(TerminalReadEvent),
 }
 
 /// The per-turn side channel: where answer tokens go, where progress goes, and
@@ -548,6 +552,35 @@ pub enum FetchDecision {
     Deny,
 }
 
+/// The one-read approval card for `read_terminal` (spec 126 D10). Names the
+/// commands it would read, already redacted and folded to one visible line;
+/// nothing about them is stored in the pending turn on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentTerminalReadProposal {
+    /// The id to hand back to
+    /// [`ChatOrchestrator::resume_after_terminal_read_decision`].
+    pub id: String,
+    /// How many of the last commands the card named and an approval reads.
+    pub count: usize,
+    pub commands: Vec<AgentTerminalReadCommand>,
+}
+
+/// One command named on the terminal-read card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentTerminalReadCommand {
+    pub command: String,
+    pub folder: Option<String>,
+    pub truncated: bool,
+}
+
+/// What the user decided about the terminal-read card (spec 126 D10). The
+/// approval is for one read and cannot be remembered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalReadDecision {
+    Allow,
+    Decline,
+}
+
 /// A one-shot offer to answer a refused turn with a different configured
 /// provider (spec 56). Declined by default: nothing switches until the user
 /// approves this one occurrence, and there is no "always".
@@ -657,6 +690,9 @@ pub struct ChatTurnResult {
     /// Resumed through [`ChatOrchestrator::resume_after_fetch_decision`]
     /// (spec 51 §5.3).
     pub fetch_proposal: Option<AgentFetchProposal>,
+    /// The turn stopped on the one-read terminal approval card (spec 126 D10).
+    /// Resumed through [`ChatOrchestrator::resume_after_terminal_read_decision`].
+    pub terminal_read_proposal: Option<AgentTerminalReadProposal>,
     /// The model proposed a pull request and the turn ended on its card
     /// (spec 37 D15). Not resumed: the card is closed through
     /// [`ChatOrchestrator::settle_pull_request_proposal`], and the push and
@@ -756,6 +792,7 @@ pub(super) struct TurnProposals {
     pub(super) plan: Option<AgentPlanProposal>,
     pub(super) question: Option<AgentQuestionProposal>,
     pub(super) fetch: Option<AgentFetchProposal>,
+    pub(super) terminal_read: Option<AgentTerminalReadProposal>,
     pub(super) pull_request: Option<AgentPullRequestProposal>,
     pub(super) checks: Option<AgentCheckBatch>,
     /// Whether the work a plan review defers changes code rather than only

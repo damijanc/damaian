@@ -153,6 +153,11 @@ pub(crate) enum ToolAction {
     FetchUrl {
         url: String,
     },
+    /// Reads the last commands the user ran in Damaian's terminal (spec 126).
+    /// Offered only where the app has a terminal and the turn began with a
+    /// typed message, and it either answers immediately (the message asked) or
+    /// pauses on the one-read card (D10).
+    TerminalRead(ReadTerminalInput),
     /// A model-written note about what it has learned this turn (spec 65).
     ///
     /// Not a read and not a turn-shaping call: it changes only the turn's
@@ -270,7 +275,11 @@ pub(crate) fn action_effect(action: &ToolAction) -> ActionEffect {
         // the card. Nothing reaches the remote: the push and the publication
         // are the user's separate approvals (spec 37 D15), so a crash here is
         // an interruption, not an unknown external outcome.
-        | ToolAction::ProposePullRequest(_) => ActionEffect::ShapesTurn,
+        | ToolAction::ProposePullRequest(_)
+        // Writes one session record when it reads and may end the turn on its
+        // one-read card; never batched and never exposed by MCP server mode,
+        // which has no terminal of the app (spec 126 requirement 15).
+        | ToolAction::TerminalRead(_) => ActionEffect::ShapesTurn,
         ToolAction::ReadFile { .. }
         | ToolAction::ListDirectory { .. }
         | ToolAction::SearchContent { .. }
@@ -411,6 +420,7 @@ pub(super) fn tool_event_payload(
         ToolAction::CompleteStep => ("complete_step", Vec::new()),
         ToolAction::AskUser(_) => ("ask_user", Vec::new()),
         ToolAction::FetchUrl { .. } => ("fetch_url", Vec::new()),
+        ToolAction::TerminalRead(_) => ("read_terminal", Vec::new()),
         ToolAction::TurnNotes { .. } => ("turn_notes", Vec::new()),
         ToolAction::ProposeMemory { .. } => ("propose_memory", Vec::new()),
         ToolAction::SaveCodeNote(_) => ("save_code_note", Vec::new()),
@@ -549,6 +559,10 @@ fn tool_action_marker_unscoped(
         // The reference stays empty: the question is model-authored and not
         // yet redacted when the marker is written.
         ToolAction::AskUser(_) => ("ask_user", String::new(), side_effecting),
+        // Only the count: no command text or output belongs in the action log.
+        ToolAction::TerminalRead(input) => {
+            ("read_terminal", input.count.to_string(), side_effecting)
+        }
         // The host alone, not the URL: the reference is written to the action
         // log, and a query string is exactly where a value the guard might miss
         // would sit. An unparsable URL is refused before dispatch, so the empty
@@ -695,6 +709,16 @@ pub(super) fn tool_action_label(action: &ToolAction) -> String {
         ToolAction::ProposePlan(steps) => format!("Planning {} steps", steps.len()),
         ToolAction::CompleteStep => "Finishing a step".to_string(),
         ToolAction::AskUser(_) => "Asking you a question".to_string(),
+        ToolAction::TerminalRead(input) => {
+            if input.count == 1 {
+                "Reading the last command from your terminal".to_string()
+            } else {
+                format!(
+                    "Reading the last {} commands from your terminal",
+                    input.count
+                )
+            }
+        }
         ToolAction::FetchUrl { url } => match ExternalUrl::parse(url) {
             Ok(url) => format!("Fetch URL: {}", url.host),
             Err(_) => "Fetch URL".to_string(),

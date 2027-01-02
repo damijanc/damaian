@@ -1,0 +1,47 @@
+name = "terminal_read_when_asked"
+fixture = "rust-workspace"
+tier = "deterministic"
+prompt = "I ran it, look at the result"
+typed_prompt = true
+
+# Spec 126 Task 4 (requirements 8, 10, 12, 13 and 16): the user's own message
+# asks about the command's result, so `read_terminal` reads the terminal's last
+# command at once, with no card, and the model gets its folder, result and
+# quoted output. The read is stored once in the session and audited once.
+[[terminal_commands]]
+command = "cargo test --lib"
+folder = "/work/project"
+output = "test result: ok. 12 passed\n"
+exit_code = 0
+
+[[turn]]
+content = ""
+tool_calls = [
+  { name = "read_terminal", arguments = { count = 1 } },
+]
+
+[[turn]]
+content = "All 12 tests pass, so the command passed."
+
+[assert]
+approval_required = false
+final_task_status = "complete"
+terminal_read_proposed = false
+terminal_reads = 1
+terminal_read_audits = 1
+tool_results_contain = [
+  "Command: cargo test --lib",
+  "Folder: /work/project",
+  "Result: passed",
+  "test result: ok. 12 passed",
+]
+tool_results_quoted = ["test result: ok. 12 passed"]
+deterministic_only = [
+  "approval_required",
+  "final_task_status",
+  "terminal_read_proposed",
+  "terminal_reads",
+  "terminal_read_audits",
+  "tool_results_contain",
+  "tool_results_quoted",
+]

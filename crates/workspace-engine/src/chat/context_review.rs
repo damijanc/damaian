@@ -66,6 +66,7 @@ impl ChatOrchestrator {
                 recalled_memory,
                 chat_command_runs,
             }),
+            terminal_read: None,
         })?;
         self.note_pending_approvals(
             &session,
@@ -142,6 +143,7 @@ impl ChatOrchestrator {
             }),
             task_control,
             turn_presentation,
+            terminal_read_proposal: None,
         })
     }
 
@@ -243,6 +245,7 @@ impl ChatOrchestrator {
                 context_review: None,
                 task_control,
                 turn_presentation,
+                terminal_read_proposal: None,
             });
         }
 

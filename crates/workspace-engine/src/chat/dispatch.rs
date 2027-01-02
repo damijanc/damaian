@@ -103,6 +103,7 @@ impl CallContext<'_, '_> {
             failure_baseline: None,
             fetch_call: None,
             context_review: None,
+            terminal_read: None,
         }
     }
 }
@@ -185,6 +186,9 @@ impl ChatOrchestrator {
             ToolAction::OpenMemory(input) => self.handle_open_memory(cx, input)?,
             ToolAction::ProposeSetup(_) => self.refuse_propose_setup(),
             ToolAction::SelectTests(input) => self.handle_select_tests(cx, &input)?,
+            ToolAction::TerminalRead(input) => {
+                return self.handle_terminal_read(cx, input, action_marker);
+            }
             ToolAction::AskUser(input) => return self.handle_ask_user(cx, input, action_marker),
             ToolAction::ProposePullRequest(input) => {
                 return self.handle_propose_pull_request(cx, input, action_marker);

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use workspace_engine::chat::{TerminalCommand, TerminalSnapshot};
 use workspace_engine::{
     AgentCommandProposal, AgentPatchProposal, AuditLog, CancelToken, ChatTurnOptions, ClientError,
     Config, ConfigOverlay, ContextDecision, ContextKind, CurlModelTransport, MemoryProposal,
@@ -352,6 +353,29 @@ pub fn run(scenario: &Scenario) -> Result<Run> {
     // pre-approves the stub's `host:port`, which the SSRF check would still
     // refuse without this.
     engine.chat_orchestrator.allow_loopback_fetch_for_tests();
+    if !scenario.terminal_commands.is_empty() {
+        let commands = scenario
+            .terminal_commands
+            .iter()
+            .enumerate()
+            .map(|(index, one)| {
+                let started_at_ms = 1_000 + index as u128 * 1_000;
+                TerminalCommand {
+                    command: one.command.clone(),
+                    command_truncated: false,
+                    folder: one.folder.clone(),
+                    started_at_ms,
+                    ended_at_ms: Some(started_at_ms + 2_000),
+                    exit_code: Some(one.exit_code),
+                    output: one.output.clone(),
+                    full_screen: false,
+                }
+            })
+            .collect();
+        engine
+            .chat_orchestrator
+            .set_terminal_commands(Some(TerminalSnapshot::Available { commands }));
+    }
 
     let (responses, tool_calls, truncated) = script(&scenario);
     let mut adapter = MockModelAdapter::new_sequence_with_tool_calls(responses, tool_calls)
@@ -1137,7 +1161,7 @@ fn turn_options(scenario: &Scenario) -> ChatTurnOptions {
     } else {
         ChatTurnOptions::default()
     };
-    options.typed = scenario.working_memory;
+    options.typed = scenario.working_memory || scenario.typed_prompt;
     options
 }
 

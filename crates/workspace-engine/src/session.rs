@@ -4882,6 +4882,39 @@ impl SessionStore {
         )
     }
 
+    /// Records one terminal read (spec 126 requirement 13): what was read,
+    /// already redacted and bounded, under its own event. Nothing reaches
+    /// this method before the user allowed the read or their message asked.
+    pub fn append_terminal_read(
+        &self,
+        session_id: &str,
+        record: &crate::chat::TerminalReadRecord,
+    ) -> Result<()> {
+        if self.read_session(session_id)?.is_none() {
+            return Err(ClientError::InvalidInput(format!(
+                "Unknown session: {session_id}"
+            )));
+        }
+        let payload = serde_json::to_string(record)
+            .map_err(|error| ClientError::InvalidInput(error.to_string()))?;
+        self.append_session_event(session_id, "terminal_read", &payload)
+    }
+
+    /// Every terminal read this session recorded, oldest first.
+    pub fn read_terminal_reads(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<crate::chat::TerminalReadRecord>> {
+        let Ok(content) = fs::read_to_string(self.session_log_path(session_id)) else {
+            return Ok(Vec::new());
+        };
+        Ok(active_events(&content)
+            .into_iter()
+            .filter(|event| event.event_type == "terminal_read")
+            .filter_map(|event| serde_json::from_value(event.payload).ok())
+            .collect())
+    }
+
     /// Every chat command run of the session in the order they started, each
     /// as its last record says. One recorded as running reads as stopped when
     /// the process that ran it is gone.

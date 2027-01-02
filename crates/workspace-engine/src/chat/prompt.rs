@@ -21,6 +21,7 @@ pub(super) fn system_prompt_for_session(
     continues_after_played_command: bool,
     explains_code_notes: bool,
     explains_working_memory: bool,
+    explains_terminal_read: bool,
     offer_handoffs: bool,
     shell: &str,
 ) -> String {
@@ -57,6 +58,10 @@ pub(super) fn system_prompt_for_session(
     if explains_working_memory {
         prompt.push_str("\n\n");
         prompt.push_str(WORKING_MEMORY_PARAGRAPH);
+    }
+    if explains_terminal_read {
+        prompt.push_str("\n\n");
+        prompt.push_str(TERMINAL_READ_PARAGRAPH);
     }
     if offer_handoffs {
         format!("{prompt}\n\n{WORKTREE_TASK_PARAGRAPH}\n\n{WORKER_HANDOFF_PARAGRAPH}")

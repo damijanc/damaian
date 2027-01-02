@@ -1,6 +1,6 @@
 # Feature Spec: Command Results Without Asking
 
-Status: In progress (specified and approved by the owner 2026-12-30, started 2026-12-30; Tasks 1, 2 and 3 of five done; five tasks in [tasks.md](tasks.md))
+Status: Done (2027-01-02; specified and approved by the owner 2026-12-30; five tasks in [tasks.md](tasks.md))
 Order: 126 of 126
 Plan: none. It came from the owner's use of v0.90.0 on 2026-12-30.
 Depends on: [#123](../123_run_commands_from_chat/proposal.md) (the play button) — built;

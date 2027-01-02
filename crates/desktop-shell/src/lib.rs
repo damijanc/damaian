@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use workspace_engine::chat::{
+    AgentTerminalReadProposal, TerminalCommand, TerminalReadDecision, TerminalReadEvent,
+    TerminalSnapshot, TerminalUnavailable,
+};
 use workspace_engine::finding::{FindingStatus, RepairRequest};
 use workspace_engine::hooks::{
     HookReviewDecision, list_hooks, review_hook, set_hook_enabled, test_run,
@@ -337,6 +341,13 @@ fn handle_connection(stream: &mut TcpStream, options: &ShellOptions) -> Result<(
             &json_error("not found"),
         );
     };
+    // Spec 126 D9: the shell owns the terminal. Any snapshot a page sent is
+    // dropped, and the app's own last commands are added for a turn the user
+    // typed or a resume of one. The same body goes to the session's host
+    // process or to the shell's own handler.
+    if route.is_session_work() {
+        request.body = body_with_shell_terminal_snapshot(route, &request.body);
+    }
     // Spec 110 D1–D2: a session's work holds that session's lane while it
     // runs; a second piece of work for the same session is refused at once
     // with what the first is doing, never queued. UI routes take no lane.
@@ -691,6 +702,8 @@ fn dispatch(
         Route::ResumeCommandStream => handle_resume_command_stream(stream, request),
         Route::ResumeFetchStream => handle_resume_fetch_stream(stream, request),
         Route::FetchDecision => handle_fetch_decision(stream, request),
+        Route::ResumeTerminalReadStream => handle_resume_terminal_read_stream(stream, request),
+        Route::TerminalReadDecision => handle_terminal_read_decision(stream, request),
         Route::VerifyStream => handle_verify_stream(stream, request),
         Route::ContinueRepairStream => handle_continue_repair_stream(stream, request),
         Route::TryToFixStream => handle_try_to_fix_stream(stream, request),

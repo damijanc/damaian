@@ -22,3 +22,13 @@ from_mmaped_safetensors = "from_mmaped_safetensors"
 # `mis`, reading it as a misspelling of `miss`. Allowed rather than rewritten
 # because one occurrence quotes a commit message verbatim.
 mis = "mis"
+
+# Spec 126's table of wordings that ask for the terminal's output quotes German,
+# Croatian and Spanish on purpose: the user may ask in another language.
+[type.terminal-read]
+extend-glob = ["terminal_read.rs", "terminal_read_tests.rs"]
+
+[type.terminal-read.extend-words]
+als = "als"
+comando = "comando"
+funktion = "funktion"
