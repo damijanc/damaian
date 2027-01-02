@@ -53,8 +53,12 @@ use workspace_engine::{
 pub(super) fn isolated_data_dir() -> &'static std::path::Path {
     static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
     DATA_DIR.get_or_init(|| {
+        // The process id, because every test is a process of its own and the
+        // clock of macOS only counts microseconds: two tests that start in the
+        // same one would share the folder and see each other's files.
         let dir = std::env::temp_dir().join(format!(
-            "damaian-shell-test-data-{}",
+            "damaian-shell-test-data-{}-{}",
+            std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()

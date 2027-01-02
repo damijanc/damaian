@@ -37,7 +37,7 @@ fn the_handoff_paragraph_is_appended_when_offered() {
             };
             assert_eq!(
                 system_prompt_for_session(
-                    mode, &options, false, false, false, false, true, "/bin/zsh"
+                    mode, &options, false, false, false, false, false, true, "/bin/zsh"
                 ),
                 format!(
                     "{}\n\n{worktree_task}\n\n{from_the_spec}",
@@ -60,7 +60,7 @@ fn no_mode_changes_when_handoffs_are_not_offered() {
             };
             assert_eq!(
                 system_prompt_for_session(
-                    mode, &options, false, false, false, false, false, "/bin/zsh"
+                    mode, &options, false, false, false, false, false, false, "/bin/zsh"
                 ),
                 system_prompt(mode, user_present, "/bin/zsh"),
                 "{mode:?}"
@@ -76,6 +76,9 @@ fn no_mode_changes_when_handoffs_are_not_offered() {
 fn the_chat_command_paragraph_is_added_only_for_a_host_that_can_run_one() {
     let from_the_spec = "When a command is for the user to run, put it in its own fenced block whose opening line is exactly ```run-command, as one line, with real values and without a prompt sign. The user can run it with one click. It starts in the project's folder, wherever the terminal or your last command was. For another folder, such as a worktree, begin with `cd` and the absolute path. Use it only when you do not need the result to finish the task: the step is the user's decision (push, merge to main, deploy, publish), it takes too long for you (a full test suite), or it needs the user (a login, a password, starting the app to look at it). Run everything else you need yourself. Before you say that nothing is left to do, look for commits that are not pushed and hand over the push. `git status -sb` shows them, a comparison with the local main branch does not. When the user tells you to do such a step, as in \"push it\", the decision is made: run the command yourself, and Damaian asks the user for approval. Never answer such a request with a block to click. A command that only explains something goes in an ordinary bash block. No command you write for the user, in any kind of block, may contain a password, key or token, or print one, as `security find-generic-password -w` does on its own: read it from the Keychain, a file or a hidden prompt, straight into the program that needs it.";
     assert_eq!(RUN_COMMAND_PARAGRAPH, from_the_spec);
+    // Spec 126 requirement 6, re-typed for the same reason.
+    let continuation_from_the_spec = "When the user runs such a command with Play and it passes, Damaian goes on by itself and sends you the command, its result and the last lines of its output: say what it means and go on with what was waiting for it, or stop there when nothing was. Do not hand over the same command again.";
+    assert_eq!(CONTINUE_AFTER_PLAY_SENTENCE, continuation_from_the_spec);
 
     for mode in ALL_MODES {
         let options = ChatTurnOptions {
@@ -84,13 +87,27 @@ fn the_chat_command_paragraph_is_added_only_for_a_host_that_can_run_one() {
             ..ChatTurnOptions::default()
         };
         let base = system_prompt(mode, true, "/bin/zsh");
+        // With the continuation switch off the paragraph is today's text.
         assert_eq!(
-            system_prompt_for_session(mode, &options, false, true, false, false, false, "/bin/zsh"),
+            system_prompt_for_session(
+                mode, &options, false, true, false, false, false, false, "/bin/zsh"
+            ),
             format!("{base}\n\n{from_the_spec}"),
             "{mode:?}"
         );
+        // §126 requirement 6: on, Damaian goes on after a passed command and
+        // does not hand over the same one again.
         assert_eq!(
-            system_prompt_for_session(mode, &options, false, true, false, false, true, "/bin/zsh"),
+            system_prompt_for_session(
+                mode, &options, false, true, true, false, false, false, "/bin/zsh"
+            ),
+            format!("{base}\n\n{from_the_spec} {continuation_from_the_spec}"),
+            "{mode:?}"
+        );
+        assert_eq!(
+            system_prompt_for_session(
+                mode, &options, false, true, false, false, false, true, "/bin/zsh"
+            ),
             format!(
                 "{base}\n\n{from_the_spec}\n\n{WORKTREE_TASK_PARAGRAPH}\n\n{WORKER_HANDOFF_PARAGRAPH}"
             ),

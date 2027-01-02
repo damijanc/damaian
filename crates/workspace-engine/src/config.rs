@@ -779,6 +779,10 @@ pub struct Config {
     /// Whether a working memory may be for all projects (spec 125 D3, D12).
     /// A repository or a profile can only turn it off.
     pub working_memory_all_projects_enabled: bool,
+    /// Whether Damaian goes on by itself after a command the user ran with
+    /// **Play** that passed (spec 126 requirement 7). A repository or a
+    /// profile can only turn it off.
+    pub continue_after_played_command: bool,
     /// Checks the user added to one repository's task-completion floor
     /// (spec 109 D9), keyed by repository id: how a project whose files
     /// Damaian detects no check for is still verified. The user's own
@@ -1876,6 +1880,7 @@ impl Config {
             code_memory_enabled,
             working_memory_enabled,
             working_memory_all_projects_enabled,
+            continue_after_played_command,
             project_checks_by_repository,
             language_servers,
             command_rules,
@@ -2323,6 +2328,15 @@ impl Config {
                 "working_memory_all_projects_enabled",
                 &mut self.working_memory_all_projects_enabled,
                 working_memory_all_projects_enabled,
+                false,
+            ),
+            // Spec 126 D11: a turn of Damaian's own goes to the model provider
+            // and spends the user's money, so a repository may refuse it for
+            // itself and may not turn it on.
+            (
+                "continue_after_played_command",
+                &mut self.continue_after_played_command,
+                continue_after_played_command,
                 false,
             ),
         ] {
@@ -4547,6 +4561,11 @@ impl Config {
         );
         push_line(
             &mut output,
+            "continue_after_played_command",
+            &self.continue_after_played_command.to_string(),
+        );
+        push_line(
+            &mut output,
             "agent_max_tool_rounds",
             &self.agent_max_tool_rounds.to_string(),
         );
@@ -4877,6 +4896,7 @@ impl Default for Config {
             code_memory_enabled: true,
             working_memory_enabled: true,
             working_memory_all_projects_enabled: true,
+            continue_after_played_command: true,
             project_checks_by_repository: BTreeMap::new(),
             // None: with nothing configured no server is ever spawned, and the
             // heuristic tier stands alone (proposal §5.4).
@@ -5044,6 +5064,8 @@ pub struct ConfigOverlay {
     pub working_memory_enabled: Option<bool>,
     /// `working_memory_all_projects_enabled`, restrict-only.
     pub working_memory_all_projects_enabled: Option<bool>,
+    /// `continue_after_played_command`, restrict-only like the two above.
+    pub continue_after_played_command: Option<bool>,
     /// `project_checks.<repository_id>` entries (spec 109 D9).
     pub project_checks_by_repository: BTreeMap<String, Vec<ProjectCheck>>,
     /// `language_server.<language>` entries, by language.
@@ -5322,6 +5344,10 @@ classify_overlay_fields! {
     // repository or profile may turn each key off and never on (spec 125).
     working_memory_enabled => Capability,
     working_memory_all_projects_enabled => Capability,
+    // A continuation after a passed command is a turn of Damaian's own at the
+    // model provider, so a repository or profile may turn it off and never on
+    // (spec 126 D11).
+    continue_after_played_command => Capability,
     // Spec 109 D9: a check is a command Damaian runs at task completion, so
     // adding one is a capability; a repository may only narrow the list.
     project_checks_by_repository => Capability,
@@ -5659,6 +5685,9 @@ impl ConfigOverlay {
             "working_memory_enabled" => self.working_memory_enabled = Some(parse_bool(key, value)?),
             "working_memory_all_projects_enabled" => {
                 self.working_memory_all_projects_enabled = Some(parse_bool(key, value)?)
+            }
+            "continue_after_played_command" => {
+                self.continue_after_played_command = Some(parse_bool(key, value)?)
             }
             "agent_max_tool_rounds" => {
                 self.agent_max_tool_rounds = Some(parse_round_count(key, value)?)
@@ -6369,6 +6398,7 @@ impl ConfigOverlay {
             code_memory_enabled,
             working_memory_enabled,
             working_memory_all_projects_enabled,
+            continue_after_played_command,
             project_checks_by_repository,
             language_servers,
             command_rules,
@@ -6826,6 +6856,13 @@ impl ConfigOverlay {
             push_line(
                 &mut output,
                 "working_memory_all_projects_enabled",
+                &value.to_string(),
+            );
+        }
+        if let Some(value) = continue_after_played_command {
+            push_line(
+                &mut output,
+                "continue_after_played_command",
                 &value.to_string(),
             );
         }
@@ -8650,6 +8687,29 @@ mod tests {
             config
                 .to_policy_text()
                 .contains("enable_worker_sessions=true")
+        );
+    }
+
+    /// Spec 126 D11: on by default, and a repository or a profile may only
+    /// turn it off; the overlay round-trips through its own text.
+    #[test]
+    fn the_continuation_switch_is_on_by_default_and_round_trips() {
+        assert!(Config::default().continue_after_played_command);
+
+        let mut config = Config::default();
+        config
+            .apply_overlay(ConfigOverlay::parse("continue_after_played_command=false\n").unwrap());
+        assert!(!config.continue_after_played_command);
+        assert!(
+            config
+                .to_policy_text()
+                .contains("continue_after_played_command=false")
+        );
+
+        let overlay = ConfigOverlay::parse("continue_after_played_command=false\n").unwrap();
+        assert_eq!(
+            ConfigOverlay::parse(&overlay.to_policy_text()).unwrap(),
+            overlay
         );
     }
 

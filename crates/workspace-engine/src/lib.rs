@@ -127,8 +127,8 @@ pub use chat::{
     load_pull_request_proposal,
 };
 pub use chat_commands::{
-    ChatCommandRun, ChatCommandState, Playable, STORED_OUTPUT_CHARS, playable, runs_for_turn,
-    stored_run,
+    CONTINUED_AFTER_COMMAND_NOTICE, CONTINUED_AFTER_COMMAND_PROMPT, ChatCommandRun,
+    ChatCommandState, Playable, STORED_OUTPUT_CHARS, playable, runs_for_turn, stored_run,
 };
 pub use checkpoint::{
     CheckpointConversation, CheckpointExclusion, CheckpointFile, CheckpointManifest,

@@ -2939,6 +2939,7 @@ impl ChatOrchestrator {
                         &options,
                         context.lists_subprojects(),
                         self.chat_commands,
+                        self.config.continue_after_played_command,
                         self.explains_code_notes(&session.id)?,
                         self.explains_working_memory(&session.id)?,
                         offer_handoffs,

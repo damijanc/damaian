@@ -4889,31 +4889,77 @@ impl SessionStore {
         let Ok(content) = fs::read_to_string(self.session_log_path(session_id)) else {
             return Ok(Vec::new());
         };
-        let mut runs: Vec<ChatCommandRun> = Vec::new();
-        for event in active_events(&content) {
-            if event.event_type != "chat_command_run" {
-                continue;
-            }
-            let owner_number = |key: &str| event.payload.get(key).and_then(|value| value.as_u64());
-            let owner = owner_number("ownerPid")
-                .and_then(|pid| u32::try_from(pid).ok())
-                .zip(owner_number("ownerStartTimeUs"))
-                .map(|(pid, start_time_us)| ProcessIdentity { pid, start_time_us });
-            let Ok(mut run) = serde_json::from_value::<ChatCommandRun>(event.payload.clone())
-            else {
-                continue;
-            };
-            if run.state == ChatCommandState::Running
-                && !owner.is_some_and(|owner| ProcessIdentity::of(owner.pid) == Some(owner))
-            {
-                run.state = ChatCommandState::Stopped;
-            }
-            match runs.iter_mut().find(|known| known.run_id == run.run_id) {
-                Some(known) => *known = run,
-                None => runs.push(run),
-            }
+        Ok(chat_command_runs_from_events(&active_events(&content)))
+    }
+
+    /// Decides whether `run_id` may start a continuation in this session
+    /// (spec 126 D6): it is one of this session's runs, it passed, no request
+    /// has carried it yet, no earlier continuation took it, and the session
+    /// waits on no decision of the user's (review focus 1). A continuation
+    /// that started while a decision waited would take the turn that decision
+    /// is about to resume.
+    ///
+    /// When it may, the run is recorded as taken by a continuation in the same
+    /// step, under this session's append lock, so a second window, a reloaded
+    /// page or a late event finds nothing to continue. That record is its own
+    /// event and not `chat_command_runs_sent`: a request that never leaves —
+    /// the provider fails first, or the user declines the context review —
+    /// leaves the run unsent, so the next message still carries it, as it does
+    /// for a typed message.
+    ///
+    /// `Some(runs)` are the runs the continuation turn carries, newest first:
+    /// every run not carried yet and every one still running, the list a typed
+    /// message carries. `None` leaves the log as it was.
+    pub fn take_chat_command_run_continuation(
+        &self,
+        session_id: &str,
+        run_id: &str,
+    ) -> Result<Option<Vec<ChatCommandRun>>> {
+        if self.read_session(session_id)?.is_none() || self.decision_waits(session_id)? {
+            return Ok(None);
         }
-        Ok(runs)
+        let mut lock = SessionLogLock::acquire(&self.session_lock_path(session_id))?;
+        let Ok(content) = fs::read_to_string(self.session_log_path(session_id)) else {
+            return Ok(None);
+        };
+        let events = active_events(&content);
+        let runs = chat_command_runs_from_events(&events);
+        let sent = chat_command_runs_sent_from_events(&events);
+        let taken = chat_command_runs_continued_from_events(&events);
+        let continuable = runs.iter().any(|run| {
+            run.run_id == run_id
+                && run.state == ChatCommandState::Passed
+                && !sent.contains(&run.run_id)
+                && !taken.contains(&run.run_id)
+        });
+        if !continuable {
+            return Ok(None);
+        }
+        let mut carried: Vec<ChatCommandRun> = runs
+            .into_iter()
+            .filter(|run| run.state == ChatCommandState::Running || !sent.contains(&run.run_id))
+            .collect();
+        carried.reverse();
+        self.append_session_event_locked(
+            session_id,
+            "chat_command_run_continued",
+            &serde_json::json!({"runId": run_id}).to_string(),
+            &mut lock,
+        )?;
+        Ok(Some(carried))
+    }
+
+    /// Whether the session's newest task waits on a decision from the user: an
+    /// approval of any kind (a command, a patch, a plan, a check batch, a
+    /// context review, a fallback offer, a round budget) or a question.
+    ///
+    /// A session holds one pending decision at a time (spec 113), so the newest
+    /// task's status answers it.
+    pub fn decision_waits(&self, session_id: &str) -> Result<bool> {
+        Ok(self
+            .read_tasks(session_id)?
+            .last()
+            .is_some_and(|task| task.status == TaskStatus::WaitingForApproval))
     }
 
     /// Records that the request of `task_id` carried these runs, so that no
@@ -4937,14 +4983,19 @@ impl SessionStore {
         let Ok(content) = fs::read_to_string(self.session_log_path(session_id)) else {
             return Ok(HashSet::new());
         };
-        Ok(active_events(&content)
-            .into_iter()
-            .filter(|event| event.event_type == "chat_command_runs_sent")
-            .filter_map(|event| {
-                serde_json::from_value::<Vec<String>>(event.payload.get("runIds")?.clone()).ok()
-            })
-            .flatten()
-            .collect())
+        Ok(chat_command_runs_sent_from_events(&active_events(&content)))
+    }
+
+    /// The runs a continuation took (spec 126 D6), once and for all: a
+    /// continuation that never sent its request still keeps the run from a
+    /// second continuation, while it stays unsent for the user's next message.
+    pub fn read_chat_command_runs_continued(&self, session_id: &str) -> Result<HashSet<String>> {
+        let Ok(content) = fs::read_to_string(self.session_log_path(session_id)) else {
+            return Ok(HashSet::new());
+        };
+        Ok(chat_command_runs_continued_from_events(&active_events(
+            &content,
+        )))
     }
 
     // Project setups (spec 122 Task 5). These events say what is known about
@@ -7460,6 +7511,57 @@ fn active_events(content: &str) -> Vec<SessionEvent> {
     events
         .into_iter()
         .filter(|event| event.seq <= limit || event.seq > marker_seq)
+        .collect()
+}
+
+/// Every chat command run the active events hold, in the order they started,
+/// each as its last record says. One recorded as running reads as stopped when
+/// the process that ran it is gone.
+fn chat_command_runs_from_events(events: &[SessionEvent]) -> Vec<ChatCommandRun> {
+    let mut runs: Vec<ChatCommandRun> = Vec::new();
+    for event in events {
+        if event.event_type != "chat_command_run" {
+            continue;
+        }
+        let owner_number = |key: &str| event.payload.get(key).and_then(|value| value.as_u64());
+        let owner = owner_number("ownerPid")
+            .and_then(|pid| u32::try_from(pid).ok())
+            .zip(owner_number("ownerStartTimeUs"))
+            .map(|(pid, start_time_us)| ProcessIdentity { pid, start_time_us });
+        let Ok(mut run) = serde_json::from_value::<ChatCommandRun>(event.payload.clone()) else {
+            continue;
+        };
+        if run.state == ChatCommandState::Running
+            && !owner.is_some_and(|owner| ProcessIdentity::of(owner.pid) == Some(owner))
+        {
+            run.state = ChatCommandState::Stopped;
+        }
+        match runs.iter_mut().find(|known| known.run_id == run.run_id) {
+            Some(known) => *known = run,
+            None => runs.push(run),
+        }
+    }
+    runs
+}
+
+/// The run ids a continuation has taken, from the active events.
+fn chat_command_runs_continued_from_events(events: &[SessionEvent]) -> HashSet<String> {
+    events
+        .iter()
+        .filter(|event| event.event_type == "chat_command_run_continued")
+        .filter_map(|event| event.text("runId"))
+        .collect()
+}
+
+/// The run ids a request has carried, from the active events.
+fn chat_command_runs_sent_from_events(events: &[SessionEvent]) -> HashSet<String> {
+    events
+        .iter()
+        .filter(|event| event.event_type == "chat_command_runs_sent")
+        .filter_map(|event| {
+            serde_json::from_value::<Vec<String>>(event.payload.get("runIds")?.clone()).ok()
+        })
+        .flatten()
         .collect()
 }
 

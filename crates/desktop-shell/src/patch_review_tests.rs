@@ -121,7 +121,8 @@ fn temp_repo(name: &str) -> PathBuf {
         .unwrap()
         .as_nanos();
     let repo = std::env::temp_dir().join(format!(
-        "damaian-shell-patch-review-{name}-{now}-{}",
+        "damaian-shell-patch-review-{name}-{}-{now}-{}",
+        std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir_all(repo.join(".damaian")).unwrap();
@@ -163,6 +164,19 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         }
     }
     files
+}
+
+/// The files that were added, removed or changed between two snapshots.
+fn changed_files(
+    before: &BTreeMap<PathBuf, Vec<u8>>,
+    after: &BTreeMap<PathBuf, Vec<u8>>,
+) -> Vec<PathBuf> {
+    before
+        .keys()
+        .chain(after.keys().filter(|path| !before.contains_key(*path)))
+        .filter(|path| before.get(*path) != after.get(*path))
+        .cloned()
+        .collect()
 }
 
 #[test]
@@ -250,9 +264,14 @@ fn a_patch_review_returns_the_stored_diff_with_states_and_writes_nothing() {
     );
     assert_eq!(body["staleFiles"], json!([]));
 
+    let after = (snapshot(isolated_data_dir()), snapshot(&shell.repo));
+    let written = changed_files(&before.0, &after.0)
+        .into_iter()
+        .chain(changed_files(&before.1, &after.1))
+        .collect::<Vec<_>>();
     assert!(
-        before == (snapshot(isolated_data_dir()), snapshot(&shell.repo)),
-        "reading a patch must not write"
+        written.is_empty(),
+        "reading a patch must not write: {written:?}"
     );
 }
 

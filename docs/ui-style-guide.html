@@ -1291,7 +1291,8 @@ The cause enum is fed by the classifier in validation.rs.</pre>
       <h2>Command block</h2>
       <p class="sg-hint">
         A code block of an answer. Play only on a command the model marked for the user and the
-        engine allows; Copy on all. Spec 123.
+        engine allows; Copy on all. Spec 123. After a passed run, Damaian continues by itself
+        (spec 126); Look at this result stands under the output when it did not.
       </p>
       <div class="sg-card message assistant">
         <span class="sg-rowlabel">Any other block: Copy only</span>
@@ -1326,14 +1327,15 @@ test 2</pre><button type="button" class="icon-btn" aria-label="Show terminal" ti
             <div class="command-block-actions"><button type="button" class="icon-btn" aria-label="The terminal is busy" title="The terminal is busy" disabled><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></button><button type="button" class="icon-btn" aria-label="Copy" title="Copy"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 9h11v11H9z"/><path d="M5 15H4V4h11v1"/></svg></button></div>
           </div>
         </div>
-        <span class="sg-rowlabel">Passed</span>
+        <span class="sg-rowlabel">Passed, switch off or continuation did not start</span>
         <div class="command-block">
           <div class="command-block-line">
             <pre><code>git merge feature</code></pre>
-            <div class="command-block-actions"><span class="command-block-state" data-state="passed">Passed in 20 s</span><button type="button" class="icon-btn" aria-label="Run in terminal" title="Run in terminal"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></button><button type="button" class="icon-btn" aria-label="Copy" title="Copy"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 9h11v11H9z"/><path d="M5 15H4V4h11v1"/></svg></button><button type="button" class="icon-btn" aria-label="More about this result" title="More about this result" aria-haspopup="menu"><span class="dots-icon" aria-hidden="true"></span></button></div>
+            <div class="command-block-actions"><span class="command-block-state" data-state="passed">Passed in 20 s</span><button type="button" class="icon-btn" aria-label="Run in terminal" title="Run in terminal"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg></button><button type="button" class="icon-btn" aria-label="Copy" title="Copy"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 9h11v11H9z"/><path d="M5 15H4V4h11v1"/></svg></button></div>
           </div>
           <div class="command-block-result">
             <div class="command-block-output"><pre>Already up to date.</pre><button type="button" class="icon-btn" aria-label="Show terminal" title="Show terminal"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 4 4-4 4"/><path d="M12 17h7"/></svg></button></div>
+            <button type="button" class="btn-sm">Look at this result</button>
           </div>
         </div>
         <span class="sg-rowlabel">Failed</span>

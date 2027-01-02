@@ -305,7 +305,8 @@ impl TerminalRuns {
                 chunks.recv_timeout(UNSEEN_POLL)
             };
             match next {
-                Ok(ShellChunk::Text(_)) if reports => {}
+                Ok(ShellChunk::Text(_) | ShellChunk::Mark(ShellMark::CommandText { .. }))
+                    if reports => {}
                 Err(RecvTimeoutError::Disconnected) => break,
                 Ok(_) | Err(RecvTimeoutError::Timeout) => self.publish_busy(),
             }
@@ -578,7 +579,7 @@ impl TerminalRuns {
                     prompt = Some(exit_code);
                     deadline = Instant::now() + self.limits.start_after_prompt;
                 }
-                Ok(ShellChunk::Mark(ShellMark::Folder(_))) => {}
+                Ok(ShellChunk::Mark(ShellMark::Folder(_) | ShellMark::CommandText { .. })) => {}
                 Err(RecvTimeoutError::Disconnected) => return End::Gone,
                 Err(RecvTimeoutError::Timeout) if !started => {
                     return prompt.map_or(End::Incomplete, End::NotAccepted);
@@ -939,6 +940,7 @@ mod tests {
                     ShellChunk::Mark(ShellMark::Folder(folder)) => {
                         status.folder = Some(folder.clone());
                     }
+                    ShellChunk::Mark(ShellMark::CommandText { .. }) => {}
                     ShellChunk::Text(_) => {}
                 }
             }

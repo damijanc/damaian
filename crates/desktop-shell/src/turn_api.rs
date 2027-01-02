@@ -22,7 +22,19 @@ pub(crate) fn handle_ask(stream: &mut dyn Write, request: &Request) -> Result<()
 pub(crate) fn handle_ask_stream(stream: &mut dyn Write, request: &Request) -> Result<(), String> {
     let form = parse_form(&request.body);
     refuse_unusable_skill(&form)?;
+    // Spec 126 requirement 1: a turn Damaian starts itself after a command the
+    // user ran with Play that passed. Its session is named on the form, so the
+    // lane claimed above is the run's own.
+    let continuation_session = match form.get("continue_run").filter(|id| !id.is_empty()) {
+        Some(_) => Some(required_form(&form, "session_id")?),
+        None => None,
+    };
     write_event_stream_headers(stream, request)?;
+    if let Some(session_id) = continuation_session {
+        return stream_continuation_turn(stream, session_id, move |cancel, events| {
+            run_continue_after_command_request(&form, cancel, events)
+        });
+    }
     stream_turn(stream, move |cancel, events| {
         run_chat_request(&form, cancel, events)
     })
@@ -1324,6 +1336,71 @@ pub(crate) fn run_chat_request(
     run_chat_request_with(form, cancel, events, &mut |config| {
         chat_model_adapter(config, || resolve_shell_model_api_key(config))
     })
+}
+
+/// Runs the continuation a `/api/ask-stream` with `continue_run` asked for
+/// (spec 126 requirements 1 to 3 and 5 to 7).
+///
+/// `Ok(None)` is the engine's "nothing to continue" (D6): the run was carried
+/// by an earlier request, did not pass, or is another session's. No task is
+/// created and no model is called, and the route answers it plainly rather
+/// than as a failed turn.
+fn run_continue_after_command_request(
+    form: &HashMap<String, String>,
+    cancel: &CancelToken,
+    events: &std::sync::mpsc::Sender<TurnEvent>,
+) -> Result<Option<ChatTurnResult>, String> {
+    run_continue_after_command_request_with(form, cancel, events, &mut |config| {
+        chat_model_adapter(config, || resolve_shell_model_api_key(config))
+    })
+}
+
+/// [`run_continue_after_command_request`] with how the adapter is built passed
+/// in, so a test can script the model.
+pub(crate) fn run_continue_after_command_request_with(
+    form: &HashMap<String, String>,
+    cancel: &CancelToken,
+    events: &std::sync::mpsc::Sender<TurnEvent>,
+    adapter_for: &mut AdapterFor<'_>,
+) -> Result<Option<ChatTurnResult>, String> {
+    let repo = required_form(form, "repo")?;
+    let session_id = required_form(form, "session_id")?;
+    let run_id = required_form(form, "continue_run")?;
+    let engine = chat_engine(config_for_repo_with_model_options(&repo, form)?);
+    refuse_mcp_server_turn(&engine, &session_id)?;
+    let mut adapter = adapter_for(&engine.config)?;
+    let mut on_token = |token: &str| {
+        let _ = events.send(TurnEvent::Token(token.to_string()));
+    };
+    let mut on_progress = |progress: TurnProgress| {
+        if let Some(event) = turn_progress_event(progress) {
+            let _ = events.send(event);
+        }
+    };
+    let notes = lanes::turn_notes();
+    let mut sink = TurnSink {
+        on_token: &mut on_token,
+        on_progress: &mut on_progress,
+        cancel,
+        steering: notes.as_deref().map(lanes::NoteQueue::steering),
+    };
+    // Spec 126 D7: the continuation is a turn with Damaian's notice, and
+    // nobody typed it.
+    let options = ChatTurnOptions {
+        typed: false,
+        ..ChatTurnOptions::interactive()
+    };
+    engine
+        .chat_orchestrator
+        .continue_after_played_command(
+            &repo,
+            &session_id,
+            &run_id,
+            adapter.as_mut(),
+            &mut sink,
+            options,
+        )
+        .map_err(|error| error.to_string())
 }
 
 /// One worker result may be long; the parent turn receives a bounded copy so a

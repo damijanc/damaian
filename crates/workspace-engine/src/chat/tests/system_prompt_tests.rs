@@ -113,7 +113,7 @@ fn the_skill_sentence_is_added_only_when_a_skill_is_active() {
         };
         assert_eq!(
             system_prompt_for_session(
-                mode, &options, false, false, false, false, false, "/bin/zsh"
+                mode, &options, false, false, false, false, false, false, "/bin/zsh"
             ),
             system_prompt(mode, true, "/bin/zsh"),
             "{mode:?}: no skill must change nothing"
@@ -126,6 +126,7 @@ fn the_skill_sentence_is_added_only_when_a_skill_is_active() {
         let prompt = system_prompt_for_session(
             mode,
             &with_skill,
+            false,
             false,
             false,
             false,
@@ -157,12 +158,16 @@ fn the_subprojects_paragraph_is_added_only_when_the_context_lists_them() {
         };
         let base = system_prompt(mode, true, "/bin/zsh");
         assert_eq!(
-            system_prompt_for_session(mode, &options, true, false, false, false, false, "/bin/zsh"),
+            system_prompt_for_session(
+                mode, &options, true, false, false, false, false, false, "/bin/zsh"
+            ),
             format!("{base}\n\n{SUBPROJECTS_PARAGRAPH}"),
             "{mode:?}"
         );
         assert_eq!(
-            system_prompt_for_session(mode, &options, true, true, false, false, false, "/bin/zsh"),
+            system_prompt_for_session(
+                mode, &options, true, true, false, false, false, false, "/bin/zsh"
+            ),
             format!("{base}\n\n{SUBPROJECTS_PARAGRAPH}\n\n{RUN_COMMAND_PARAGRAPH}"),
             "{mode:?}"
         );

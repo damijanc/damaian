@@ -534,6 +534,12 @@ const PREPLAN_PLAN_REQUIRED_MESSAGE_KIND: &str = "preplan_plan_required";
 /// (requirements 13 and 15). Sent only by a host with a terminal to run it in.
 pub const RUN_COMMAND_PARAGRAPH: &str = "When a command is for the user to run, put it in its own fenced block whose opening line is exactly ```run-command, as one line, with real values and without a prompt sign. The user can run it with one click. It starts in the project's folder, wherever the terminal or your last command was. For another folder, such as a worktree, begin with `cd` and the absolute path. Use it only when you do not need the result to finish the task: the step is the user's decision (push, merge to main, deploy, publish), it takes too long for you (a full test suite), or it needs the user (a login, a password, starting the app to look at it). Run everything else you need yourself. Before you say that nothing is left to do, look for commits that are not pushed and hand over the push. `git status -sb` shows them, a comparison with the local main branch does not. When the user tells you to do such a step, as in \"push it\", the decision is made: run the command yourself, and Damaian asks the user for approval. Never answer such a request with a block to click. A command that only explains something goes in an ordinary bash block. No command you write for the user, in any kind of block, may contain a password, key or token, or print one, as `security find-generic-password -w` does on its own: read it from the Keychain, a file or a hidden prompt, straight into the program that needs it.";
 
+/// Added after [`RUN_COMMAND_PARAGRAPH`] when Damaian goes on by itself after
+/// a command the user ran with **Play** that passed (spec 126 requirement 6).
+/// With `continue_after_played_command` off the prompt carries
+/// [`RUN_COMMAND_PARAGRAPH`] alone, byte for byte as before spec 126.
+pub const CONTINUE_AFTER_PLAY_SENTENCE: &str = "When the user runs such a command with Play and it passes, Damaian goes on by itself and sends you the command, its result and the last lines of its output: say what it means and go on with what was waiting for it, or stop there when nothing was. Do not hand over the same command again.";
+
 /// Damaian's own handoff instruction, verbatim from spec 57 §5.0. It is what
 /// makes *Start worker* appear without any repository's `AGENTS.md` teaching
 /// the `worker-prompt` tag.
@@ -554,11 +560,12 @@ const PROTECTED_PATHS_REMINDER_MARKER: &str = "\n\n[protected task paths]";
 /// (spec 23 `context.md` §13).
 const VERIFICATION_TURN_PROMPT: &str = "Verify the patch that was just applied.";
 
-/// A task prompt Damaian wrote for a turn it started itself (a verification or
-/// a repair), not one the user typed. Repair prompts start with the
-/// verification prompt.
+/// A task prompt Damaian wrote for a turn it started itself (a verification, a
+/// repair, or a continuation after a passed command), not one the user typed.
+/// Repair prompts start with the verification prompt.
 pub(crate) fn is_damaian_task_prompt(prompt: &str) -> bool {
     prompt.starts_with(VERIFICATION_TURN_PROMPT)
+        || prompt == crate::chat_commands::CONTINUED_AFTER_COMMAND_PROMPT
 }
 
 /// The opening of a continuation after a verification that left the task's

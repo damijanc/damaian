@@ -6250,7 +6250,10 @@ function setSettingsPage(page) {
     allMemoryWorkingShown = false;
     void renderSettingsMemory();
   }
-  if (target === "commands") void refreshCommandRules();
+  if (target === "commands") {
+    void refreshCommandRules();
+    void refreshContinueAfterPlayedCommand();
+  }
   if (target === "general") {
     void refreshLanguageServers().catch(() => {});
     void refreshProjectSetup().catch(() => {});
@@ -9881,6 +9884,7 @@ async function loadConfigFile() {
   void refreshConversationAutoCompact();
   void refreshSemanticSearchEnabled();
   void refreshPauseForContextReview();
+  void refreshContinueAfterPlayedCommand();
   void refreshReviewAfterEachPatch();
   void refreshTaskBudgetSettings();
   void refreshQuickCheckSetting();
@@ -10173,7 +10177,7 @@ function createDisclosure(label, panel) {
   return trigger;
 }
 
-function appendChatMessage(role, content) {
+function createChatMessage(role, content) {
   const message = document.createElement("article");
   message.className = `message ${role}`;
 
@@ -10196,9 +10200,14 @@ function appendChatMessage(role, content) {
   appendWebDiagnosticArtifacts(body, content);
 
   message.append(label, body);
-  $("chat-log").append(message);
-  $("chat-log").scrollTop = $("chat-log").scrollHeight;
   return { message, body };
+}
+
+function appendChatMessage(role, content) {
+  const bubble = createChatMessage(role, content);
+  $("chat-log").append(bubble.message);
+  $("chat-log").scrollTop = $("chat-log").scrollHeight;
+  return bubble;
 }
 
 // Phase labels the server does not spell out. Tool phases arrive with their own
@@ -12976,6 +12985,40 @@ const commandRuns = new Map();
 let commandStarting = null;
 // What brings a drawn block up to date, by its element.
 const commandBlockSyncs = new WeakMap();
+// Spec 126 Task 2: after a command the user ran with Play passes, Damaian goes
+// on by itself in that session. The engine decides whether there is anything
+// to continue (D6); the page starts it only when the session is idle and no
+// decision waits, and keeps the result button when it did not start.
+const CONTINUED_AFTER_COMMAND_NOTICE = "Continued after the command passed";
+// runId -> "starting" | "started" | "none", for runs whose end this page saw.
+const commandRunContinuations = new Map();
+// The effective switch for the open repository, and what turned it off.
+let continuationPolicy = { repo: null, enabled: true, rule: null };
+// The ids of runs this tab saw running, kept across a reload (sessionStorage
+// survives a reload, not a restart) so a run that ends while the page loads
+// still continues once.
+const RUNNING_COMMAND_RUNS_KEY = "damaian:runningCommandRuns";
+
+function rememberedRunningRuns() {
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(RUNNING_COMMAND_RUNS_KEY) || "[]");
+    return new Set(Array.isArray(stored) ? stored.filter((id) => typeof id === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function rememberRunningRun(runId, running) {
+  if (!runId) return;
+  const ids = rememberedRunningRuns();
+  if (running) ids.add(runId);
+  else ids.delete(runId);
+  try {
+    sessionStorage.setItem(RUNNING_COMMAND_RUNS_KEY, JSON.stringify([...ids]));
+  } catch {
+    // Storage may be unavailable; the session still holds the run.
+  }
+}
 
 function canRunChatCommands() {
   return Boolean(tauriInvoke() && window.__TAURI__?.core?.Channel);
@@ -13054,7 +13097,6 @@ async function offerCommandRuns(blocks, blockRepo) {
 }
 
 const PLAY_LABEL = "Run in terminal";
-const commandRunMenu = createContextMenu();
 
 // Puts a code block into a frame with its buttons beside it. `owner` is null
 // for a block that can only be copied.
@@ -13088,28 +13130,7 @@ function createCommandBlock(code, owner) {
   play.addEventListener("click", () => {
     void runChatCommand({ sessionId, taskId: taskId(), repo: blockRepo, command });
   });
-  const more = createCommandBlockButton("More about this result");
-  more.setAttribute("aria-haspopup", "menu");
-  more.setAttribute("aria-expanded", "false");
-  const dots = document.createElement("span");
-  dots.className = "dots-icon";
-  dots.setAttribute("aria-hidden", "true");
-  more.append(dots);
-  more.addEventListener("click", (event) => {
-    event.stopPropagation();
-    commandRunMenu.toggle(more, {
-      sections: [
-        [
-          {
-            label: "Look at this result",
-            onSelect: () => void askAboutCommandRun("Look at this result."),
-          },
-        ],
-      ],
-    });
-  });
   actions.prepend(state, play);
-  actions.append(more);
 
   const result = document.createElement("div");
   result.className = "command-block-result";
@@ -13133,7 +13154,12 @@ function createCommandBlock(code, owner) {
   look.className = "btn-sm";
   look.textContent = "Look at the failure";
   look.addEventListener("click", () => void askAboutCommandRun("Look at why this failed."));
-  result.append(box, changed, look);
+  const lookResult = document.createElement("button");
+  lookResult.type = "button";
+  lookResult.className = "btn-sm";
+  lookResult.textContent = "Look at this result";
+  lookResult.addEventListener("click", () => void askAboutCommandRun("Look at this result."));
+  result.append(box, changed, look, lookResult);
   frame.append(result);
 
   const sync = () => {
@@ -13155,13 +13181,13 @@ function createCommandBlock(code, owner) {
     play.title = running ? "Running" : busy ? "The terminal is busy" : PLAY_LABEL;
     play.setAttribute("aria-label", running ? "Running" : PLAY_LABEL);
     play.classList.toggle("is-running", running);
-    more.hidden = running || run?.state !== "passed";
 
     result.hidden = !run || starting;
     if (result.hidden) return;
     showCommandOutput(output, run);
     changed.hidden = !run.filesChanged;
     look.hidden = run.state !== "failed";
+    lookResult.hidden = !commandRunLookResultShown(run);
   };
   commandBlockSyncs.set(frame, sync);
   sync();
@@ -13247,7 +13273,7 @@ function latestCommandRun(sessionId, taskId, command) {
 }
 
 // The runs stored in a session. One this window watches is newer here.
-function rememberCommandRuns(sessionId, runs) {
+function rememberCommandRuns(sessionId, runs, sessionRepo = repo()) {
   for (const [runId, run] of commandRuns) {
     // Without a session it was reported before one was loaded.
     if (run.sessionId && run.sessionId !== sessionId && run.state !== "running") {
@@ -13257,33 +13283,338 @@ function rememberCommandRuns(sessionId, runs) {
   for (const run of runs) {
     const known = commandRuns.get(run.runId);
     commandRuns.set(run.runId, { ...run, sessionId, ...(known?.live ? known : {}) });
+    const entry = commandRuns.get(run.runId);
+    if (!entry.repo) entry.repo = known?.repo || sessionRepo;
+    trackCommandRunEnd(entry, known);
   }
-  followStoredCommandRuns(sessionId);
+  followStoredCommandRuns();
+}
+
+// A run this page watched running, or one the tab saw running before a reload,
+// may continue once it passed. A run first seen already passed is an old
+// result: opening its session does not start a turn.
+function trackCommandRunEnd(entry, known) {
+  const wasRunning = known?.state === "running" || rememberedRunningRuns().has(entry.runId);
+  if (entry.state === "running") {
+    rememberRunningRun(entry.runId, true);
+    return;
+  }
+  rememberRunningRun(entry.runId, false);
+  if (entry.state === "passed" && wasRunning && !entry.carried) {
+    void maybeContinueAfterRun(entry.runId);
+  }
 }
 
 let storedCommandRunsTimer = null;
 
 // A run can end while the page is loaded again, and then tells nobody. So the
-// result of one that has not reported to this page is read from the session.
-function followStoredCommandRuns(sessionId) {
+// result of one that has not reported to this page is read from the session,
+// for every session that has such a run, also one the user is not looking at.
+function followStoredCommandRuns() {
   clearTimeout(storedCommandRunsTimer);
+  storedCommandRunsTimer = null;
   const waits = [...commandRuns.values()].some(
-    (run) => run.sessionId === sessionId && run.state === "running" && !run.live,
+    (run) => run.state === "running" && !run.live && run.sessionId && run.repo,
   );
   if (!waits) return;
-  storedCommandRunsTimer = setTimeout(async () => {
-    if (sessionId !== currentSessionId) return;
+  storedCommandRunsTimer = setTimeout(() => void readStoredCommandRuns(), 3000);
+}
+
+async function readStoredCommandRuns() {
+  storedCommandRunsTimer = null;
+  const waiting = new Map();
+  for (const run of commandRuns.values()) {
+    if (run.state !== "running" || run.live || !run.sessionId || !run.repo) continue;
+    waiting.set(run.sessionId, run.repo);
+  }
+  for (const [sessionId, runRepo] of waiting) {
     let runs = [];
     try {
-      const query = `repo=${encodeURIComponent(repo())}&session_id=${encodeURIComponent(sessionId)}`;
+      const query = `repo=${encodeURIComponent(runRepo)}&session_id=${encodeURIComponent(sessionId)}`;
       runs = (await api(`/api/session?${query}`)).chatCommandRuns || [];
     } catch {
       // Asked again below.
     }
-    if (sessionId !== currentSessionId) return;
-    rememberCommandRuns(sessionId, runs);
+    mergeStoredCommandRuns(sessionId, runs, runRepo);
+  }
+  syncCommandBlocks();
+  followStoredCommandRuns();
+}
+
+function mergeStoredCommandRuns(sessionId, runs, sessionRepo) {
+  for (const run of runs) {
+    const known = commandRuns.get(run.runId);
+    const entry = { ...run, sessionId, ...(known?.live ? known : {}) };
+    if (!entry.repo) entry.repo = known?.repo || sessionRepo;
+    commandRuns.set(run.runId, entry);
+    trackCommandRunEnd(entry, known);
+  }
+}
+
+// A repository or profile that turned the switch off, by the name a person
+// reads, or "" when the user's own value holds.
+function continuationTurnedOffBy(rule) {
+  if (rule?.value !== "false") return "";
+  return (rule.sources || [])
+    .filter((source) => ["repository", "profile", "admin"].includes(source.kind))
+    .map((source) => source.label)
+    .join(", ");
+}
+
+async function readContinuationPolicy(repoPath) {
+  const payload = await api(`/api/effective-policy?repo=${encodeURIComponent(repoPath || "")}`);
+  const rule =
+    (payload.rules || []).find((entry) => entry.key === "continue_after_played_command") || null;
+  return { repo: repoPath, enabled: rule ? rule.value === "true" : false, rule };
+}
+
+async function refreshContinueAfterPlayedCommand() {
+  const input = $("continue-after-played-command-input");
+  if (!input) return;
+  const note = $("continue-after-played-command-source");
+  const repoPath = repo();
+  try {
+    const policy = await readContinuationPolicy(repoPath);
+    if (repo() !== repoPath) return;
+    continuationPolicy = policy;
+    input.checked = policy.enabled;
+    input.disabled = !policy.rule;
+    const lowered = continuationTurnedOffBy(policy.rule);
+    note.hidden = !lowered;
+    note.textContent = lowered ? `Turned off for this repository by ${lowered}.` : "";
+  } catch {
+    if (repo() !== repoPath) return;
+    input.checked = false;
+    input.disabled = true;
+    note.hidden = true;
+  }
+  syncCommandBlocks();
+}
+
+// The model choice stored for the run's own folder, not the one on screen.
+function chatModelFieldsForRepo(repoPath) {
+  if (!repoPath || repoPath === repo()) return chatModelFormFields();
+  try {
+    const stored = JSON.parse(
+      localStorage.getItem(`${chatModelPrefsStoragePrefix}:${repoPath || "global"}`) || "{}",
+    );
+    if (!stored || typeof stored !== "object") return {};
+    const fields = {};
+    if (stored.provider) fields.model_provider = normalizeChatProvider(stored.provider);
+    if (typeof stored.model === "string" && stored.model.trim()) {
+      fields.model = stored.model.trim();
+    }
+    if (stored.reasoning) fields.reasoning_level = normalizeChatReasoning(stored.reasoning);
+    return fields;
+  } catch {
+    return {};
+  }
+}
+
+// A worker's turns run in its own process (spec 57); the shell's continuation
+// route cannot start one there, so that result keeps the button.
+function sessionIdleForContinuation(sessionId) {
+  if (isWorkerSession(sessionId)) return false;
+  if (windowTurnFor(sessionId) || runningTurnStream(sessionId)) return false;
+  if (runningActionFor(sessionId)) return false;
+  if (workingSessionsById.has(sessionId)) return false;
+  if (sessionId === currentSessionId && pendingDecision) return false;
+  for (const sessions of projectSessionsByPath.values()) {
+    if (
+      (sessions || []).some((session) => session.id === sessionId && session.state === "needs_you")
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// A passed result offers the button unless this page saw its continuation
+// start, or waits for that answer. A stored result from before this page
+// loaded is read from the switch: off means it was not continued by itself.
+function commandRunLookResultShown(run) {
+  if (run?.state !== "passed") return false;
+  const continuation = commandRunContinuations.get(run.runId);
+  if (continuation === "starting" || continuation === "started") return false;
+  return run.carried !== true;
+}
+
+async function maybeContinueAfterRun(runId) {
+  const run = commandRuns.get(runId);
+  if (run?.state !== "passed" || run.carried === true || commandRunContinuations.has(runId)) {
+    return;
+  }
+  if (!run.sessionId || !run.repo) return;
+  commandRunContinuations.set(runId, "starting");
+  syncCommandBlocks();
+  let policy;
+  try {
+    policy = await readContinuationPolicy(run.repo);
+  } catch {
+    commandRunContinuations.set(runId, "none");
     syncCommandBlocks();
-  }, 3000);
+    return;
+  }
+  if (run.repo === repo()) continuationPolicy = policy;
+  if (!policy.enabled || !sessionIdleForContinuation(run.sessionId)) {
+    commandRunContinuations.set(runId, "none");
+    syncCommandBlocks();
+    return;
+  }
+  const started = await startCommandContinuation(run);
+  if (started) run.carried = true;
+  commandRunContinuations.set(runId, started ? "started" : "none");
+  syncCommandBlocks();
+}
+
+// One turn of Damaian's own in the run's session (spec 126 D7, D8). It leaves
+// the composer, its images and the focus alone, and a session that is not on
+// screen gets a detached bubble that reattaching a live turn brings back.
+async function startCommandContinuation(run) {
+  const sessionId = run.sessionId;
+  const runRepo = run.repo;
+  const shown = sessionId === currentSessionId;
+  const noticeBubble = shown
+    ? appendChatMessage("assistant", CONTINUED_AFTER_COMMAND_NOTICE)
+    : null;
+  if (noticeBubble) noticeBubble.message.classList.add("notice");
+  const assistantMessage = shown
+    ? appendChatMessage("assistant", "")
+    : createChatMessage("assistant", "");
+  const turn = beginWindowTurn();
+  turn.adoptSession(sessionId);
+  const indicator = startTurnIndicator(assistantMessage, () => stopWindowTurn(turn));
+  indicator.action.adoptSession(sessionId);
+  turn.action = indicator.action;
+  const controller = new AbortController();
+  turn.controller = controller;
+  let assistantText = "";
+  let streamError = null;
+  let started = false;
+  const markStarted = () => {
+    started = true;
+  };
+  try {
+    await streamRequest(
+      "/api/ask-stream",
+      null,
+      {
+        repo: runRepo,
+        session_id: sessionId,
+        continue_run: run.runId,
+        ...chatModelFieldsForRepo(runRepo),
+      },
+      {
+        session(id) {
+          markStarted();
+          followTurnSession(turn, id);
+        },
+        phase(payload) {
+          markStarted();
+          indicator.phase(payload);
+        },
+        plan(payload) {
+          markStarted();
+          if (liveTurnShown(assistantMessage)) renderPlanPanel(assistantMessage, payload);
+        },
+        webDiagnostic(record) {
+          markStarted();
+          if (!liveTurnShown(assistantMessage)) return;
+          sessionHasRecordedDiagnostics = true;
+          renderWebDiagnosticCard(assistantMessage, record);
+        },
+        token(token) {
+          markStarted();
+          assistantText += token;
+          if (liveTurnShown(assistantMessage)) {
+            updateChatMessage(assistantMessage, assistantText);
+          } else {
+            assistantMessage.body.innerHTML = renderMarkdown(assistantText);
+          }
+          indicator.streaming();
+        },
+        async done(payload) {
+          markStarted();
+          const shownNow = followTurnSession(turn, payload.sessionId);
+          if (shownNow) persistPinnedContextForSession(currentSessionId);
+          if (payload.taskId) assistantMessage.message.dataset.taskId = payload.taskId;
+          if (payload.response && payload.response !== assistantText) {
+            assistantText = payload.response;
+          }
+          if (liveTurnShown(assistantMessage)) {
+            const shownText = withoutReportCopy(assistantText, payload.verificationReport);
+            await finalizeChatMessage(assistantMessage, shownText, {
+              sessionId,
+              chatRepo: runRepo,
+            });
+            prependThinkingRow(assistantMessage.body, payload.thinking);
+            appendProposals(assistantMessage, payload, runRepo);
+            appendContextDisclosure(assistantMessage.body, payload.contextFiles || []);
+            appendTurnNotes(assistantMessage.body, payload.turnNotes);
+            markMessageUsage(
+              assistantMessage,
+              payload.usage,
+              liveTurnDurationMs(payload, indicator),
+            );
+            void refreshMemoryProposals(currentSessionId);
+          }
+          if (payload.cancelled) {
+            indicator.finish("stopped");
+            return;
+          }
+          indicator.finish(payload.turnPresentation?.indicatorState || "pending");
+          if (liveTurnShown(assistantMessage)) markMessageTurnStop(assistantMessage, payload);
+        },
+        error(payload) {
+          streamError = new Error(payload.error || "Model request failed");
+        },
+        nothingToContinue() {
+          // Not an error: the engine had nothing to continue (D6).
+        },
+      },
+      controller.signal,
+    );
+    if (streamError) throw streamError;
+    if (!started) {
+      // Nothing to continue: a turn that did not start leaves no line behind.
+      indicator.finish("failed");
+      noticeBubble?.message.remove();
+      assistantMessage.message.remove();
+      return false;
+    }
+    if (liveTurnShown(assistantMessage)) {
+      dismissContextChips();
+      await loadSessionCheckpoints(sessionId);
+      await loadSessions(sessionId, false);
+      await refreshFindings();
+    }
+    return true;
+  } catch (error) {
+    if (!started) {
+      indicator.finish("failed");
+      noticeBubble?.message.remove();
+      assistantMessage.message.remove();
+      return false;
+    }
+    const shownNow = liveTurnShown(assistantMessage);
+    if (turn.stopped || error.name === "AbortError") {
+      indicator.finish("stopped");
+    } else {
+      indicator.finish("failed");
+      renderChatMessageError(assistantMessage, error);
+      if (shownNow) toast(error.message);
+    }
+    if (shownNow) {
+      await loadSessions(sessionId, false);
+      await refreshFindings();
+    }
+    return true;
+  } finally {
+    turn.end();
+    setComposerBusy();
+    void refreshSessionStates([runRepo]);
+    void refreshRepoBar();
+  }
 }
 
 function syncCommandBlocks() {
@@ -13309,9 +13640,21 @@ async function runChatCommand(request) {
       repo: runRepo,
       command,
     });
-    const run = { runId, sessionId, taskId, command, startedAtMs, state: "running", output: "" };
+    const run = {
+      runId,
+      sessionId,
+      taskId,
+      command,
+      repo: runRepo,
+      startedAtMs,
+      state: "running",
+      output: "",
+    };
     // A short command may have reported already.
     commandRuns.set(runId, { ...run, live: true, ...commandRuns.get(runId) });
+    const entry = commandRuns.get(runId);
+    rememberRunningRun(runId, entry.state === "running");
+    if (entry.state === "passed") void maybeContinueAfterRun(runId);
   } catch (error) {
     toast(errorMessage(error, "The command could not run"));
   } finally {
@@ -13326,6 +13669,9 @@ function handleCommandRunEvent(message) {
   const runId = message.runId || message.run.runId;
   const news = message.run || { output: message.text };
   commandRuns.set(runId, { ...commandRuns.get(runId), ...news, live: true });
+  const entry = commandRuns.get(runId);
+  rememberRunningRun(runId, entry.state === "running");
+  if (message.run?.state === "passed") void maybeContinueAfterRun(runId);
   syncCommandBlocks();
 }
 
@@ -24220,8 +24566,6 @@ async function loadSession(sessionId) {
   if (!current()) return;
   swapComposerDraft(payload.session.id);
   currentSessionId = payload.session.id;
-  // Before the messages are drawn: their blocks show these results.
-  rememberCommandRuns(currentSessionId, payload.chatCommandRuns || []);
   currentSessionOrigin = payload.session.origin || "user";
   currentSessionTitle = payload.session.title || "";
   currentSessionMode = { sessionId: payload.session.id, mode: payload.session.mode || "code" };
@@ -24239,6 +24583,10 @@ async function loadSession(sessionId) {
   // Before rendering: the messages' *Start worker* actions depend on it.
   await refreshWorkerIndex();
   if (!current()) return;
+  // Before the messages are drawn: their blocks show these results. A
+  // worker's runs belong to its own checkout, as its patches do.
+  const sessionRepo = isWorkerSession(currentSessionId) ? patchRepoFor(currentSessionId) : repo();
+  rememberCommandRuns(currentSessionId, payload.chatCommandRuns || [], sessionRepo);
   renderThreadHeader();
   // A worker runs one continuous turn in its own process (spec 57); the
   // "earlier messages… Compact now" boundary is a multi-turn chat concept
@@ -24749,6 +25097,9 @@ async function processSseEvent(raw, handlers, turn = null) {
   if (event === "notes_returned" && turn) turn.returned = payload.notes || [];
   if (event === "done" && turn) turn.outcome = payload.cancelled ? "stopped" : "completed";
   if (event === "error" && turn) turn.outcome = "failed";
+  if (event === "nothing_to_continue" && handlers.nothingToContinue) {
+    handlers.nothingToContinue(payload);
+  }
   if (event === "phase" && handlers.phase) handlers.phase(payload);
   if (event === "plan" && handlers.plan) handlers.plan(payload);
   if (event === "web_diagnostic" && handlers.webDiagnostic) handlers.webDiagnostic(payload);
@@ -24866,6 +25217,30 @@ $("pause-for-context-review-input").addEventListener("change", async (event) => 
   } catch (error) {
     event.target.checked = !enabled;
     toast(error.message);
+  }
+});
+
+$("continue-after-played-command-input").addEventListener("change", async (event) => {
+  const enabled = event.target.checked;
+  try {
+    await api(
+      "/api/config-set",
+      form({ key: "continue_after_played_command", value: String(enabled) }),
+    );
+    await loadConfigFile();
+    await refreshContinueAfterPlayedCommand();
+    const lowered = continuationTurnedOffBy(continuationPolicy.rule);
+    toast(
+      lowered
+        ? `Saved; this repository turns it off (${lowered}).`
+        : enabled
+          ? "Damaian will continue after a command that passed"
+          : "Damaian will not continue after a command that passed",
+    );
+  } catch (error) {
+    event.target.checked = !enabled;
+    toast(error.message);
+    await refreshContinueAfterPlayedCommand();
   }
 });
 

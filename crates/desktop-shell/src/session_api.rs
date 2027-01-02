@@ -364,11 +364,34 @@ pub(crate) fn handle_session(stream: &mut dyn Write, request: &Request) -> Resul
         .read_turn_notices(&session_id)
         .map_err(|error| error.to_string())?;
     // Spec 123: what the user ran from this conversation, so each block shows
-    // its result again.
+    // its result again. Spec 126 Task 2: whether a request already carried a
+    // run or a continuation took it, so a passed result without one keeps its
+    // button after a reload.
     let chat_command_runs = engine
         .session_store
         .read_chat_command_runs(&session_id)
         .map_err(|error| error.to_string())?;
+    let carried_runs_sent = engine
+        .session_store
+        .read_chat_command_runs_sent(&session_id)
+        .map_err(|error| error.to_string())?;
+    let carried_runs_continued = engine
+        .session_store
+        .read_chat_command_runs_continued(&session_id)
+        .map_err(|error| error.to_string())?;
+    let chat_command_runs = chat_command_runs
+        .into_iter()
+        .map(|run| {
+            let carried = carried_runs_sent.contains(&run.run_id)
+                || carried_runs_continued.contains(&run.run_id);
+            let mut value = serde_json::to_value(run)
+                .unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::new()));
+            if let Some(object) = value.as_object_mut() {
+                object.insert("carried".to_string(), serde_json::Value::Bool(carried));
+            }
+            value
+        })
+        .collect::<Vec<_>>();
     // Spec 124 §5.6: what happened to notes about the code in this session, so
     // each line is drawn again with the actions that still apply.
     let code_notes = engine

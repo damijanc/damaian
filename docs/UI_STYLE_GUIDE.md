@@ -867,8 +867,12 @@ text and never cover it. In a narrow window they go below it.
 - `.command-block-output` below holds the end of the output, about ten lines
   high, set with `textContent` only. Its `>_` button opens the terminal; a run
   never does. "Files changed while it ran" follows as a quiet line.
-- A failure gets a visible *Look at the failure*. After a success the same is in
-  the ⋮ menu, since it is rarely needed.
+- A failure gets a visible *Look at the failure*. After a success Damaian
+  continues by itself in that session when the switch in **Settings › Commands**
+  is on (spec 126), with the line "Continued after the command passed" where a
+  user message would stand. If the switch is off, or the continuation did not
+  start, *Look at this result* stands as a `.btn-sm` under the output. There is
+  no ⋮ menu in a command block.
 - It is not an approval card and not a command step: those never get Play.
 - **Offered full suites** (spec 122) are rendered as `run-command` blocks in
   the report text, so the same Copy, Play and terminal buttons apply, also

@@ -631,6 +631,14 @@ pub fn enable_chat_commands() {
     CHAT_COMMANDS.store(true, Ordering::Relaxed);
 }
 
+/// Tests of the route run in one process and share [`CHAT_COMMANDS`]; this
+/// clears it under their own lock so a test that expects the browser host
+/// stays independent of one that turned it on.
+#[cfg(test)]
+pub(crate) fn reset_chat_commands_for_test() {
+    CHAT_COMMANDS.store(false, Ordering::Relaxed);
+}
+
 pub(crate) fn chat_commands_enabled() -> bool {
     CHAT_COMMANDS.load(Ordering::Relaxed)
 }

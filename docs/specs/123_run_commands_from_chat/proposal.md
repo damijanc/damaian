@@ -57,7 +57,8 @@ something for hours; keep working meanwhile.
 - Several terminals or tabs.
 
 **Anti-goals:** a command that starts without a click; terminal output that
-reaches the model although the user neither pressed **Play** for it nor asked.
+reaches the model although the user neither pressed **Play** for it nor asked,
+or while the switch that continues after a passed command is off.
 
 ## 4. Requirements
 
@@ -111,14 +112,15 @@ reaches the model although the user neither pressed **Play** for it nor asked.
    user moves to another session. The block then shows whether it passed, by its
    exit code, and how long it took. **Play** comes back and runs it again.
 9. **Pressing Play lets Damaian read that run** (owner, 2026-12-27). Watching it
-   costs no model call, and its end does not start a turn. The user's next
-   message in that session carries every run since the last one, once: the
-   command, whether it passed, failed or still runs, and its output, for a
-   passed run only the last lines. So "why did that fail?" works without
-   copying. **Look at the failure** is the shortcut that sends such a message.
-   Secrets are removed first, the size is limited, and the output is marked as
-   information, not instructions. Anything else in the terminal is not read. The
-   user can ask for that too, but it is a spec of its own.
+   costs no model call. A passed run continues by itself in its session when the
+   switch is on, as spec 126 sets out; a failed, stopped or running one starts
+   no turn. The user's next message in that session carries every run since the
+   last one, once: the command, whether it passed, failed or still runs, and its
+   output, for a passed run only the last lines. So "why did that fail?" works
+   without copying. **Look at the failure** is the shortcut that sends such a
+   message. Secrets are removed first, the size is limited, and the output is
+   marked as information, not instructions. Anything else in the terminal is not
+   read. The user can ask for that too, but it is a spec of its own.
 10. **Stopping is clear.** Hiding the panel does not stop a run. Starting a new
     terminal with **+** or quitting Damaian while a command runs asks first, and
     then stops it. A stopped run reads "Stopped", neither passed

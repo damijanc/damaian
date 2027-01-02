@@ -32,7 +32,8 @@ fn isolated_data_dir() -> &'static Path {
 
 fn data_dir_with(user_config: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "damaian-delivery-route-data-{}",
+        "damaian-delivery-route-data-{}-{}",
+        std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()

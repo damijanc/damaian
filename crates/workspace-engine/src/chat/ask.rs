@@ -69,6 +69,7 @@ impl ChatOrchestrator {
             session_id,
             None,
             None,
+            None,
             model_adapter,
             sink,
             options,
@@ -100,6 +101,7 @@ impl ChatOrchestrator {
             session_id,
             None,
             Some(notice),
+            None,
             model_adapter,
             sink,
             options,
@@ -132,10 +134,63 @@ impl ChatOrchestrator {
             Some(&session_id),
             Some((task, position)),
             None,
+            None,
             model_adapter,
             sink,
             options,
         )
+    }
+
+    /// Runs the turn Damaian starts itself after a command the user started
+    /// with **Play** passed (spec 126 requirements 1 to 3 and 5 to 7). A failed,
+    /// stopped, running or unknown run starts nothing: those keep their button.
+    ///
+    /// The engine decides whether there is anything to continue (D6): the run
+    /// must be this session's, have passed, have been carried by no request
+    /// yet, have been taken by no continuation yet, and the session must wait
+    /// on no decision of the user's (review focus 1). The check and the record
+    /// that a continuation took it are one step under the session log's lock,
+    /// and the caller holds the session's lane, so two windows, a reloaded page
+    /// and a late event cannot start the same run twice.
+    ///
+    /// `Ok(None)` means there was nothing to continue: no task was created, no
+    /// model was called, and the caller answers plainly. The turn is a notice
+    /// turn (D7), so it is not marked as typed and the user's half-typed text
+    /// stays where it is.
+    #[allow(clippy::too_many_arguments)]
+    pub fn continue_after_played_command(
+        &self,
+        repository_root: impl AsRef<Path>,
+        session_id: &str,
+        run_id: &str,
+        model_adapter: &mut dyn ModelAdapter,
+        sink: &mut TurnSink<'_>,
+        options: ChatTurnOptions,
+    ) -> Result<Option<ChatTurnResult>> {
+        // A host that cannot run a command and a session that turned the
+        // switch off both have nothing to continue.
+        if !self.chat_commands || !self.config.continue_after_played_command {
+            return Ok(None);
+        }
+        let Some(runs) = self
+            .session_store
+            .take_chat_command_run_continuation(session_id, run_id)?
+        else {
+            return Ok(None);
+        };
+        self.ask_with_session_inner(
+            repository_root,
+            crate::chat_commands::CONTINUED_AFTER_COMMAND_PROMPT,
+            &[],
+            Some(session_id),
+            None,
+            Some(crate::chat_commands::CONTINUED_AFTER_COMMAND_NOTICE),
+            Some(runs),
+            model_adapter,
+            sink,
+            options,
+        )
+        .map(Some)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -147,6 +202,7 @@ impl ChatOrchestrator {
         session_id: Option<&str>,
         existing_task: Option<(Task, u64)>,
         notice: Option<&str>,
+        carried_command_runs: Option<Vec<crate::chat_commands::ChatCommandRun>>,
         model_adapter: &mut dyn ModelAdapter,
         sink: &mut TurnSink<'_>,
         mut options: ChatTurnOptions,
@@ -483,11 +539,20 @@ impl ChatOrchestrator {
         )?;
         // Spec 123 requirement 9: only the user's own message carries what they
         // ran. A turn Damaian starts leaves it for the message that follows.
-        let command_runs = if self.chat_commands && is_users_message {
-            crate::chat_commands::runs_for_turn(&self.session_store, &session.id)?
-        } else {
-            Vec::new()
+        // Spec 126 D7 makes one exception: the continuation after a passed
+        // command carries the runs its decision took.
+        let command_runs = match &carried_command_runs {
+            Some(runs) => runs.clone(),
+            None if self.chat_commands && is_users_message => {
+                crate::chat_commands::runs_for_turn(&self.session_store, &session.id)?
+            }
+            None => Vec::new(),
         };
+        // Sent only when this request really goes out (below, or on Send after
+        // a review), as for a typed message. Spec 126 D6's own record says a
+        // continuation took the run, not that this request left: a turn that
+        // fails before sending, or a declined review, leaves the run unsent for
+        // the next message.
         let sent_runs = crate::chat_commands::ended_run_ids(&command_runs);
         let project_setups = self.project_setup_texts(&session.id);
         let code_note_index = self.code_note_index(repository_root, &session.id, prompt);
@@ -569,6 +634,7 @@ impl ChatOrchestrator {
                 &options,
                 context.lists_subprojects(),
                 self.chat_commands,
+                self.config.continue_after_played_command,
                 self.explains_code_notes(&session.id)?,
                 self.explains_working_memory(&session.id)?,
                 offer_handoffs,

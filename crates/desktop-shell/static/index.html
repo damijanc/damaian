@@ -975,6 +975,26 @@
           </p>
           <p id="command-rules-status" class="settings-page-hint"></p>
           <div id="command-rules-notes" class="policy-warning command-rules-notes" hidden></div>
+          <section class="settings-section" id="command-continue-section">
+            <h3>After Play</h3>
+            <label class="field-checkbox">
+              <input
+                id="continue-after-played-command-input"
+                type="checkbox"
+                aria-describedby="continue-after-played-command-hint continue-after-played-command-source"
+                disabled
+              />
+              <span>Continue when a command I ran has passed</span>
+            </label>
+            <p id="continue-after-played-command-hint" class="settings-page-hint">
+              Damaian goes on by itself after a command you ran with Play that passed, and says
+              what the result means. It continues in that command's session, also when you look at
+              another one, and stops when nothing was waiting. Off, or when it did not start,
+              <strong>Look at this result</strong> is a button under the output. A repository can
+              turn this off for itself and never on.
+            </p>
+            <p id="continue-after-played-command-source" class="settings-page-hint" hidden></p>
+          </section>
           <section class="settings-section" id="command-rules-section">
             <div class="section-heading">
               <h3>Rules</h3>

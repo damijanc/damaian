@@ -20,9 +20,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+use workspace_engine::hash::now_millis;
 use workspace_engine::{ProcessKind, ProcessRegistry, RegistrationHandle};
 
 use crate::terminal_marks::{MarkReader, ShellChunk, ShellMark};
+use crate::terminal_recent::{NoRecentCommands, RecentCommands, RecentLog};
 
 /// Largest keystroke/output payload we will move in a single message. Guards
 /// against a pathological client flooding the pty.
@@ -78,6 +80,9 @@ struct ShellReports {
     /// `None` once the output has ended, so that nobody waits for more.
     watchers: Option<Vec<Sender<ShellChunk>>>,
     integration: Option<IntegrationFolder>,
+    recent: RecentLog,
+    /// The shell's output has ended, so its commands are gone.
+    ended: bool,
 }
 
 impl ShellReports {
@@ -85,15 +90,21 @@ impl ShellReports {
         match chunk {
             ShellChunk::Mark(ShellMark::CommandStarted) => {
                 self.activity = ShellActivity::Running;
+                self.recent
+                    .command_started(self.folder.clone(), now_millis());
+            }
+            ShellChunk::Mark(ShellMark::CommandText { text, truncated }) => {
+                self.recent.command_text(text, *truncated);
             }
             ShellChunk::Mark(ShellMark::Folder(folder)) => self.folder = Some(folder.clone()),
-            ShellChunk::Mark(ShellMark::CommandEnded { .. }) => {
+            ShellChunk::Mark(ShellMark::CommandEnded { exit_code }) => {
                 self.activity = ShellActivity::Idle;
                 // zsh has read its files by the first prompt. Removing the
                 // folder now also covers quitting, which drops no session.
                 self.integration = None;
+                self.recent.command_ended(*exit_code, now_millis());
             }
-            ShellChunk::Text(_) => {}
+            ShellChunk::Text(bytes) => self.recent.output(bytes),
         }
         if let Some(watchers) = &mut self.watchers {
             watchers.retain(|watcher| watcher.send(chunk.clone()).is_ok());
@@ -255,6 +266,8 @@ pub(crate) fn open_with_environment(
         interrupted: false,
         watchers: Some(Vec::new()),
         integration,
+        recent: RecentLog::new(),
+        ended: false,
     }));
     let marks = reports_commands.then(|| MarkReader::new(&nonce));
     spawn_reader(reader, sender, marks, Arc::clone(&reports));
@@ -314,7 +327,10 @@ fn spawn_reader(
         if !rest.is_empty() {
             forward(ShellChunk::Text(rest));
         }
-        lock_reports(&reports).watchers = None;
+        let mut reports = lock_reports(&reports);
+        reports.ended = true;
+        reports.recent.clear();
+        reports.watchers = None;
         // Dropping `sender` closes the channel and unblocks the stream loop.
     });
 }
@@ -405,6 +421,8 @@ pub fn close(id: &str) -> Option<i32> {
     // Here and not with the reader thread, which runs on while a
     // background process keeps the terminal open.
     reports.integration = None;
+    reports.ended = true;
+    reports.recent.clear();
     reports.watchers = None;
     Some(code.unwrap_or(-1))
 }
@@ -500,6 +518,23 @@ fn process_folder(pid: u32) -> Option<PathBuf> {
     (!path.is_empty()).then(|| PathBuf::from(OsString::from_vec(path)))
 }
 
+/// The terminal's last five finished commands and the one that still runs, or
+/// why there are none. Held in memory only and gone once the terminal ends.
+pub fn recent_commands(id: &str) -> RecentCommands {
+    let guard = lock();
+    let Some(session) = guard.get(id) else {
+        return RecentCommands::Unavailable(NoRecentCommands::NoTerminal);
+    };
+    let reports = lock_reports(&session.reports);
+    if reports.ended {
+        return RecentCommands::Unavailable(NoRecentCommands::NoTerminal);
+    }
+    if !session.reports_commands {
+        return RecentCommands::Unavailable(NoRecentCommands::UnmarkedShell);
+    }
+    reports.recent.snapshot()
+}
+
 /// Whether the shell marks where its commands start and end. Known from the
 /// start, before the first mark.
 pub fn reports_commands(id: &str) -> Result<bool, String> {
@@ -553,6 +588,8 @@ mod tests {
             interrupted: false,
             watchers: None,
             integration: None,
+            recent: RecentLog::new(),
+            ended: false,
         }
     }
 
@@ -575,6 +612,36 @@ mod tests {
             assert_eq!(reports.activity, activity);
         }
         assert_eq!(reports.folder, Some(PathBuf::from("/a")));
+    }
+
+    #[test]
+    fn a_terminal_keeps_its_last_commands_until_it_ends() {
+        let mut reports = reports();
+        reports.record(&ShellChunk::Mark(ShellMark::Folder("/a".into())));
+        reports.record(&ShellChunk::Mark(ShellMark::CommandStarted));
+        reports.record(&ShellChunk::Mark(ShellMark::CommandText {
+            text: "echo hi".to_string(),
+            truncated: false,
+        }));
+        reports.record(&ShellChunk::Text(b"hi\r\n".to_vec()));
+        reports.record(&ShellChunk::Mark(ShellMark::CommandEnded { exit_code: 0 }));
+        let RecentCommands::Available(list) = reports.recent.snapshot() else {
+            panic!("a command");
+        };
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].command, "echo hi");
+        assert_eq!(list[0].folder, Some(PathBuf::from("/a")));
+        assert_eq!(list[0].output, "hi\n");
+        assert_eq!(list[0].exit_code, Some(0));
+        reports.recent.clear();
+        assert_eq!(
+            reports.recent.snapshot(),
+            RecentCommands::Unavailable(NoRecentCommands::NoCommandYet)
+        );
+        assert_eq!(
+            recent_commands("no-such-terminal"),
+            RecentCommands::Unavailable(NoRecentCommands::NoTerminal)
+        );
     }
 
     #[test]

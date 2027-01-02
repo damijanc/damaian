@@ -18,6 +18,7 @@ pub(super) fn system_prompt_for_session(
     options: &ChatTurnOptions,
     lists_subprojects: bool,
     can_run_commands: bool,
+    continues_after_played_command: bool,
     explains_code_notes: bool,
     explains_working_memory: bool,
     offer_handoffs: bool,
@@ -42,6 +43,12 @@ pub(super) fn system_prompt_for_session(
     if can_run_commands {
         prompt.push_str("\n\n");
         prompt.push_str(RUN_COMMAND_PARAGRAPH);
+        // Spec 126 requirement 6: with the switch off the prompt is the text
+        // of before, byte for byte.
+        if continues_after_played_command {
+            prompt.push(' ');
+            prompt.push_str(CONTINUE_AFTER_PLAY_SENTENCE);
+        }
     }
     if explains_code_notes {
         prompt.push_str("\n\n");

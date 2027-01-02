@@ -327,6 +327,254 @@ fn a_run_known_only_by_its_output_is_completed_from_the_session() {
     );
 }
 
+/// Spec 126 Task 2: a run seen running before a reload still continues when the
+/// reloaded session says it passed, and an old passed run opened in a session
+/// does not start a turn.
+#[test]
+fn a_run_that_ended_across_a_reload_is_continued_once() {
+    let app = super::APP_JS;
+    assert!(
+        app.contains(r#"const RUNNING_COMMAND_RUNS_KEY = "damaian:runningCommandRuns";"#),
+        "the running ids are kept in sessionStorage"
+    );
+    let remember = app_js_function("rememberedRunningRuns");
+    assert!(
+        remember.contains("sessionStorage.getItem(RUNNING_COMMAND_RUNS_KEY)"),
+        "{remember}"
+    );
+    let remember_run = app_js_function("rememberRunningRun");
+    assert!(
+        remember_run.contains("sessionStorage.setItem(RUNNING_COMMAND_RUNS_KEY"),
+        "{remember_run}"
+    );
+
+    let track = app_js_function("trackCommandRunEnd");
+    assert!(
+        track.contains("known?.state === \"running\" || rememberedRunningRuns().has(entry.runId)"),
+        "a run remembered as running is one this tab watched: {track}"
+    );
+    assert!(
+        track.contains("if (entry.state === \"passed\" && wasRunning && !entry.carried)"),
+        "only a passed run that was running and was not carried continues: {track}"
+    );
+    assert!(
+        track.contains("void maybeContinueAfterRun(entry.runId)"),
+        "{track}"
+    );
+    let remember_runs = app_js_function("rememberCommandRuns");
+    assert!(
+        remember_runs.contains("trackCommandRunEnd(entry, known)"),
+        "{remember_runs}"
+    );
+    let stored = app_js_function("mergeStoredCommandRuns");
+    assert!(
+        stored.contains("trackCommandRunEnd(entry, known)"),
+        "{stored}"
+    );
+    let start = app_js_function("runChatCommand");
+    assert!(
+        start.contains("rememberRunningRun(runId, entry.state === \"running\")"),
+        "{start}"
+    );
+    let event = app_js_function("handleCommandRunEvent");
+    assert!(
+        event.contains("rememberRunningRun(runId, entry.state === \"running\")"),
+        "{event}"
+    );
+
+    // A session the user is not looking at is followed too, in its own folder.
+    let follow = app_js_function("followStoredCommandRuns");
+    assert!(!follow.contains("currentSessionId"), "{follow}");
+    let read = app_js_function("readStoredCommandRuns");
+    assert!(
+        read.contains("waiting.set(run.sessionId, run.repo)"),
+        "{read}"
+    );
+    assert!(
+        read.contains("mergeStoredCommandRuns(sessionId, runs, runRepo)"),
+        "{read}"
+    );
+}
+
+/// Spec 126 Task 2: after a reload the button comes from the session's answer
+/// (passed, not carried, not being continued now), not from a guess at the
+/// switch.
+#[test]
+fn a_passed_result_without_a_continuation_keeps_its_result_button() {
+    let decide = app_js_function("commandRunLookResultShown");
+    assert!(
+        decide.contains("if (run?.state !== \"passed\") return false;"),
+        "{decide}"
+    );
+    assert!(
+        decide.contains(
+            "if (continuation === \"starting\" || continuation === \"started\") return false;"
+        ),
+        "{decide}"
+    );
+    assert!(decide.contains("return run.carried !== true;"), "{decide}");
+    assert!(
+        !decide.contains("continuationPolicy"),
+        "the switch is not guessed: {decide}"
+    );
+
+    let block = app_js_function("createCommandBlock");
+    assert!(
+        block.contains(r#"lookResult.textContent = "Look at this result";"#),
+        "{block}"
+    );
+    assert!(
+        block.contains("lookResult.hidden = !commandRunLookResultShown(run);"),
+        "{block}"
+    );
+    assert!(!block.contains("More about this result"), "{block}");
+    assert_eq!(count(r#""Look at this result.""#), 1);
+    assert!(!super::APP_JS.contains("commandRunMenu"));
+
+    let continue_run = app_js_function("maybeContinueAfterRun");
+    assert!(
+        continue_run.contains(
+            "if (run?.state !== \"passed\" || run.carried === true || commandRunContinuations.has(runId))"
+        ),
+        "{continue_run}"
+    );
+    assert!(
+        continue_run.contains("if (!policy.enabled || !sessionIdleForContinuation(run.sessionId))"),
+        "{continue_run}"
+    );
+    assert!(
+        continue_run.contains("if (started) run.carried = true;"),
+        "{continue_run}"
+    );
+
+    let idle = app_js_function("sessionIdleForContinuation");
+    for needed in [
+        "windowTurnFor(sessionId)",
+        "runningTurnStream(sessionId)",
+        "runningActionFor(sessionId)",
+        "workingSessionsById.has(sessionId)",
+        "sessionId === currentSessionId && pendingDecision",
+        "session.state === \"needs_you\"",
+    ] {
+        assert!(idle.contains(needed), "{needed}: {idle}");
+    }
+}
+
+/// Spec 126 Task 2: a continuation that does not start leaves no line, no
+/// failed bubble and no error, and keeps the composer's text, images and
+/// focus.
+#[test]
+fn a_continuation_that_does_not_start_leaves_nothing_behind() {
+    let start = app_js_function("startCommandContinuation");
+    assert!(
+        super::APP_JS.contains(&format!(
+            r#"const CONTINUED_AFTER_COMMAND_NOTICE = "{}";"#,
+            workspace_engine::CONTINUED_AFTER_COMMAND_NOTICE
+        )),
+        "the line is the engine's notice"
+    );
+    let removed = start
+        .find("if (!started) {")
+        .expect("a turn that did not start is cleaned up");
+    let tail = &start[removed..];
+    assert!(tail.contains("indicator.finish(\"failed\");"), "{start}");
+    assert!(tail.contains("noticeBubble?.message.remove();"), "{start}");
+    assert!(
+        tail.contains("assistantMessage.message.remove();"),
+        "{start}"
+    );
+    assert!(tail.contains("return false;"), "{start}");
+    assert!(
+        start
+            .find("renderChatMessageError(assistantMessage, error)")
+            .is_some(),
+        "a started turn reports its own failure"
+    );
+    assert!(
+        start
+            .find("renderChatMessageError(assistantMessage, error)")
+            .unwrap()
+            > removed,
+        "a turn that did not start reports no error: {start}"
+    );
+    assert!(start.contains("continue_run: run.runId,"), "{start}");
+    assert!(!start.contains("prompt:"), "no prompt is sent: {start}");
+    assert!(start.contains("nothingToContinue() {"), "{start}");
+
+    for untouched in [
+        r#"$("chat-prompt")"#,
+        "autoGrowPrompt",
+        "composerImageDraft",
+        "restorePrompt",
+        ".focus(",
+        "currentSessionId =",
+    ] {
+        assert!(!start.contains(untouched), "{untouched}: {start}");
+    }
+    assert!(start.contains("sessionId === currentSessionId"), "{start}");
+    assert!(start.contains("turn.adoptSession(sessionId)"), "{start}");
+    assert!(
+        start.contains("indicator.action.adoptSession(sessionId)"),
+        "{start}"
+    );
+    assert!(
+        start.contains("createChatMessage(\"assistant\", \"\")"),
+        "{start}"
+    );
+
+    let sse = app_js_function("processSseEvent");
+    assert!(sse.contains("event === \"nothing_to_continue\""), "{sse}");
+}
+
+/// Spec 126 Task 2: the switch is in Settings › Commands and saves its key.
+#[test]
+fn the_continuation_switch_is_in_settings_commands() {
+    let html = super::INDEX_HTML;
+    let page = html
+        .find(r#"id="settings-page-commands""#)
+        .expect("commands page");
+    let input = html
+        .find(r#"id="continue-after-played-command-input""#)
+        .expect("the switch exists");
+    let next_page = html
+        .find(r#"id="settings-page-shortcuts""#)
+        .expect("the page after commands");
+    assert!(
+        page < input && input < next_page,
+        "the switch belongs to Commands"
+    );
+    assert!(html[page..next_page].contains("Continue when a command I ran has passed"));
+
+    let app = super::APP_JS;
+    let listener = app
+        .split_once(r#"$("continue-after-played-command-input").addEventListener("change""#)
+        .map(|(_, rest)| &rest[..rest.find("\n});").unwrap()])
+        .expect("the switch has a change listener");
+    assert!(
+        listener.contains(r#"key: "continue_after_played_command""#),
+        "{listener}"
+    );
+    let policy = app_js_function("readContinuationPolicy");
+    assert!(
+        policy.contains(r#"entry.key === "continue_after_played_command""#),
+        "{policy}"
+    );
+    let refresh = app_js_function("refreshContinueAfterPlayedCommand");
+    assert!(
+        refresh.contains("continuationPolicy = policy;"),
+        "{refresh}"
+    );
+    assert!(
+        refresh.contains("input.checked = policy.enabled;"),
+        "{refresh}"
+    );
+    let config = app_js_function("loadConfigFile");
+    assert!(
+        config.contains("void refreshContinueAfterPlayedCommand();"),
+        "{config}"
+    );
+}
+
 /// A session whose answers show the block in every state, for
 /// `serves_the_ui_for_manual_inspection`. Returns its id.
 pub(super) fn command_block_session(

@@ -12,11 +12,36 @@ use std::path::PathBuf;
 /// The most text [`OutputTail`] gives back.
 pub const OUTPUT_TAIL_BYTES: usize = 64 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ShellMark {
     CommandStarted,
-    CommandEnded { exit_code: i32 },
+    /// The text the user submitted, as preexec's first argument gave it.
+    CommandText {
+        text: String,
+        truncated: bool,
+    },
+    CommandEnded {
+        exit_code: i32,
+    },
     Folder(PathBuf),
+}
+
+impl std::fmt::Debug for ShellMark {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CommandStarted => formatter.write_str("CommandStarted"),
+            Self::CommandText { truncated, .. } => formatter
+                .debug_struct("CommandText")
+                .field("text", &"<hidden>")
+                .field("truncated", truncated)
+                .finish(),
+            Self::CommandEnded { exit_code } => formatter
+                .debug_struct("CommandEnded")
+                .field("exit_code", exit_code)
+                .finish(),
+            Self::Folder(folder) => formatter.debug_tuple("Folder").field(folder).finish(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,9 +50,15 @@ pub enum ShellChunk {
     Mark(ShellMark),
 }
 
+/// The most command text the integration reports. Longer commands are cut
+/// before they are escaped.
+pub const MAX_COMMAND_BYTES: usize = 4 * 1024;
+
 /// Longer than any path in percent-encoded form. It bounds how much output is
 /// held back while a folder mark is incomplete.
 const MAX_FOLDER_BYTES: usize = 16 * 1024;
+/// Three bytes for every byte of command text at worst.
+const MAX_ENCODED_COMMAND_BYTES: usize = MAX_COMMAND_BYTES * 3;
 
 const ENDED_PREFIX: &str = "\x1b]133;D;";
 const ESCAPE: u8 = 0x1b;
@@ -40,6 +71,8 @@ const BELL: u8 = 0x07;
 pub struct MarkReader {
     /// The start mark, whole.
     started: String,
+    /// What comes before the command text's flag in a command mark.
+    command: String,
     /// What follows the exit code in an end mark.
     ended_suffix: String,
     /// What comes before the path in a folder mark.
@@ -58,6 +91,7 @@ impl MarkReader {
     pub fn new(nonce: &str) -> Self {
         Self {
             started: format!("\x1b]133;C;k={nonce}\x07"),
+            command: format!("\x1b]133;T;k={nonce};"),
             ended_suffix: format!(";k={nonce}\x07"),
             folder: format!("\x1b]7;k={nonce};file://"),
             held: Vec::new(),
@@ -104,15 +138,23 @@ impl MarkReader {
         if bytes.starts_with(self.started.as_bytes()) {
             return Parsed::Mark(ShellMark::CommandStarted, self.started.len());
         }
+        if let Some(rest) = bytes.strip_prefix(self.command.as_bytes()) {
+            return parse_command(rest, self.command.len());
+        }
         if let Some(rest) = bytes.strip_prefix(ENDED_PREFIX.as_bytes()) {
             return parse_ended(rest, &self.ended_suffix, ENDED_PREFIX.len());
         }
         if let Some(rest) = bytes.strip_prefix(self.folder.as_bytes()) {
             return parse_folder(rest, self.folder.len());
         }
-        if [self.started.as_str(), ENDED_PREFIX, self.folder.as_str()]
-            .iter()
-            .any(|mark| mark.as_bytes().starts_with(bytes))
+        if [
+            self.started.as_str(),
+            self.command.as_str(),
+            ENDED_PREFIX,
+            self.folder.as_str(),
+        ]
+        .iter()
+        .any(|mark| mark.as_bytes().starts_with(bytes))
         {
             return Parsed::Incomplete;
         }
@@ -164,8 +206,46 @@ fn parse_folder(rest: &[u8], prefix_len: usize) -> Parsed {
     }
 }
 
-/// Decodes to bytes, because a macOS path need not be valid UTF-8 everywhere.
-fn decode_folder(encoded: &[u8]) -> PathBuf {
+fn parse_command(rest: &[u8], prefix_len: usize) -> Parsed {
+    let Some(&flag) = rest.first() else {
+        return Parsed::Incomplete;
+    };
+    if !matches!(flag, b'0' | b'1') {
+        return Parsed::Text;
+    }
+    let Some(&separator) = rest.get(1) else {
+        return Parsed::Incomplete;
+    };
+    if separator != b';' {
+        return Parsed::Text;
+    }
+    let body = &rest[2..];
+    let length = body
+        .iter()
+        .take(MAX_ENCODED_COMMAND_BYTES + 1)
+        .take_while(|byte| is_command_body(**byte))
+        .count();
+    if length > MAX_ENCODED_COMMAND_BYTES {
+        return Parsed::Text;
+    }
+    match body.get(length) {
+        None => Parsed::Incomplete,
+        Some(&BELL) => Parsed::Mark(
+            ShellMark::CommandText {
+                text: String::from_utf8_lossy(&decode_bytes(&body[..length])).into_owned(),
+                truncated: flag == b'1',
+            },
+            prefix_len + 2 + length + 1,
+        ),
+        Some(_) => Parsed::Text,
+    }
+}
+
+fn is_command_body(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'~' | b'-' | b'%')
+}
+
+fn decode_bytes(encoded: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(encoded.len());
     let mut index = 0;
     while index < encoded.len() {
@@ -177,7 +257,12 @@ fn decode_folder(encoded: &[u8]) -> PathBuf {
         bytes.push(escaped.unwrap_or(encoded[index]));
         index += if escaped.is_some() { 3 } else { 1 };
     }
-    PathBuf::from(OsString::from_vec(bytes))
+    bytes
+}
+
+/// Decodes to bytes, because a macOS path need not be valid UTF-8 everywhere.
+fn decode_folder(encoded: &[u8]) -> PathBuf {
+    PathBuf::from(OsString::from_vec(decode_bytes(encoded)))
 }
 
 /// The readable end of a command's output, as plain text.
@@ -426,7 +511,8 @@ mod tests {
 
     fn session() -> Vec<u8> {
         format!(
-            "$ make\r\n\x1b]133;C;k={NONCE}\x07\x1b[31mred\x1b[0m\r\n\
+            "$ make\r\n\x1b]133;C;k={NONCE}\x07\x1b]133;T;k={NONCE};0;make%20test\x07\
+             \x1b[31mred\x1b[0m\r\n\
              \x1b]133;D;3;k={NONCE}\x07\x1b]7;k={NONCE};file:///tmp/my%20%C3%BCber\x07$ "
         )
         .into_bytes()
@@ -436,6 +522,10 @@ mod tests {
         vec![
             text(b"$ make\r\n"),
             ShellChunk::Mark(ShellMark::CommandStarted),
+            ShellChunk::Mark(ShellMark::CommandText {
+                text: "make test".to_string(),
+                truncated: false,
+            }),
             text(b"\x1b[31mred\x1b[0m\r\n"),
             ShellChunk::Mark(ShellMark::CommandEnded { exit_code: 3 }),
             ShellChunk::Mark(ShellMark::Folder(PathBuf::from("/tmp/my über"))),
@@ -472,6 +562,12 @@ mod tests {
             "\x1b]7;file://host/tmp\x07",
             "\x1b]7;k=wrong;file:///tmp\x07",
             "\x1b]7;k=0123abcd;file:///tmp\n\x07",
+            "\x1b]133;T;k=wrong;0;echo\x07",
+            "\x1b]133;T;k=0123abce;0;echo\x07",
+            "\x1b]133;C;k=0123abcd;0;echo\x07",
+            "\x1b]133;T;k=0123abcd;2;echo\x07",
+            "\x1b]133;T;k=0123abcd;0;echo\n\x07",
+            "\x1b]133;T;k=0123abcd;0;echo\x1b\x07",
         ] {
             assert_eq!(
                 read(&[fake.as_bytes()]),
@@ -481,6 +577,93 @@ mod tests {
             let single: Vec<&[u8]> = fake.as_bytes().chunks(1).collect();
             assert_eq!(read(&single), [text(fake.as_bytes())], "{fake:?}");
         }
+    }
+
+    fn encode_command(bytes: &[u8]) -> String {
+        let mut encoded = String::new();
+        for &byte in bytes {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'~' | b'-') {
+                encoded.push(char::from(byte));
+            } else {
+                encoded.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        encoded
+    }
+
+    fn command_mark(bytes: &[u8], truncated: bool) -> Vec<u8> {
+        format!(
+            "\x1b]133;T;k={NONCE};{};{}\x07",
+            u8::from(truncated),
+            encode_command(bytes)
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn a_command_text_survives_every_byte_and_a_split_read() {
+        let raw = "echo 'héllo'\n\x1b]133;D;0;k=0123abcd\x07\x01\t\"\\ \u{fffd}";
+        let expected = ShellChunk::Mark(ShellMark::CommandText {
+            text: raw.to_string(),
+            truncated: false,
+        });
+        let wire = command_mark(raw.as_bytes(), false);
+        let one = std::slice::from_ref(&expected);
+        assert_eq!(read(&[&wire]).as_slice(), one);
+        for cut in 0..=wire.len() {
+            let (start, end) = wire.split_at(cut);
+            assert_eq!(read(&[start, end]).as_slice(), one, "cut at {cut}");
+        }
+        let single: Vec<&[u8]> = wire.chunks(1).collect();
+        assert_eq!(read(&single).as_slice(), one);
+    }
+
+    #[test]
+    fn a_cut_command_mark_says_so() {
+        let wire = command_mark(b"echo cut", true);
+        assert_eq!(
+            read(&[&wire]),
+            [ShellChunk::Mark(ShellMark::CommandText {
+                text: "echo cut".to_string(),
+                truncated: true,
+            })]
+        );
+    }
+
+    #[test]
+    fn a_start_mark_without_text_is_still_a_start() {
+        let bytes = format!("\x1b]133;C;k={NONCE}\x07");
+        assert_eq!(
+            read(&[bytes.as_bytes()]),
+            [ShellChunk::Mark(ShellMark::CommandStarted)]
+        );
+    }
+
+    #[test]
+    fn a_command_mark_longer_than_the_limit_stays_text() {
+        let mut bytes = format!("\x1b]133;T;k={NONCE};0;").into_bytes();
+        bytes.resize(bytes.len() + 100_000, b'a');
+        bytes.push(BELL);
+        let mut reader = MarkReader::new(NONCE);
+        let mut chunks = Vec::new();
+        for piece in bytes.chunks(8192) {
+            chunks.extend(reader.push(piece));
+        }
+        let rest = reader.finish();
+        if !rest.is_empty() {
+            chunks.push(ShellChunk::Text(rest));
+        }
+        assert_eq!(joined(chunks), [text(&bytes)]);
+    }
+
+    #[test]
+    fn a_command_text_never_appears_in_debug_output() {
+        let mark = ShellMark::CommandText {
+            text: "hunter2".to_string(),
+            truncated: false,
+        };
+        let debug = format!("{mark:?}");
+        assert!(!debug.contains("hunter2"), "{debug}");
     }
 
     #[test]

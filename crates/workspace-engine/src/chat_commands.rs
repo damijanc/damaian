@@ -65,6 +65,18 @@ pub struct ChatCommandRun {
 /// How many lines of a run that did not fail go into the next message.
 const SENT_TAIL_LINES: usize = 10;
 
+/// The notice a session shows where the user's message would stand when
+/// Damaian went on by itself after a command the user ran with **Play** that
+/// passed (spec 126 requirement 5). Recorded beside the turn's task, so a
+/// reloaded conversation shows the same line the live one did.
+pub const CONTINUED_AFTER_COMMAND_NOTICE: &str = "Continued after the command passed";
+
+/// The request of the turn Damaian starts itself after a passed command (spec
+/// 126 requirement 1). Damaian's own words, not the user's: the command, its
+/// result and the last lines reach the model as the run itself, as they do
+/// with the user's next message.
+pub const CONTINUED_AFTER_COMMAND_PROMPT: &str = "The command the user ran in their terminal with Play has passed. Say in a sentence what its result means and go on with what was waiting for it; stop there when nothing was.";
+
 /// Whether `command` may get a **Play** button in `folder` (requirements 2
 /// and 15). Asked for the button and again at the click. A command that would
 /// need approval is playable, because the click is the approval.
@@ -130,6 +142,13 @@ fn has_placeholder(command: &str) -> bool {
 /// ([`SessionStore::append_chat_command_runs_sent`]) rather than read from the
 /// last user message: a turn Damaian starts, a note typed during a turn and a
 /// review the user declined all write a message without sending the runs.
+///
+/// Spec 126 D7 adds one exception: the continuation after a command that
+/// passed is a turn Damaian starts with a notice, and it carries the runs the
+/// decision took ([`SessionStore::take_chat_command_run_continuation`]) rather
+/// than reading this list. The decision records its own
+/// `chat_command_run_continued` event, so a continuation that never sent its
+/// request leaves the run unsent here.
 pub fn runs_for_turn(store: &SessionStore, session_id: &str) -> Result<Vec<ChatCommandRun>> {
     let sent = store.read_chat_command_runs_sent(session_id)?;
     let mut runs = store.read_chat_command_runs(session_id)?;

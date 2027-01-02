@@ -712,6 +712,15 @@ fn weakening_cases() -> Vec<WeakeningCase> {
             "working_memory_all_projects_enabled=true\n",
             Reported("working_memory_all_projects_enabled"),
         ),
+        // Spec 126 D11: the continuation after a passed command spends the
+        // user's money at the model provider, so a repository or profile may
+        // only turn it off.
+        case(
+            "continue_after_played_command",
+            "continue_after_played_command=false\n",
+            "continue_after_played_command=true\n",
+            Reported("continue_after_played_command"),
+        ),
         // Spec 109 D9: a check the user did not configure would make Damaian
         // run a command of the clone's choosing at every task's end, so a
         // repository may only narrow the user's list.

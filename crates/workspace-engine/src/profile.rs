@@ -458,6 +458,7 @@ pub fn split_profile_keys(overlay: ConfigOverlay) -> (ConfigOverlay, Vec<Rejecte
         code_memory_enabled,
         working_memory_enabled,
         working_memory_all_projects_enabled,
+        continue_after_played_command,
         project_checks_by_repository,
         language_servers,
         command_rules,
@@ -772,6 +773,8 @@ pub fn split_profile_keys(overlay: ConfigOverlay) -> (ConfigOverlay, Vec<Rejecte
         code_memory_enabled,
         working_memory_enabled,
         working_memory_all_projects_enabled,
+        // Spec 126 D11: restrict only, like the memory switches above.
+        continue_after_played_command,
         agent_max_exploration_rounds,
         worker_preplan_exploration_rounds,
         worker_task_budget_action_rounds,

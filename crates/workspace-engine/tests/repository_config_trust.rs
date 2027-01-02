@@ -615,6 +615,35 @@ fn repository_config_can_only_turn_working_memory_off() {
     }
 }
 
+/// Spec 126 D11: like the memory switches, a repository can only turn the
+/// continuation after a passed command off.
+#[test]
+fn repository_config_can_only_turn_the_continuation_off() {
+    let off = fixture(
+        "continuation-off",
+        "",
+        "continue_after_played_command=false\n",
+    );
+    assert!(!off.load().continue_after_played_command);
+    off.cleanup();
+
+    let on = fixture(
+        "continuation-on",
+        "continue_after_played_command=false\n",
+        "continue_after_played_command=true\n",
+    );
+    let (config, report) = on.load_reporting();
+    assert!(
+        !config.continue_after_played_command,
+        "the user value must stand"
+    );
+    assert_eq!(
+        report.rejected_key_names(),
+        vec!["continue_after_played_command"]
+    );
+    on.cleanup();
+}
+
 /// Spec 124 requirement 25.
 #[test]
 fn repository_config_can_only_turn_code_memory_off() {

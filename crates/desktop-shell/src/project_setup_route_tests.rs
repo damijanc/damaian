@@ -14,7 +14,8 @@ fn isolated_data_dir() -> &'static Path {
     static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
     DATA_DIR.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!(
-            "damaian-project-setup-route-data-{}",
+            "damaian-project-setup-route-data-{}-{}",
+            std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()

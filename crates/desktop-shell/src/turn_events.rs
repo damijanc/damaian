@@ -41,6 +41,12 @@ pub(crate) enum TurnEvent {
     /// to the turn that resumes it instead, and sends none.
     NotesReturned(Vec<String>),
     Done(Box<ChatTurnResult>),
+    /// A `/api/ask-stream` that asked to continue after a command had nothing
+    /// to continue (spec 126 D6): another request carried the run, it did not
+    /// pass, or it belongs to another session. Not an error for the user.
+    NothingToContinue {
+        session_id: Option<String>,
+    },
     /// `decision_pending` is set only by a route that answers a paused turn:
     /// whether that pause still exists after the failure (observation 21).
     Failed {
@@ -89,7 +95,12 @@ pub(crate) fn relay_turn_events<W: Write + ?Sized>(
     loop {
         match events.recv_timeout(keepalive) {
             Ok(event) => {
-                let finished = matches!(event, TurnEvent::Done(_) | TurnEvent::Failed { .. });
+                let finished = matches!(
+                    event,
+                    TurnEvent::Done(_)
+                        | TurnEvent::Failed { .. }
+                        | TurnEvent::NothingToContinue { .. }
+                );
                 // Spec 110 D3: the lane says what the session is doing, and a
                 // turn that created its session claims that lane now.
                 match &event {
@@ -163,6 +174,15 @@ pub(crate) fn relay_turn_events<W: Write + ?Sized>(
                         TurnEvent::Done(result) => {
                             write_sse_event(out, "done", &chat_result_json(result))
                         }
+                        TurnEvent::NothingToContinue { session_id } => write_sse_event(
+                            out,
+                            "nothing_to_continue",
+                            &serde_json::json!({
+                                "sessionId": session_id,
+                                "message": "Nothing to continue.",
+                            })
+                            .to_string(),
+                        ),
                         TurnEvent::Failed {
                             error,
                             decision_pending,
@@ -205,7 +225,28 @@ where
         + Send
         + 'static,
 {
-    stream_turn_answering(stream, None, turn)
+    stream_turn_answering(stream, None, None, move |cancel, events| {
+        turn(cancel, events).map(Some)
+    })
+}
+
+/// [`stream_turn`] for a request that can have nothing to do (spec 126 D6):
+/// `Ok(None)` is answered with `nothing_to_continue` naming `session_id`, not
+/// with a failed turn.
+pub(crate) fn stream_continuation_turn<F>(
+    stream: &mut dyn Write,
+    session_id: String,
+    turn: F,
+) -> Result<(), String>
+where
+    F: FnOnce(
+            &CancelToken,
+            &std::sync::mpsc::Sender<TurnEvent>,
+        ) -> Result<Option<ChatTurnResult>, String>
+        + Send
+        + 'static,
+{
+    stream_turn_answering(stream, None, Some(session_id), turn)
 }
 
 /// [`stream_turn`] for a route that answers the paused turn `decision_id`:
@@ -220,16 +261,22 @@ where
         + Send
         + 'static,
 {
-    stream_turn_answering(stream, decision_id, turn)
+    stream_turn_answering(stream, decision_id, None, move |cancel, events| {
+        turn(cancel, events).map(Some)
+    })
 }
 
 fn stream_turn_answering<F>(
     stream: &mut dyn Write,
     decision_id: Option<String>,
+    nothing_session: Option<String>,
     turn: F,
 ) -> Result<(), String>
 where
-    F: FnOnce(&CancelToken, &std::sync::mpsc::Sender<TurnEvent>) -> Result<ChatTurnResult, String>
+    F: FnOnce(
+            &CancelToken,
+            &std::sync::mpsc::Sender<TurnEvent>,
+        ) -> Result<Option<ChatTurnResult>, String>
         + Send
         + 'static,
 {
@@ -258,7 +305,10 @@ where
             let _ = sender.send(TurnEvent::NotesReturned(returned));
         }
         let event = match outcome {
-            Ok(result) => TurnEvent::Done(Box::new(result)),
+            Ok(Some(result)) => TurnEvent::Done(Box::new(result)),
+            Ok(None) => TurnEvent::NothingToContinue {
+                session_id: nothing_session,
+            },
             Err(error) => TurnEvent::Failed {
                 error,
                 // Read after the turn ended, so it is what the engine left.
@@ -293,7 +343,7 @@ where
 /// puts them back in the composer. If they cannot be carried, they are
 /// returned rather than lost.
 fn settle_left_notes(
-    outcome: &Result<ChatTurnResult, String>,
+    outcome: &Result<Option<ChatTurnResult>, String>,
     left: Vec<workspace_engine::SteeringNote>,
     data_dir: Option<&Path>,
 ) -> Vec<String> {
@@ -301,7 +351,7 @@ fn settle_left_notes(
         return Vec::new();
     }
     match (outcome, data_dir) {
-        (Ok(result), Some(data_dir)) if turn_is_paused(result) => {
+        (Ok(Some(result)), Some(data_dir)) if turn_is_paused(result) => {
             match lanes::carry_marked_notes(data_dir, &result.session.id, &left) {
                 Ok(()) => Vec::new(),
                 Err(_) => left.into_iter().map(|note| note.text).collect(),

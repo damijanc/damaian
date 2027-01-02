@@ -6,7 +6,23 @@
 
 _damaian_preexec() {
   _damaian_restore_history_expansion
-  builtin print -rn -- $'\e]133;C;k=@NONCE@\a' 2>/dev/null >/dev/tty
+  # Bytes, not characters; cut before escaping so a long paste stays cheap.
+  # Without the user's `set -x`, which would print a line for every byte.
+  builtin emulate -L zsh -o no_multibyte +o xtrace
+  builtin local typed=$1 truncated=0 byte hex escaped=
+  if (( ${#typed} > 4096 )); then
+    typed=${typed[1,4096]}
+    truncated=1
+  fi
+  for byte in ${(s::)typed}; do
+    if [[ $byte == [A-Za-z0-9/._~-] ]]; then
+      escaped+=$byte
+    else
+      builtin printf -v hex '%%%02X' $(( #byte & 255 ))
+      escaped+=$hex
+    fi
+  done
+  builtin print -rn -- $'\e]133;C;k=@NONCE@\a\e]133;T;k=@NONCE@;'$truncated';'$escaped$'\a' 2>/dev/null >/dev/tty
 }
 
 _damaian_precmd() {
@@ -15,7 +31,7 @@ _damaian_precmd() {
   # Before the local options below, which would undo it again.
   _damaian_restore_history_expansion
   # Bytes, not characters: the folder is escaped byte by byte.
-  builtin emulate -L zsh -o no_multibyte
+  builtin emulate -L zsh -o no_multibyte +o xtrace
   builtin local folder= byte hex
   for byte in ${(s::)PWD}; do
     if [[ $byte == [A-Za-z0-9/._~-] ]]; then
