@@ -8,7 +8,7 @@ use super::*;
 pub(super) fn tool_action_from_call(call: &ToolCall) -> Result<Option<ToolAction>> {
     match call.name.as_str() {
         "run_command" => Ok(command_request_from_tool_call(call).map(ToolAction::Command)),
-        "propose_patch" => Ok(generated_edit_from_tool_call(call).map(ToolAction::ProposePatch)),
+        "propose_patch" => Ok(generated_edit_from_tool_call(call)?.map(ToolAction::ProposePatch)),
         "propose_plan" => {
             let Ok(arguments) = serde_json::from_str::<serde_json::Value>(&call.arguments_json)
             else {
@@ -647,47 +647,48 @@ fn undecodable_tool_call_note(call: &ToolCall, truncated: bool) -> String {
     }
 }
 
-fn generated_edit_from_tool_call(call: &ToolCall) -> Option<GeneratedEdit> {
-    if call.name != "propose_patch" {
-        return None;
-    }
-    let arguments: serde_json::Value = serde_json::from_str(&call.arguments_json).ok()?;
-    let summary = arguments
-        .get("summary")
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("Proposed model edit")
-        .to_string();
-    let files = arguments.get("files")?.as_array()?;
-    if files.is_empty() {
-        return None;
-    }
-    let mut changes = Vec::new();
-    for file in files {
-        let path = file.get("path")?.as_str()?.trim().to_string();
-        if path.is_empty() {
-            return None;
-        }
-        let content = file
-            .get("content")
-            .and_then(|value| value.as_str())
-            .unwrap_or_default()
-            .to_string();
-        let status = file
-            .get("status")
+/// `Ok(None)` for arguments that are no proposal at all, an error that names
+/// the file for one whose content is missing. Missing content must never become
+/// an empty text: the patch would then empty the file.
+fn generated_edit_from_tool_call(call: &ToolCall) -> Result<Option<GeneratedEdit>> {
+    let Ok(arguments) = serde_json::from_str::<serde_json::Value>(&call.arguments_json) else {
+        return Ok(None);
+    };
+    let text = |value: &serde_json::Value, key: &str| {
+        value
+            .get(key)
             .and_then(|value| value.as_str())
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .map(str::to_string);
+            .map(str::to_string)
+    };
+    let summary = text(&arguments, "summary").unwrap_or_else(|| "Proposed model edit".to_string());
+    let Some(files) = arguments
+        .get("files")
+        .and_then(|value| value.as_array())
+        .filter(|files| !files.is_empty())
+    else {
+        return Ok(None);
+    };
+    let mut changes = Vec::new();
+    for file in files {
+        let Some(path) = text(file, "path") else {
+            return Ok(None);
+        };
+        let status = text(file, "status");
+        let new_content = match file.get("content").and_then(|value| value.as_str()) {
+            Some(content) => content.to_string(),
+            None if status.as_deref() == Some("deleted") => String::new(),
+            None => return Err(crate::edit::missing_content(&path)),
+        };
         changes.push(ProposedChange {
             path,
-            new_content: content,
+            new_content,
             status,
             allow_restricted: false,
         });
     }
-    Some(GeneratedEdit { summary, changes })
+    Ok(Some(GeneratedEdit { summary, changes }))
 }
 
 fn command_request_from_tool_call(call: &ToolCall) -> Option<CommandRequest> {

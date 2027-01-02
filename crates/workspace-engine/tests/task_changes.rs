@@ -950,3 +950,76 @@ fn an_undone_file_is_the_users_in_the_commit_draft() {
     let source = project.commit_source(&result, "src/draft.rs");
     assert_eq!(source, (CommitCandidateSource::Untracked, false));
 }
+
+/// A model once sent `old_text` and `new_text`, the form of `edit_file`, to
+/// `propose_patch`. The missing `content` was taken as an empty text, so the
+/// whole file was lost and the call was reported as done.
+#[test]
+fn a_proposal_without_content_never_empties_a_file() {
+    let original = (0..12)
+        .map(|line| format!("fn f{line}() {{}}\n"))
+        .collect::<String>();
+    let refused = [
+        serde_json::json!({"path": "src/a.rs", "old_text": "fn f0() {}\n", "new_text": "fn g() {}\n"}),
+        serde_json::json!({"path": "src/a.rs", "content": null}),
+        serde_json::json!({"path": "src/a.rs", "content": ["fn g() {}"]}),
+        serde_json::json!({"path": "src/a.rs", "content": ""}),
+        serde_json::json!({"path": "src/a.rs", "content": " \n\n", "status": "modified"}),
+    ];
+    for file in refused {
+        let project = Project::new("no-content");
+        project.write("src/a.rs", &original);
+        // A good file in the same call is not written either.
+        let call = call(
+            "propose_patch",
+            serde_json::json!({
+                "summary": "Change it",
+                "files": [{"path": "src/new.rs", "content": "fn n() {}\n"}, file]
+            }),
+        );
+        let result = project.send(
+            None,
+            "Change it",
+            &mut scripted(vec![vec![call]]),
+            &CancelToken::new(),
+        );
+
+        assert!(result.patch_proposal.is_none(), "{file}");
+        assert_eq!(project.read("src/a.rs"), Some(original.clone()), "{file}");
+        assert_eq!(project.read("src/new.rs"), None, "{file}");
+        let log = project
+            .repo
+            .join(".damaian/sessions")
+            .join(format!("{}.jsonl", result.session.id));
+        let told = fs::read_to_string(log).unwrap().lines().any(|line| {
+            ["Nothing was changed", "src/a.rs", "edit_file", "deleted"]
+                .iter()
+                .all(|part| line.contains(part))
+        });
+        assert!(told, "the model is not told what to do instead: {file}");
+    }
+}
+
+#[test]
+fn files_can_still_be_deleted_and_created_empty() {
+    let project = Project::new("empty-on-purpose");
+    let call = call(
+        "propose_patch",
+        serde_json::json!({
+            "summary": "Change it",
+            "files": [
+                {"path": "src/a.rs", "status": "deleted"},
+                {"path": "src/mod.rs", "content": ""}
+            ]
+        }),
+    );
+    project.send(
+        None,
+        "Change it",
+        &mut scripted(vec![vec![call]]),
+        &CancelToken::new(),
+    );
+
+    assert_eq!(project.read("src/a.rs"), None);
+    assert_eq!(project.read("src/mod.rs").as_deref(), Some(""));
+}

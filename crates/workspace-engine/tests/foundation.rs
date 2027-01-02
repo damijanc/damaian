@@ -5622,6 +5622,37 @@ fn parses_generated_edit_envelope() {
     );
 }
 
+/// Without `CONTENT:` the file's text would be taken as empty.
+#[test]
+fn a_generated_edit_without_content_is_refused() {
+    let edit = |status: &str| {
+        parse_generated_edit(&format!(
+            "DAMAIAN_EDIT_V1\nSUMMARY: Change\nFILE: src/app.js\nSTATUS: {status}\nEND_FILE\nEND_PATCH\n"
+        ))
+    };
+    let error = edit("modified").unwrap_err().to_string();
+    assert!(error.contains("src/app.js has no `content`"), "{error}");
+    assert_eq!(edit("deleted").unwrap().changes[0].new_content, "");
+}
+
+/// The one-shot edit flow refuses to empty a file, too.
+#[test]
+fn a_generated_edit_never_empties_a_file() {
+    let repo = temp_dir("edit-emptied");
+    write_fixture(&repo, "src/a.js", "export const a = 1;\n");
+    let engine = WorkspaceEngine::new(test_config(&repo));
+    let mut adapter = MockModelAdapter::new(
+        "DAMAIAN_EDIT_V1\nSUMMARY: Change\nFILE: src/a.js\nSTATUS: modified\nCONTENT:\nEND_FILE\nEND_PATCH\n",
+    );
+    let error = engine
+        .edit_orchestrator
+        .propose_edit(&repo, "Change it", &[], None, &mut adapter)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("the proposed content is empty"), "{error}");
+    fs::remove_dir_all(repo).unwrap();
+}
+
 #[test]
 fn proposes_edit_stores_patch_and_applies_selected_files() {
     let repo = temp_dir("edit-apply");

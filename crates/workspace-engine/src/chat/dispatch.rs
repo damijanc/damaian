@@ -628,6 +628,10 @@ impl ChatOrchestrator {
                         .iter()
                         .map(|change| change.path.as_str()),
                 )
+                .and_then(|()| {
+                    self.patch_engine
+                        .refuse_emptied_files(cx.repository_root, &generated_edit.changes)
+                })
                 .and_then(|()| self.without_unchanged_files(cx, generated_edit.changes.clone()))
                 .and_then(|changes| {
                     self.patch_engine.create_patch(

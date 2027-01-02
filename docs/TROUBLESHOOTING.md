@@ -1917,6 +1917,12 @@ something like `PLACEHOLDER` or `...` instead of a file's real content, for a fi
 with ten lines of text or more. Damaian refuses the change before you see it and
 tells the assistant to send the real content. Your file is untouched.
 
+**"Has no `content`" or "the proposed content is empty".** The assistant proposed
+a whole file without saying what it should hold, or with nothing in it. Damaian
+refuses the change, and nothing of it is written: a file is only removed when the
+assistant says that it deletes it. Up to v0.91.0 a change without content emptied
+the file. **Undo** brings such a file back.
+
 **A check did not run because it was "reused".** Its earlier run covered
 exactly the current files (same task, same changed files with the same hashes,
 no change since), so its recorded result — passed or failed — stands. The

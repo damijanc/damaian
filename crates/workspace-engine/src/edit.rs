@@ -880,6 +880,11 @@ impl EditOrchestrator {
         run.record_quirks(&self.audit_log, &session.id, &task.id)?;
         let raw_output = self.scanner.redact(&run.content).text;
         let generated = parse_generated_edit(&raw_output)
+            .and_then(|generated| {
+                self.patch_engine
+                    .refuse_emptied_files(&repository_root, &generated.changes)
+                    .map(|()| generated)
+            })
             .map_err(|error| self.record_edit_failure(&session.id, &task, error))?;
         let patch = self
             .patch_engine
@@ -1985,6 +1990,15 @@ fn changed_lines(hunks: &[crate::diff::Hunk], accepted: &[String]) -> (usize, us
     (count("insert"), count("delete"))
 }
 
+/// A whole-file proposal that does not say what the file should hold.
+pub(crate) fn missing_content(path: &str) -> ClientError {
+    ClientError::InvalidInput(format!(
+        "{path} has no `content`, and a proposal replaces the whole file. Nothing was changed. \
+         Send the whole new content, change only some lines with edit_file, or set the status \
+         to `deleted` to remove the file"
+    ))
+}
+
 pub fn parse_generated_edit(raw: &str) -> Result<GeneratedEdit> {
     let mut lines = raw.lines().peekable();
     let mut saw_header = false;
@@ -2035,6 +2049,9 @@ pub fn parse_generated_edit(raw: &str) -> Result<GeneratedEdit> {
                 }
             }
 
+            if !in_content && status.as_deref() != Some("deleted") {
+                return Err(missing_content(&path));
+            }
             changes.push(ProposedChange {
                 path,
                 new_content: content,

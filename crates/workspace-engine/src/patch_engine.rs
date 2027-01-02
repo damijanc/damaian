@@ -270,6 +270,40 @@ impl PatchEngine {
             .collect()
     }
 
+    /// Refuses a whole-file proposal that leaves nothing of a file with text,
+    /// unless it deletes the file. Such a proposal is a model's mistake far
+    /// more often than a wish, and applying it loses the file's text.
+    ///
+    /// Not part of [`Self::create_patch`], which also receives the changes of
+    /// `edit_file`: those name the text they remove, so they may remove all.
+    ///
+    /// Path errors are left to [`Self::create_patch`], which reports them.
+    pub fn refuse_emptied_files(
+        &self,
+        root_path: impl AsRef<Path>,
+        changes: &[ProposedChange],
+    ) -> Result<()> {
+        for change in changes {
+            if change.status.as_deref() == Some("deleted") || !change.new_content.trim().is_empty()
+            {
+                continue;
+            }
+            let Ok(target) = self.path_policy.resolve_for_write(&root_path, &change.path) else {
+                continue;
+            };
+            let old = read_existing(&target.absolute_path).ok().flatten();
+            if old.is_some_and(|old| !old.trim().is_empty()) {
+                return Err(ClientError::InvalidInput(format!(
+                    "{} has text, and the proposed content is empty. Nothing was changed. Send \
+                     the whole new content, change only some lines with edit_file, or set the \
+                     status to `deleted` to remove the file",
+                    target.relative_path
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub fn create_patch(
         &self,
         root_path: impl AsRef<Path>,
